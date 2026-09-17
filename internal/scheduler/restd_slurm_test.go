@@ -221,6 +221,21 @@ func TestSlurmRestdJobExists(t *testing.T) {
 	}
 }
 
+// TestSlurmRestdGetUserJobs404Fails GetUserJobs 的 404 必须报错
+// （对齐 _restd_get_jobs_by_user :108-109 raise_for_status——404 是配置故障
+// （apiVersion/baseURL 错误），不得伪装成"用户无作业"）。
+func TestSlurmRestdGetUserJobs404Fails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
+	if _, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"}); err == nil {
+		t.Error("GetUserJobs 收到 404 应返回错误，而非空列表")
+	}
+}
+
 // TestSlurmRestdHTTPError HTTP 非 2xx → 错误（对齐 raise_for_status）。
 func TestSlurmRestdHTTPError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

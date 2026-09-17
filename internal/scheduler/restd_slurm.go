@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,6 +13,11 @@ import (
 
 // slurmDefaultAPIVersion 对齐 Python SLURM_API_VERSION 默认 "v0.0.44"（:31）。
 const slurmDefaultAPIVersion = "v0.0.44"
+
+// errSlurmJobNotFound 单作业端点 404（对齐 :118-119 return None）。
+// 仅 JobExists 将其视为"不存在"；GetUserJobs 的 /jobs 端点 404 属配置故障，
+// 对齐 :108-109 raise_for_status 直接报错。
+var errSlurmJobNotFound = errors.New("slurm restd job not found")
 
 // SlurmRestdProvider 通过 slurmrestd 查询作业。
 type SlurmRestdProvider struct {
@@ -46,17 +52,22 @@ func (p *SlurmRestdProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, e
 }
 
 // JobExists 检查作业是否存在（对齐 :114-123, :144-161）：
-// GET /slurm/<ver>/job/<id>，404 → false；200 且 jobs 非空 → true（不做用户过滤）。
+// GET /slurm/<ver>/job/<id>，404 → false（:117-119）；200 且 jobs 非空 → true
+// （不做用户过滤）。
 func (p *SlurmRestdProvider) JobExists(ctx context.Context, q Query) (bool, error) {
 	raws, err := p.getJobs(ctx,
 		fmt.Sprintf("%s/slurm/%s/job/%s", p.baseURL, p.apiVersion, url.PathEscape(q.JobID)))
+	if errors.Is(err, errSlurmJobNotFound) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
 	return len(raws) > 0, nil
 }
 
-// getJobs 裸 GET 并解析 {"jobs": [...]}；404 由调用方语义化处理。
+// getJobs 裸 GET 并解析 {"jobs": [...]}；404 以 errSlurmJobNotFound 返回，
+// 由调用方决定语义（GetUserJobs 视为错误，JobExists 视为不存在）。
 func (p *SlurmRestdProvider) getJobs(ctx context.Context, reqURL string) ([]map[string]any, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -68,7 +79,7 @@ func (p *SlurmRestdProvider) getJobs(ctx context.Context, reqURL string) ([]map[
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, errSlurmJobNotFound
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("slurm restd GET %s: HTTP %d", reqURL, resp.StatusCode)
