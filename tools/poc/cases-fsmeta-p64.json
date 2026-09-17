@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "cluster": "inkcm.ihep.ac.cn:scheduler@inkcm.ihep.ac.cn",
+  "job": "14373.0",
+  "time_range": {
+    "from": "2026-09-12T08:00:00+08:00",
+    "to": "2026-09-12T14:00:00+08:00"
+  },
+  "cases": [
+    {
+      "name": "fsmeta-1h-p64",
+      "charts": [
+        {
+          "chart_id": "job_fsmeta",
+          "branch_id": "job_fsmeta",
+          "collector": "fs_metadata",
+          "fields": [
+            "data.job_metadata_ops_total",
+            "data.job_metadata_ops_rate",
+            "data.job_ops.op_name",
+            "data.job_ops.calls",
+            "data.job_ops.calls_rate",
+            "data.job_ops.errors",
+            "data.job_ops.success",
+            "data.job_ops.last_errno",
+            "data.job_ops.total_latency_ns",
+            "data.job_ops.max_latency_ns",
+            "data.job_ops.latency_hist",
+            "data.processes.pid",
+            "data.processes.metadata_ops_total",
+            "data.processes.metadata_ops_rate",
+            "data.processes.ops.errors"
+          ],
+          "from": "2026-09-12T08:00:00+08:00",
+          "to": "2026-09-12T09:00:00+08:00",
+          "page_size": 64
+        }
+      ]
+    },
+    {
+      "name": "fsmeta-6h-p64",
+      "charts": [
+        {
+          "chart_id": "job_fsmeta",
+          "branch_id": "job_fsmeta",
+          "collector": "fs_metadata",
+          "fields": [
+            "data.job_metadata_ops_total",
+            "data.job_metadata_ops_rate",
+            "data.job_ops.op_name",
+            "data.job_ops.calls",
+            "data.job_ops.calls_rate",
+            "data.job_ops.errors",
+            "data.job_ops.success",
+            "data.job_ops.last_errno",
+            "data.job_ops.total_latency_ns",
+            "data.job_ops.max_latency_ns",
+            "data.job_ops.latency_hist",
+            "data.processes.pid",
+            "data.processes.metadata_ops_total",
+            "data.processes.metadata_ops_rate",
+            "data.processes.ops.errors"
+          ],
+          "from": "2026-09-12T08:00:00+08:00",
+          "to": "2026-09-12T14:00:00+08:00",
+          "page_size": 64
+        }
+      ]
+    }
+  ]
+}
