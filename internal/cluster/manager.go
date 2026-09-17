@@ -152,6 +152,11 @@ func (m *Manager) GetAllNames() []string {
 	return names
 }
 
+// EnabledMetas 返回全部启用集群的元数据（启动期 mappings 校验入口）
+func (m *Manager) EnabledMetas() []*model.ClusterMeta {
+	return m.GetAll()
+}
+
 func (m *Manager) safeFetch() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -42,6 +42,40 @@ func parseLogLevel(s string) slog.Level {
 	}
 }
 
+// clusterMappingsConfigured 判断是否实际配置了集群映射：
+// CLUSTER_MAPPINGS_FILE 非空，或 CLUSTER_MAPPINGS 非空且非默认 "{}"
+func clusterMappingsConfigured(viz config.VizConfig) bool {
+	if viz.ClusterMappingsFile != "" {
+		return true
+	}
+	inline := strings.TrimSpace(viz.ClusterMappings)
+	return inline != "" && inline != "{}"
+}
+
+// wireClusterMappings 加载并校验本地集群映射（对齐 legacy 启动期 validate_cluster_mappings）。
+// CLUSTER_MAPPINGS_FILE 优先于 CLUSTER_MAPPINGS；未配置时跳过，
+// 保证既有未配置 mappings 的部署启动不受影响；校验失败则启动失败。
+func wireClusterMappings(cfg *config.Config, clusterMgr *cluster.Manager) error {
+	if !clusterMappingsConfigured(cfg.Viz) {
+		slog.Debug("cluster mappings not configured, skipping startup validation")
+		return nil
+	}
+
+	var (
+		mappings *cluster.Mappings
+		err      error
+	)
+	if cfg.Viz.ClusterMappingsFile != "" {
+		mappings, err = cluster.LoadMappings(cfg.Viz.ClusterMappingsFile)
+	} else {
+		mappings, err = cluster.LoadMappingsFromBytes([]byte(cfg.Viz.ClusterMappings))
+	}
+	if err != nil {
+		return fmt.Errorf("加载集群映射配置失败: %w", err)
+	}
+	return mappings.Validate(clusterMgr.EnabledMetas())
+}
+
 func main() {
 	// 引导阶段先用 Info 级别，确保配置加载失败等早期日志可见
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
@@ -73,6 +107,12 @@ func main() {
 		os.Exit(1)
 	}
 	go clusterMgr.BackgroundRefresh()
+
+	// 可选接线：实际配置了集群映射时加载并校验，未配置时跳过
+	if err := wireClusterMappings(cfg, clusterMgr); err != nil {
+		slog.Error("cluster mappings validation failed", "error", err)
+		os.Exit(1)
+	}
 
 	// 初始化 ES 客户端管理器（惰性创建，注入 clusterMgr）
 	esManager := repository.NewClientManager(clusterMgr)
