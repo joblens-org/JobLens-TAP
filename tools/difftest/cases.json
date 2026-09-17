@@ -1,0 +1,142 @@
+[
+  {
+    "name": "frontend-job-monitor-data",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17 00:00:00",
+      "end_time": "2026-09-18 00:00:00"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-job-is-monitoring",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_is_monitoring",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-query-job",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_job",
+    "query": {
+      "cluster_name": "{cluster}",
+      "page": "1",
+      "limit": "20"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-health",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/health",
+    "expect": "json"
+  },
+  {
+    "name": "agent-share-availability",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}/availability",
+    "expect": "json"
+  },
+  {
+    "name": "agent-share-relay",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}",
+    "expect": "json"
+  },
+  {
+    "name": "agent-share-stream",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}/stream",
+    "expect": "ndjson"
+  },
+  {
+    "name": "tap-health",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/health",
+    "expect": "json"
+  },
+  {
+    "name": "tap-schema",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/schema",
+    "query": {
+      "cluster": "{cluster}"
+    },
+    "expect": "json",
+    "sort_arrays": ["data.collectors"]
+  },
+  {
+    "name": "tap-data-raw",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/raw",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "from": "now-1h",
+      "fields": "cpu,mem,host"
+    },
+    "expect": "json",
+    "extra_whitelist": ["query_time_ms"]
+  },
+  {
+    "name": "tap-data-timeseries",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/timeseries",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "metric": "cpu",
+      "interval": "1m",
+      "from": "now-1h"
+    },
+    "expect": "json",
+    "extra_whitelist": ["query_time_ms"]
+  },
+  {
+    "name": "tap-data-raw-stream",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/raw/stream",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "from": "now-1h",
+      "page_size": "10"
+    },
+    "expect": "ndjson",
+    "extra_whitelist": ["query_time_ms"]
+  },
+  {
+    "name": "tap-data-timeseries-stream",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/timeseries/stream",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "metric": "cpu",
+      "interval": "1m",
+      "from": "now-1h"
+    },
+    "expect": "ndjson",
+    "extra_whitelist": ["query_time_ms"]
+  }
+]
