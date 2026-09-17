@@ -1,0 +1,147 @@
+// viz.go 可视化后端（Viz）配置：环境变量与默认值以
+// legacy/backend/config/__init__.py 的 35 个 get_* 为权威逐一对表移植。
+package config
+
+import (
+	"os"
+	"strings"
+	"time"
+)
+
+// VizConfig 可视化后端配置（JOBLENS_* 等前缀，与 TAP_* 并存，互不影响）。
+type VizConfig struct {
+	// ---- 认证（对应 legacy get_auth_* / get_admin_password）----
+	AuthMode          string `env:"JOBLENS_AUTH_MODE" envDefault:"disabled"`                 // disabled|dev|external_ticket|legacy_compat|oidc|passwd
+	AuthPublicBaseURL string `env:"JOBLENS_AUTH_PUBLIC_BASE_URL" envDefault:"http://localhost:8000"`
+	AuthLaunchURLTmpl string `env:"JOBLENS_AUTH_LAUNCH_URL_TEMPLATE"`                        // external_ticket/legacy_compat 模式必填
+	AuthExchangeURL   string `env:"JOBLENS_AUTH_EXCHANGE_URL"`
+	UserGroupsSource  string `env:"JOBLENS_AUTH_USER_GROUPS_SOURCE" envDefault:"http"`       // http|linux
+	UserGroupsURL     string `env:"JOBLENS_AUTH_USER_GROUPS_URL"`
+	UserGroupsCommand string `env:"JOBLENS_AUTH_USER_GROUPS_COMMAND" envDefault:"id -Gn -- {username}"` // shlex 模板
+	AuthServiceName   string `env:"JOBLENS_AUTH_SERVICE_NAME" envDefault:"joblens"`
+	AuthServiceSecret string `env:"JOBLENS_AUTH_SERVICE_SECRET"`
+	AuthRedirectParam string `env:"JOBLENS_AUTH_REDIRECT_PARAM_NAME" envDefault:"redirect"`
+	CookieSecure      bool   `env:"JOBLENS_AUTH_COOKIE_SECURE" envDefault:"true"` // __Host- 前缀要求 Secure；本地 HTTP 设 false
+	AdminPassword     string `env:"JOBLENS_ADMIN_PASSWORD"`                      // passwd 模式首启初始密码
+
+	// 会话 TTL：legacy 单位为纯秒数（int），time.Duration 无法直接解析无单位数字，
+	// 经 SessionTTLSeconds 中转、由 Normalize 换算成 SessionTTL。
+	SessionTTLSeconds int `env:"JOBLENS_AUTH_SESSION_TTL_SECONDS" envDefault:"28800"`
+	SessionTTL        time.Duration
+
+	// ---- OIDC（oidc 模式：public client + PKCE，legacy 不管理 client_secret）----
+	OIDCIssuer         string `env:"JOBLENS_AUTH_OIDC_ISSUER"` // 尾部 "/" 会被去除
+	OIDCClientID       string `env:"JOBLENS_AUTH_OIDC_CLIENT_ID"`
+	OIDCClientSecret   string `env:"JOBLENS_AUTH_OIDC_CLIENT_SECRET"` // brief 要求保留；legacy 不读取
+	OIDCRedirectURI    string `env:"JOBLENS_AUTH_OIDC_REDIRECT_URI"`
+	OIDCScopes         string `env:"JOBLENS_AUTH_OIDC_SCOPES" envDefault:"openid profile"`
+	OIDCAdminGroups    string `env:"JOBLENS_AUTH_OIDC_ADMIN_GROUPS" envDefault:"[]"` // JSON 数组字符串
+	OIDCTimeoutSeconds int    `env:"JOBLENS_AUTH_OIDC_TIMEOUT" envDefault:"10"`      // 秒，同 SessionTTL 中转
+	OIDCTimeout        time.Duration
+	OIDCTLSVerify      bool `env:"JOBLENS_AUTH_OIDC_TLS_VERIFY" envDefault:"true"`
+
+	// ---- 存储（对应 legacy get_db_path）----
+	DBPath       string `env:"DB_PATH" envDefault:"/var/lib/joblens/joblens.db"`
+	SQLiteDBPath string `env:"SQLITE_DB_PATH"` // 兼容别名：设置时在 Normalize 覆盖 DB_PATH
+
+	// ---- Registry / JobLens 服务发现 ----
+	RegistryHost        string `env:"REGISTRY_HOST" envDefault:"http://192.168.82.47"`
+	RegistryPort        string `env:"REGISTRY_PORT" envDefault:"8080"`
+	RegistryServicesURL string `env:"REGISTRY_SERVICES_URL"` // 反代形态完整 URL；未设时由 host:port 拼 /services
+	JoblensSvcHost      string `env:"JOBLENS_SERVICE_HOST" envDefault:"http://192.168.82.47"`
+	JoblensSvcPort      string `env:"JOBLENS_SERVICE_PORT" envDefault:"8000"`
+
+	// ---- 集群映射 / 隐藏集群 / 包目录 ----
+	ClusterMappingsFile string   `env:"CLUSTER_MAPPINGS_FILE"` // YAML 文件优先于 ClusterMappings
+	ClusterMappings     string   `env:"CLUSTER_MAPPINGS" envDefault:"{}"` // JSON 对象字符串
+	HiddenClusters      []string `env:"JOBLENS_HIDDEN_CLUSTERS"`          // 逗号分隔；同时匹配 cluster_name 与 alias
+	PackageDir          string   `env:"PACKAGE_DIR"`                      // 为空时 Normalize 取当前工作目录
+
+	// ---- 调度器后端（对应 get_condor_backend / get_slurm_backend 等）----
+	CondorBackend      string `env:"JOBLENS_CONDOR_BACKEND" envDefault:"restd"` // restd|command；无效值 Normalize 降级 command
+	CondorRestdBaseURL string `env:"HTCONDOR_RESTD_BASE_URL" envDefault:"http://htcondor-restd:9680"`
+	SlurmBackend       string `env:"JOBLENS_SLURM_BACKEND" envDefault:"restd"` // restd|command；无效值 Normalize 降级 command
+	SlurmRestdBaseURL  string `env:"SLURM_RESTD_BASE_URL" envDefault:"http://slurm-restd:8080"`
+	SlurmAPIVersion    string `env:"SLURM_API_VERSION" envDefault:"v0.0.44"`
+
+	// ---- 查询 / 可见性缓存 TTL（秒；<=0 禁用）----
+	JobQueryCacheTTL   int `env:"JOBLENS_JOB_QUERY_CACHE_TTL" envDefault:"20"`
+	VisibilityCacheTTL int `env:"JOBLENS_VISIBILITY_CACHE_TTL" envDefault:"30"`
+
+	// ---- 分享 / Agent 令牌 / 对外地址 ----
+	ShareTTLHours         int    `env:"JOBLENS_SHARE_TTL_HOURS" envDefault:"168"`
+	AgentTokenTTLHours    int    `env:"JOBLENS_AGENT_TOKEN_TTL_HOURS" envDefault:"720"`
+	PublicBaseURL         string `env:"JOBLENS_PUBLIC_BASE_URL"` // 为空时 Normalize 回落 FrontendPublicBaseURL
+	FrontendPublicBaseURL string `env:"JOBLENS_FRONTEND_PUBLIC_BASE_URL"`
+
+	// ---- TAP 对拍（过渡期专用，Phase 3 后废弃）----
+	TapBaseURL string `env:"TAP_BASE_URL" envDefault:"http://192.168.82.46:8080"`
+	TapTimeout int    `env:"TAP_TIMEOUT" envDefault:"10"` // 秒
+}
+
+// Normalize 填充派生默认值并归一化，语义对齐 legacy/backend/config 的 get_*：
+// SQLITE_DB_PATH 覆盖 DB_PATH、秒数换算 Duration、PublicBaseURL 回落、
+// PackageDir 取工作目录、backend 非法值降级、URL 去尾斜杠、HiddenClusters 去空项。
+func (v *VizConfig) Normalize() {
+	// legacy：SQLITE_DB_PATH 设置时覆盖 DB_PATH
+	if v.SQLiteDBPath != "" {
+		v.DBPath = v.SQLiteDBPath
+	}
+
+	// 秒 → Duration（legacy 环境变量单位为纯秒数）
+	v.SessionTTL = time.Duration(v.SessionTTLSeconds) * time.Second
+	v.OIDCTimeout = time.Duration(v.OIDCTimeoutSeconds) * time.Second
+
+	// legacy get_public_base_url：JOBLENS_PUBLIC_BASE_URL 空时回落 JOBLENS_FRONTEND_PUBLIC_BASE_URL
+	if v.PublicBaseURL == "" {
+		v.PublicBaseURL = v.FrontendPublicBaseURL
+	}
+
+	// legacy get_package_dir：未设置时取当前工作目录
+	if v.PackageDir == "" {
+		if wd, err := os.Getwd(); err == nil {
+			v.PackageDir = wd
+		}
+	}
+
+	// 枚举值归一化（strip + lower，对齐 legacy）
+	v.AuthMode = strings.ToLower(strings.TrimSpace(v.AuthMode))
+	v.UserGroupsSource = strings.ToLower(strings.TrimSpace(v.UserGroupsSource))
+	v.CondorBackend = normalizeSchedulerBackend(v.CondorBackend)
+	v.SlurmBackend = normalizeSchedulerBackend(v.SlurmBackend)
+
+	// URL 去尾部斜杠（对齐 legacy rstrip("/")）
+	for _, u := range []*string{
+		&v.AuthPublicBaseURL,
+		&v.FrontendPublicBaseURL,
+		&v.PublicBaseURL,
+		&v.TapBaseURL,
+		&v.CondorRestdBaseURL,
+		&v.SlurmRestdBaseURL,
+		&v.RegistryServicesURL,
+		&v.OIDCIssuer,
+	} {
+		*u = strings.TrimRight(*u, "/")
+	}
+
+	// legacy get_hidden_clusters：去除每项首尾空白并过滤空项
+	if len(v.HiddenClusters) > 0 {
+		kept := make([]string, 0, len(v.HiddenClusters))
+		for _, c := range v.HiddenClusters {
+			if c = strings.TrimSpace(c); c != "" {
+				kept = append(kept, c)
+			}
+		}
+		v.HiddenClusters = kept
+	}
+}
+
+// normalizeSchedulerBackend 归一化调度器后端类型：strip + lower，
+// 非法值降级为 command（对齐 legacy get_condor_backend / get_slurm_backend）。
+func normalizeSchedulerBackend(backend string) string {
+	b := strings.ToLower(strings.TrimSpace(backend))
+	if b != "restd" && b != "command" {
+		return "command"
+	}
+	return b
+}

@@ -67,8 +67,11 @@ type Config struct {
 
 	// Agent 重试配置（采集触发用）
 	AgentRetryInitialDelay time.Duration `env:"TAP_AGENT_RETRY_INITIAL_DELAY" envDefault:"500ms"`
-	AgentRetryMaxAttempts  int           `env:"TAP_AGENT_RETRY_MAX_ATTEMPTS" envDefault:"3"`
+	AgentRetryMaxAttempts  int           `env:"TAP_AGENT_RETRY_MAX_ATTEMPS" envDefault:"3"`
 	AgentRetryMultiplier   float64       `env:"TAP_AGENT_RETRY_MULTIPLIER" envDefault:"2.0"`
+
+	// 可视化后端配置（嵌套 struct，env.Parse 会递归解析其中 JOBLENS_* 等变量）
+	Viz VizConfig
 }
 
 // Load 从环境变量加载配置
@@ -108,6 +111,7 @@ func Load() (*Config, error) {
 	model.SetDefaultRegistry(cfg.Registry)
 
 	cfg.Normalize()
+	cfg.Viz.Normalize()
 
 	return cfg, nil
 }
