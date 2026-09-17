@@ -13,8 +13,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN rm -f /etc/yum.repos.d/almalinux-*repo
-COPY backend/container-repos/alma.repo /etc/yum.repos.d/almalinux.repo
-COPY backend/container-repos/epel.repo /etc/yum.repos.d/epel.repo
+COPY legacy/backend/container-repos/alma.repo /etc/yum.repos.d/almalinux.repo
+COPY legacy/backend/container-repos/epel.repo /etc/yum.repos.d/epel.repo
 
 RUN dnf -y update && \
     dnf install -y --allowerasing \
@@ -31,10 +31,10 @@ RUN alternatives --install /usr/bin/python python /usr/bin/python3.12 1 && \
     alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1 && \
     alternatives --set python3 /usr/bin/python3.12
 
-COPY backend/requirements.txt ./backend/requirements.txt
+COPY legacy/backend/requirements.txt ./backend/requirements.txt
 RUN pip3.12 install --no-cache-dir -r backend/requirements.txt
 
-COPY backend/ ./backend/
+COPY legacy/backend/ ./backend/
 
 RUN mkdir -p /data
 

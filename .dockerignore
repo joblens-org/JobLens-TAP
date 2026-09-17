@@ -1,0 +1,14 @@
+.git
+.gitignore
+.superpowers/
+.github/
+.opencode/
+.omo/
+bin/
+reports/
+docs/
+legacy/backend/__pycache__/
+legacy/backend/.pytest_cache/
+legacy/backend/.ruff_cache/
+legacy/backend/.mypy_cache/
+legacy/backend/.venv/
