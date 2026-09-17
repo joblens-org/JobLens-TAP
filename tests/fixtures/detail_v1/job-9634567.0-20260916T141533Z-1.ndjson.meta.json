@@ -1,0 +1,32 @@
+{
+  "source": "v1 detail pipeline baseline (git worktree 288efd50f83738e10b2cb5f708b2cf47d0c2a543)",
+  "endpoint": "POST /api/v2/joblens/job_monitor_data/stream",
+  "request": {
+    "jobId": "9634567.0",
+    "cluster_name": "IHEPCondor",
+    "start_time": "2026-09-16T14:15:33Z",
+    "end_time": "2026-09-16T15:15:33Z",
+    "sections": [
+      "resources",
+      "fileio",
+      "network"
+    ],
+    "outputs": [
+      "job_cpu",
+      "job_mem",
+      "job_io",
+      "job_net"
+    ],
+    "max_points": 779,
+    "target_username": "chenjing837",
+    "user_groups": [
+      "juno"
+    ]
+  },
+  "total_bytes": 12145743,
+  "total_frames": 643,
+  "truncated": true,
+  "truncation_rule": "response >5MB -> keep first 2000 lines; actual 643 lines kept in full (below line cap)",
+  "lines_kept": 643,
+  "protocol_version": 1
+}
