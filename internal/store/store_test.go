@@ -184,6 +184,60 @@ func TestAddRecord_thenReadableViaAllGetters(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- canonical groups
+
+// 期望值全部来自 legacy Python 实际输出（backend 环境运行）：
+//   python3 -c "import json;print(repr(json.dumps(sorted(dict.fromkeys(<输入>)))))"
+// json.dumps 默认 ensure_ascii=True、separators=(', ', ': ')。
+// 该编码是 share_tokens/agent_tokens 跨端 user_groups 查重（字符串相等）的契约。
+func TestCanonicalUserGroups_matchesPythonJSONDumps(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		// json.dumps(sorted(dict.fromkeys(['g0','g1','中文组'])))
+		{[]string{"g0", "g1", "中文组"}, `["g0", "g1", "\u4e2d\u6587\u7ec4"]`},
+		// json.dumps(sorted(dict.fromkeys(['g1','g0','g1'])))
+		{[]string{"g1", "g0", "g1"}, `["g0", "g1"]`},
+		// json.dumps(sorted(dict.fromkeys([])))
+		{nil, `[]`},
+		{[]string{}, `[]`},
+		// json.dumps(sorted(dict.fromkeys(['中文组'])))
+		{[]string{"中文组"}, `["\u4e2d\u6587\u7ec4"]`},
+		// json.dumps(sorted(dict.fromkeys(['🎮','a\tb','del\x7f','q"u','x\\y'])))
+		{[]string{"🎮", "a\tb", "del\x7f", `q"u`, `x\y`},
+			`["a\tb", "del\u007f", "q\"u", "x\\y", "\ud83c\udfae"]`},
+		{[]string{"g1"}, `["g1"]`},
+	}
+	for _, c := range cases {
+		if got := canonicalUserGroups(c.in); got != c.want {
+			t.Errorf("canonical(%q) = %s, want %s", c.in, got, c.want)
+		}
+	}
+}
+
+func TestShareToken_multiGroupNonASCII_writtenAsPythonCanonical(t *testing.T) {
+	// Given/When: 多元素 + 中文组名创建 share token 与 agent token
+	s := mustOpenTemp(t)
+	ctx := context.Background()
+	st, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1", "g0", "中文组"}, "alice", 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := s.UpsertAgentToken(ctx, "alice", []string{"g1", "g0", "中文组"}, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Then: user_groups 与 Python json.dumps 逐字节一致（跨端复用查重契约）
+	const pyCanonical = `["g0", "g1", "\u4e2d\u6587\u7ec4"]`
+	if st.UserGroups != pyCanonical {
+		t.Fatalf("share user_groups=%s want=%s", st.UserGroups, pyCanonical)
+	}
+	if at.UserGroups != pyCanonical {
+		t.Fatalf("agent user_groups=%s want=%s", at.UserGroups, pyCanonical)
+	}
+}
+
 // ---------------------------------------------------------------- share tokens
 
 func TestCreateShareToken_reusesActiveToken(t *testing.T) {
@@ -203,7 +257,7 @@ func TestCreateShareToken_reusesActiveToken(t *testing.T) {
 	if t1.Token != t2.Token || t1.ID != t2.ID {
 		t.Fatalf("expected reuse: %+v vs %+v", t1, t2)
 	}
-	if t1.UserGroups != `["g0","g1"]` {
+	if t1.UserGroups != `["g0", "g1"]` {
 		t.Fatalf("canonical groups=%q", t1.UserGroups)
 	}
 	if t1.Revoked || t1.AccessCount != 0 {

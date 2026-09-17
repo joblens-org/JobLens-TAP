@@ -108,7 +108,8 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 		MonitorStartTime: sql.NullString{String: "2026-09-18 10:05:00", Valid: true},
 	})
 
-	share, err := s.CreateShareToken(ctx, "c9", "555.0", []string{"g1"}, "bob", 24)
+	// 多元素 + 中文组名：覆盖 canonical 编码的跨端契约（Python 侧复用验证见报告）
+	share, err := s.CreateShareToken(ctx, "c9", "555.0", []string{"g1", "g0", "中文组"}, "bob", 24)
 	if err != nil {
 		t.Fatal(err)
 	}

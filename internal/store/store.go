@@ -8,11 +8,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	_ "embed"
 	"fmt"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动
@@ -137,8 +137,10 @@ func (s *Store) immTx(ctx context.Context, fn func(conn *sql.Conn) error) error 
 	return nil
 }
 
-// pythonISO 输出与 Python datetime.now(timezone.utc).isoformat() 逐字节兼容的
-// 时间串（微秒精度、+00:00 后缀），保证 expires_at 的字典序比较跨端语义一致。
+// pythonISO 生成与 Python datetime.now(timezone.utc).isoformat() 同族格式的时间串
+// （微秒截断、UTC 时输出 +00:00 后缀）。尾随零形式存在差异：Python 微秒非零时
+// 输出定长 6 位（.500000），本实现按 Go 惯例去尾随零——但两者字典序 = 时间序的
+// 比较语义跨端等价，expires_at 的字符串比较（> / =）不受影响。
 func pythonISO(t time.Time) string {
 	return t.Truncate(time.Microsecond).UTC().
 		Format("2006-01-02T15:04:05.999999-07:00")
@@ -157,7 +159,10 @@ func tokenURLSafe(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// canonicalUserGroups 对照 Python _canonical_user_groups：去重排序后 JSON 编码。
+// canonicalUserGroups 对照 Python _canonical_user_groups：
+// 与 json.dumps(sorted(dict.fromkeys(groups))) 的输出逐字节一致
+// （ensure_ascii=True、", " 分隔）。user_groups 列的跨端复用查重依赖该编码，
+// 差一个字符即断裂，故不使用 encoding/json（其无空格、不转义非 ASCII）。
 func canonicalUserGroups(groups []string) string {
 	seen := make(map[string]struct{}, len(groups))
 	uniq := make([]string, 0, len(groups))
@@ -167,9 +172,53 @@ func canonicalUserGroups(groups []string) string {
 			uniq = append(uniq, g)
 		}
 	}
+	// Go sort.Strings 按 UTF-8 字节序，与 Python 按码点排序结果一致
 	sort.Strings(uniq)
-	b, _ := json.Marshal(uniq) // []string 序列化不可能失败
-	return string(b)
+	parts := make([]string, len(uniq))
+	for i, g := range uniq {
+		parts[i] = pythonJSONString(g)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// pythonJSONString 复刻 Python json.encoder.encode_basestring_ascii：
+// 可打印 ASCII（0x20-0x7e）原样（" 与 \ 除外），\b\t\n\f\r 短转义，
+// 其余码点转 \uXXXX（小写 hex），BMP 外码点转 UTF-16 代理对（两个 \uXXXX）。
+func pythonJSONString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			b.WriteString(`\"`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r >= 0x20 && r <= 0x7e {
+				b.WriteRune(r)
+				continue
+			}
+			if r <= 0xFFFF {
+				fmt.Fprintf(&b, `\u%04x`, r)
+				continue
+			}
+			v := r - 0x10000
+			fmt.Fprintf(&b, `\u%04x\u%04x`,
+				0xD800|((v>>10)&0x3FF), 0xDC00|(v&0x3FF))
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // scanner 统一 *sql.Row / *sql.Rows 的扫描接口。
