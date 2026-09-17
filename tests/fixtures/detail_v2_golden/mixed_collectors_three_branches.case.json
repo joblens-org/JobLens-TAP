@@ -1,0 +1,166 @@
+{
+  "name": "mixed_collectors_three_branches",
+  "description": "单图跨 3 collector（cpu+net+io_latency）→ cpumem/net/new_io_usage 三分支依 registry 序回放",
+  "scenario": [
+    "collector:cpumem",
+    "collector:net",
+    "collector:new_io_usage",
+    "representation:bucket-explicit",
+    "structure:multi-branch"
+  ],
+  "protocol_version": 2,
+  "generator": "legacy/backend/tools/generate_detail_v2_goldens.py",
+  "stub": {
+    "mechanism": "collector_messages 确定性串行桩（复用 backend/tests/test_stream_pipeline_v2.py 构造机制）",
+    "branch_order": "plan_branches 输出序（COLLECTOR_REGISTRY 序，同 collector 内按 fields/from/to 排序）",
+    "record_order": "分支内时间降序（TAP 契约），同 ts 按 host 稳定排序",
+    "record_window_semantics": "from <= time < to（左闭右开）",
+    "batch_size": 64
+  },
+  "query": {
+    "params": [
+      [
+        "cluster",
+        "c"
+      ],
+      [
+        "from",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "to",
+        "2026-01-01T01:00:00Z"
+      ],
+      [
+        "job",
+        "j9634567"
+      ]
+    ],
+    "max_records": 100000,
+    "since": null
+  },
+  "charts": [
+    {
+      "chart_id": "chart_mixed",
+      "outputs": {
+        "job_cpu": "resources",
+        "job_net": "network",
+        "job_io_latency": "fileio"
+      },
+      "metrics": null,
+      "from": "2026-01-01T00:00:00Z",
+      "to": "2026-01-01T01:00:00Z",
+      "bucket_width_ms": 60000,
+      "target_points": null,
+      "mode": "bucket"
+    }
+  ],
+  "selection_outputs": {
+    "job_cpu": "resources",
+    "job_net": "network",
+    "job_io_latency": "fileio"
+  },
+  "branches": [
+    {
+      "collector": "cpumem",
+      "fields": [
+        "summary.cpuPercent"
+      ],
+      "from": "2026-01-01T00:00:00+00:00",
+      "to": "2026-01-01T01:00:00Z",
+      "chart_ids": [
+        "chart_mixed"
+      ],
+      "source": "raw",
+      "record_offset": 0,
+      "record_count": 60,
+      "record_batches": [
+        60
+      ],
+      "done_complete": true,
+      "error_injected": false,
+      "messages": [
+        "meta",
+        "records",
+        "done"
+      ]
+    },
+    {
+      "collector": "net",
+      "fields": [
+        "summary.connections.recv_rate",
+        "summary.connections.send_rate"
+      ],
+      "from": "2026-01-01T00:00:00+00:00",
+      "to": "2026-01-01T01:00:00Z",
+      "chart_ids": [
+        "chart_mixed"
+      ],
+      "source": "raw",
+      "record_offset": 60,
+      "record_count": 60,
+      "record_batches": [
+        60
+      ],
+      "done_complete": true,
+      "error_injected": false,
+      "messages": [
+        "meta",
+        "records",
+        "done"
+      ]
+    },
+    {
+      "collector": "new_io_usage",
+      "fields": [
+        "job_latency.read_hist",
+        "job_latency.write_hist"
+      ],
+      "from": "2026-01-01T00:00:00+00:00",
+      "to": "2026-01-01T01:00:00Z",
+      "chart_ids": [
+        "chart_mixed"
+      ],
+      "source": "raw",
+      "record_offset": 120,
+      "record_count": 60,
+      "record_batches": [
+        60
+      ],
+      "done_complete": true,
+      "error_injected": false,
+      "messages": [
+        "meta",
+        "records",
+        "done"
+      ]
+    }
+  ],
+  "input_records_total": 180,
+  "frame_count": 5,
+  "frame_type_counts": {
+    "meta": 1,
+    "section": 3,
+    "done": 1
+  },
+  "expected_done": {
+    "complete": true,
+    "truncated": false,
+    "stop_reason": "exhausted",
+    "returned": 180,
+    "failed_clusters": [],
+    "resolution": {
+      "method": "time_bucket_minmax",
+      "max_points": null,
+      "outputs": [
+        "job_cpu",
+        "job_io_latency",
+        "job_net"
+      ],
+      "representation": "bucket",
+      "bucket_width_ms": 60000,
+      "target_points": null
+    },
+    "covered_until": "2026-01-01T01:00:00Z"
+  }
+}

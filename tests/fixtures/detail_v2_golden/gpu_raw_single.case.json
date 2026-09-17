@@ -1,0 +1,123 @@
+{
+  "name": "gpu_raw_single",
+  "description": "gpu 单图 raw：summary 标量 + devices 明细进稀疏树补丁",
+  "scenario": [
+    "collector:gpu",
+    "representation:raw",
+    "structure:single-chart"
+  ],
+  "protocol_version": 2,
+  "generator": "legacy/backend/tools/generate_detail_v2_goldens.py",
+  "stub": {
+    "mechanism": "collector_messages 确定性串行桩（复用 backend/tests/test_stream_pipeline_v2.py 构造机制）",
+    "branch_order": "plan_branches 输出序（COLLECTOR_REGISTRY 序，同 collector 内按 fields/from/to 排序）",
+    "record_order": "分支内时间降序（TAP 契约），同 ts 按 host 稳定排序",
+    "record_window_semantics": "from <= time < to（左闭右开）",
+    "batch_size": 64
+  },
+  "query": {
+    "params": [
+      [
+        "cluster",
+        "c"
+      ],
+      [
+        "from",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "to",
+        "2026-01-01T01:00:00Z"
+      ],
+      [
+        "job",
+        "j9634567"
+      ]
+    ],
+    "max_records": 100000,
+    "since": null
+  },
+  "charts": [
+    {
+      "chart_id": "chart_gpu",
+      "outputs": {
+        "job_gpu": "gpu"
+      },
+      "metrics": null,
+      "from": "2026-01-01T00:00:00Z",
+      "to": "2026-01-01T01:00:00Z",
+      "bucket_width_ms": null,
+      "target_points": 60,
+      "mode": "raw"
+    }
+  ],
+  "selection_outputs": {
+    "job_gpu": "gpu"
+  },
+  "branches": [
+    {
+      "collector": "gpu",
+      "fields": [
+        "summary.avg_gpu_mem_bw_util",
+        "summary.avg_gpu_util",
+        "summary.avg_mem_bw_util",
+        "summary.avg_sm_util",
+        "summary.devices.gpu_index",
+        "summary.devices.gpu_mem_bw_util",
+        "summary.devices.gpu_mem_total_bytes",
+        "summary.devices.gpu_name",
+        "summary.devices.gpu_util",
+        "summary.devices.mem_bw_util",
+        "summary.devices.mem_used_bytes",
+        "summary.devices.process_type",
+        "summary.devices.sm_util",
+        "summary.gpu_count",
+        "summary.total_gpu_mem_bytes",
+        "summary.total_mem_used_bytes"
+      ],
+      "from": "2026-01-01T00:00:00+00:00",
+      "to": "2026-01-01T01:00:00Z",
+      "chart_ids": [
+        "chart_gpu"
+      ],
+      "source": "raw",
+      "record_offset": 0,
+      "record_count": 60,
+      "record_batches": [
+        60
+      ],
+      "done_complete": true,
+      "error_injected": false,
+      "messages": [
+        "meta",
+        "records",
+        "done"
+      ]
+    }
+  ],
+  "input_records_total": 60,
+  "frame_count": 32,
+  "frame_type_counts": {
+    "meta": 1,
+    "section": 30,
+    "done": 1
+  },
+  "expected_done": {
+    "complete": true,
+    "truncated": false,
+    "stop_reason": "exhausted",
+    "returned": 60,
+    "failed_clusters": [],
+    "resolution": {
+      "method": "time_bucket_minmax",
+      "max_points": null,
+      "outputs": [
+        "job_gpu"
+      ],
+      "representation": "raw",
+      "bucket_width_ms": null,
+      "target_points": 60
+    },
+    "covered_until": "2026-01-01T01:00:00Z"
+  }
+}
