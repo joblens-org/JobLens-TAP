@@ -29,5 +29,8 @@ Thumbs.db
 .opencode/*
 .omo/
 
+# SDD 执行工作区（scratch）
+.superpowers/
+
 # 本地测试报告/压测产物（不提交）
 reports/
