@@ -3,26 +3,44 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"time"
 )
 
+// legacyBool 对齐 legacy 的宽松 bool 词表：strip+lower 后属于 {"1","true","yes"}
+// 为 true，其余值（含空、0、false、no 及任意非法词）一律 false，不报错
+// （legacy 用 in {...} 判断，无 ParseBool 的严格报错）。
+type legacyBool bool
+
+// UnmarshalText 实现 encoding.TextUnmarshaler，供 caarlos0/env 解析
+// （envDefault 值同样走此路径）。
+func (b *legacyBool) UnmarshalText(text []byte) error {
+	switch strings.ToLower(strings.TrimSpace(string(text))) {
+	case "1", "true", "yes":
+		*b = true
+	default:
+		*b = false
+	}
+	return nil
+}
+
 // VizConfig 可视化后端配置（JOBLENS_* 等前缀，与 TAP_* 并存，互不影响）。
 type VizConfig struct {
 	// ---- 认证（对应 legacy get_auth_* / get_admin_password）----
-	AuthMode          string `env:"JOBLENS_AUTH_MODE" envDefault:"disabled"`                 // disabled|dev|external_ticket|legacy_compat|oidc|passwd
-	AuthPublicBaseURL string `env:"JOBLENS_AUTH_PUBLIC_BASE_URL" envDefault:"http://localhost:8000"`
-	AuthLaunchURLTmpl string `env:"JOBLENS_AUTH_LAUNCH_URL_TEMPLATE"`                        // external_ticket/legacy_compat 模式必填
-	AuthExchangeURL   string `env:"JOBLENS_AUTH_EXCHANGE_URL"`
-	UserGroupsSource  string `env:"JOBLENS_AUTH_USER_GROUPS_SOURCE" envDefault:"http"`       // http|linux
-	UserGroupsURL     string `env:"JOBLENS_AUTH_USER_GROUPS_URL"`
-	UserGroupsCommand string `env:"JOBLENS_AUTH_USER_GROUPS_COMMAND" envDefault:"id -Gn -- {username}"` // shlex 模板
-	AuthServiceName   string `env:"JOBLENS_AUTH_SERVICE_NAME" envDefault:"joblens"`
-	AuthServiceSecret string `env:"JOBLENS_AUTH_SERVICE_SECRET"`
-	AuthRedirectParam string `env:"JOBLENS_AUTH_REDIRECT_PARAM_NAME" envDefault:"redirect"`
-	CookieSecure      bool   `env:"JOBLENS_AUTH_COOKIE_SECURE" envDefault:"true"` // __Host- 前缀要求 Secure；本地 HTTP 设 false
-	AdminPassword     string `env:"JOBLENS_ADMIN_PASSWORD"`                      // passwd 模式首启初始密码
+	AuthMode          string     `env:"JOBLENS_AUTH_MODE" envDefault:"disabled"` // disabled|dev|external_ticket|legacy_compat|oidc|passwd
+	AuthPublicBaseURL string     `env:"JOBLENS_AUTH_PUBLIC_BASE_URL" envDefault:"http://localhost:8000"`
+	AuthLaunchURLTmpl string     `env:"JOBLENS_AUTH_LAUNCH_URL_TEMPLATE"` // external_ticket/legacy_compat 模式必填
+	AuthExchangeURL   string     `env:"JOBLENS_AUTH_EXCHANGE_URL"`
+	UserGroupsSource  string     `env:"JOBLENS_AUTH_USER_GROUPS_SOURCE" envDefault:"http"` // http|linux
+	UserGroupsURL     string     `env:"JOBLENS_AUTH_USER_GROUPS_URL"`
+	UserGroupsCommand string     `env:"JOBLENS_AUTH_USER_GROUPS_COMMAND" envDefault:"id -Gn -- {username}"` // shlex 模板
+	AuthServiceName   string     `env:"JOBLENS_AUTH_SERVICE_NAME" envDefault:"joblens"`
+	AuthServiceSecret string     `env:"JOBLENS_AUTH_SERVICE_SECRET"`
+	AuthRedirectParam string     `env:"JOBLENS_AUTH_REDIRECT_PARAM_NAME" envDefault:"redirect"` // 去空白后为空回退 redirect
+	CookieSecure      legacyBool `env:"JOBLENS_AUTH_COOKIE_SECURE" envDefault:"true"`           // __Host- 前缀要求 Secure；本地 HTTP 设 false
+	AdminPassword     string     `env:"JOBLENS_ADMIN_PASSWORD"`                                 // passwd 模式首启初始密码
 
 	// 会话 TTL：legacy 单位为纯秒数（int），time.Duration 无法直接解析无单位数字，
 	// 经 SessionTTLSeconds 中转、由 Normalize 换算成 SessionTTL。
@@ -38,10 +56,11 @@ type VizConfig struct {
 	OIDCAdminGroups    string `env:"JOBLENS_AUTH_OIDC_ADMIN_GROUPS" envDefault:"[]"` // JSON 数组字符串
 	OIDCTimeoutSeconds int    `env:"JOBLENS_AUTH_OIDC_TIMEOUT" envDefault:"10"`      // 秒，同 SessionTTL 中转
 	OIDCTimeout        time.Duration
-	OIDCTLSVerify      bool `env:"JOBLENS_AUTH_OIDC_TLS_VERIFY" envDefault:"true"`
+	OIDCTLSVerify      legacyBool `env:"JOBLENS_AUTH_OIDC_TLS_VERIFY" envDefault:"true"`
 
 	// ---- 存储（对应 legacy get_db_path）----
-	DBPath       string `env:"DB_PATH" envDefault:"/var/lib/joblens/joblens.db"`
+	// 默认值必须与 legacy 一致：灰度期 Python 单写 / Go 只读打开同一文件，分叉即互操作失效
+	DBPath       string `env:"DB_PATH" envDefault:"/var/lib/fastink/joblens.db"`
 	SQLiteDBPath string `env:"SQLITE_DB_PATH"` // 兼容别名：设置时在 Normalize 覆盖 DB_PATH
 
 	// ---- Registry / JobLens 服务发现 ----
@@ -52,7 +71,7 @@ type VizConfig struct {
 	JoblensSvcPort      string `env:"JOBLENS_SERVICE_PORT" envDefault:"8000"`
 
 	// ---- 集群映射 / 隐藏集群 / 包目录 ----
-	ClusterMappingsFile string   `env:"CLUSTER_MAPPINGS_FILE"` // YAML 文件优先于 ClusterMappings
+	ClusterMappingsFile string   `env:"CLUSTER_MAPPINGS_FILE"`            // YAML 文件优先于 ClusterMappings
 	ClusterMappings     string   `env:"CLUSTER_MAPPINGS" envDefault:"{}"` // JSON 对象字符串
 	HiddenClusters      []string `env:"JOBLENS_HIDDEN_CLUSTERS"`          // 逗号分隔；同时匹配 cluster_name 与 alias
 	PackageDir          string   `env:"PACKAGE_DIR"`                      // 为空时 Normalize 取当前工作目录
@@ -110,7 +129,26 @@ func (v *VizConfig) Normalize() {
 	v.CondorBackend = normalizeSchedulerBackend(v.CondorBackend)
 	v.SlurmBackend = normalizeSchedulerBackend(v.SlurmBackend)
 
-	// URL 去尾部斜杠（对齐 legacy rstrip("/")）
+	// 字符串字段去首尾空白（对齐 legacy 各 get_* 的 .strip()）
+	for _, s := range []*string{
+		&v.AuthLaunchURLTmpl,
+		&v.AuthExchangeURL,
+		&v.UserGroupsURL,
+		&v.AuthServiceName,
+		&v.AuthServiceSecret,
+		&v.AdminPassword,
+		&v.UserGroupsCommand,
+		&v.ClusterMappingsFile,
+		&v.OIDCClientID,
+		&v.OIDCClientSecret,
+		&v.OIDCRedirectURI,
+		&v.OIDCScopes,
+		&v.OIDCAdminGroups,
+	} {
+		*s = strings.TrimSpace(*s)
+	}
+
+	// URL 去首尾空白 + 去尾部斜杠（对齐 legacy strip() + rstrip("/")）
 	for _, u := range []*string{
 		&v.AuthPublicBaseURL,
 		&v.FrontendPublicBaseURL,
@@ -121,7 +159,13 @@ func (v *VizConfig) Normalize() {
 		&v.RegistryServicesURL,
 		&v.OIDCIssuer,
 	} {
-		*u = strings.TrimRight(*u, "/")
+		*u = strings.TrimRight(strings.TrimSpace(*u), "/")
+	}
+
+	// legacy get_auth_redirect_param_name：.strip() 后为空回退 "redirect"
+	v.AuthRedirectParam = strings.TrimSpace(v.AuthRedirectParam)
+	if v.AuthRedirectParam == "" {
+		v.AuthRedirectParam = "redirect"
 	}
 
 	// legacy get_hidden_clusters：去除每项首尾空白并过滤空项
@@ -134,6 +178,18 @@ func (v *VizConfig) Normalize() {
 		}
 		v.HiddenClusters = kept
 	}
+}
+
+// Validate 校验必须在启动期 fail-fast 的取值约束（对齐 legacy 报错语义）。
+func (v *VizConfig) Validate() error {
+	// legacy _get_positive_int_env：分享 / Agent 令牌 TTL 为 0 或负数拒绝启动
+	if v.ShareTTLHours <= 0 {
+		return fmt.Errorf("JOBLENS_SHARE_TTL_HOURS 必须是正整数: %d", v.ShareTTLHours)
+	}
+	if v.AgentTokenTTLHours <= 0 {
+		return fmt.Errorf("JOBLENS_AGENT_TOKEN_TTL_HOURS 必须是正整数: %d", v.AgentTokenTTLHours)
+	}
+	return nil
 }
 
 // normalizeSchedulerBackend 归一化调度器后端类型：strip + lower，

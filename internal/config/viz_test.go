@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,8 +140,8 @@ func TestVizConfigLegacyDefaults(t *testing.T) {
 		t.Error("OIDCTLSVerify default should be true")
 	}
 
-	// 存储默认值
-	if v.DBPath != "/var/lib/joblens/joblens.db" {
+	// 存储默认值（对齐 legacy get_db_path；灰度期 Python 单写/Go 只读须打开同一文件）
+	if v.DBPath != "/var/lib/fastink/joblens.db" {
 		t.Errorf("DBPath=%q", v.DBPath)
 	}
 
@@ -357,5 +358,147 @@ func TestVizConfigMissingLegacyFields(t *testing.T) {
 	}
 	if len(v.HiddenClusters) != 2 || v.HiddenClusters[0] != "alpha" || v.HiddenClusters[1] != "beta" {
 		t.Errorf("HiddenClusters=%v", v.HiddenClusters)
+	}
+}
+
+// TestVizConfigPositiveIntValidation 对齐 legacy _get_positive_int_env：
+// 分享 / Agent 令牌 TTL 为 0 或负数时 Load 必须报错（fail-fast）。
+func TestVizConfigPositiveIntValidation(t *testing.T) {
+	t.Setenv("JOBLENS_SHARE_TTL_HOURS", "0")
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "JOBLENS_SHARE_TTL_HOURS") {
+		t.Fatalf("want error mentioning JOBLENS_SHARE_TTL_HOURS, got %v", err)
+	}
+
+	t.Setenv("JOBLENS_SHARE_TTL_HOURS", "168")
+	t.Setenv("JOBLENS_AGENT_TOKEN_TTL_HOURS", "-1")
+	_, err = Load()
+	if err == nil || !strings.Contains(err.Error(), "JOBLENS_AGENT_TOKEN_TTL_HOURS") {
+		t.Fatalf("want error mentioning JOBLENS_AGENT_TOKEN_TTL_HOURS, got %v", err)
+	}
+
+	// 合法正值正常加载
+	t.Setenv("JOBLENS_AGENT_TOKEN_TTL_HOURS", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Viz.ShareTTLHours != 168 || cfg.Viz.AgentTokenTTLHours != 1 {
+		t.Fatalf("ShareTTLHours=%d AgentTokenTTLHours=%d", cfg.Viz.ShareTTLHours, cfg.Viz.AgentTokenTTLHours)
+	}
+}
+
+// TestVizConfigStripSemantics 对齐 legacy 各 get_* 的 .strip()：
+// 字符串字段去除首尾空白；OIDCIssuer 再去尾斜杠；AuthRedirectParam
+// 去空白后为空时回退 "redirect"（对齐 .strip() or "redirect"）。
+func TestVizConfigStripSemantics(t *testing.T) {
+	t.Setenv("JOBLENS_AUTH_LAUNCH_URL_TEMPLATE", " https://portal/launch ")
+	t.Setenv("JOBLENS_AUTH_EXCHANGE_URL", " https://portal/exchange ")
+	t.Setenv("JOBLENS_AUTH_USER_GROUPS_URL", " http://groups/api ")
+	t.Setenv("JOBLENS_AUTH_SERVICE_NAME", " joblens-svc ")
+	t.Setenv("JOBLENS_AUTH_SERVICE_SECRET", " s3cret ")
+	t.Setenv("JOBLENS_ADMIN_PASSWORD", " pw123 ")
+	t.Setenv("JOBLENS_AUTH_USER_GROUPS_COMMAND", " id -Gn ")
+	t.Setenv("CLUSTER_MAPPINGS_FILE", " /etc/mappings.yaml ")
+	t.Setenv("JOBLENS_AUTH_OIDC_ISSUER", " https://idp.example.com/ ")
+	t.Setenv("JOBLENS_AUTH_OIDC_CLIENT_ID", " client-a ")
+	t.Setenv("JOBLENS_AUTH_OIDC_CLIENT_SECRET", " secret-a ")
+	t.Setenv("JOBLENS_AUTH_OIDC_REDIRECT_URI", " https://app/cb ")
+	t.Setenv("JOBLENS_AUTH_OIDC_SCOPES", " openid email ")
+	t.Setenv("JOBLENS_AUTH_OIDC_ADMIN_GROUPS", ` ["ops"] `)
+	t.Setenv("JOBLENS_AUTH_REDIRECT_PARAM_NAME", " next ")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := cfg.Viz
+	if v.AuthLaunchURLTmpl != "https://portal/launch" || v.AuthExchangeURL != "https://portal/exchange" {
+		t.Errorf("launch/exchange not stripped: %q %q", v.AuthLaunchURLTmpl, v.AuthExchangeURL)
+	}
+	if v.UserGroupsURL != "http://groups/api" {
+		t.Errorf("UserGroupsURL=%q", v.UserGroupsURL)
+	}
+	if v.AuthServiceName != "joblens-svc" || v.AuthServiceSecret != "s3cret" || v.AdminPassword != "pw123" {
+		t.Errorf("auth strings not stripped: %q %q %q", v.AuthServiceName, v.AuthServiceSecret, v.AdminPassword)
+	}
+	if v.UserGroupsCommand != "id -Gn" {
+		t.Errorf("UserGroupsCommand=%q", v.UserGroupsCommand)
+	}
+	if v.ClusterMappingsFile != "/etc/mappings.yaml" {
+		t.Errorf("ClusterMappingsFile=%q", v.ClusterMappingsFile)
+	}
+	if v.OIDCIssuer != "https://idp.example.com" { // strip + 去尾斜杠
+		t.Errorf("OIDCIssuer=%q", v.OIDCIssuer)
+	}
+	if v.OIDCClientID != "client-a" || v.OIDCClientSecret != "secret-a" || v.OIDCRedirectURI != "https://app/cb" {
+		t.Errorf("oidc strings not stripped: %q %q %q", v.OIDCClientID, v.OIDCClientSecret, v.OIDCRedirectURI)
+	}
+	if v.OIDCScopes != "openid email" {
+		t.Errorf("OIDCScopes=%q", v.OIDCScopes)
+	}
+	if v.OIDCAdminGroups != `["ops"]` {
+		t.Errorf("OIDCAdminGroups=%q", v.OIDCAdminGroups)
+	}
+	if v.AuthRedirectParam != "next" {
+		t.Errorf("AuthRedirectParam=%q", v.AuthRedirectParam)
+	}
+
+	// 全空白回退默认 "redirect"
+	t.Setenv("JOBLENS_AUTH_REDIRECT_PARAM_NAME", "   ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Viz.AuthRedirectParam != "redirect" {
+		t.Errorf("AuthRedirectParam=%q want redirect", cfg.Viz.AuthRedirectParam)
+	}
+}
+
+// TestVizConfigLegacyBoolVocabulary 对齐 legacy 词表 {"1","true","yes"}：
+// yes/YES 视为 true，no/0/false 及任意非法词表值视为 false，不报错。
+func TestVizConfigLegacyBoolVocabulary(t *testing.T) {
+	t.Setenv("JOBLENS_AUTH_COOKIE_SECURE", "yes")
+	t.Setenv("JOBLENS_AUTH_OIDC_TLS_VERIFY", "YES")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Viz.CookieSecure {
+		t.Error("COOKIE_SECURE=yes should be true")
+	}
+	if !cfg.Viz.OIDCTLSVerify {
+		t.Error("OIDC_TLS_VERIFY=YES should be true")
+	}
+
+	t.Setenv("JOBLENS_AUTH_COOKIE_SECURE", "no")
+	t.Setenv("JOBLENS_AUTH_OIDC_TLS_VERIFY", "0")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Viz.CookieSecure {
+		t.Error("COOKIE_SECURE=no should be false")
+	}
+	if cfg.Viz.OIDCTLSVerify {
+		t.Error("OIDC_TLS_VERIFY=0 should be false")
+	}
+}
+
+// TestVizConfigEmptyEnvFallsBackToDefault 锁定 caarlos0/env v11 行为：
+// 环境变量存在但为空字符串时回退 envDefault（v11.4.0 getOr 显式支持），
+// 不报错，对齐 legacy 对空值"视同未设置"的容错预期。
+func TestVizConfigEmptyEnvFallsBackToDefault(t *testing.T) {
+	t.Setenv("JOBLENS_SHARE_TTL_HOURS", "")
+	t.Setenv("JOBLENS_AUTH_SESSION_TTL_SECONDS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("empty env should fall back to defaults, got err: %v", err)
+	}
+	if cfg.Viz.ShareTTLHours != 168 {
+		t.Errorf("ShareTTLHours=%d want 168", cfg.Viz.ShareTTLHours)
+	}
+	if cfg.Viz.SessionTTL != 28800*time.Second {
+		t.Errorf("SessionTTL=%v want 28800s", cfg.Viz.SessionTTL)
 	}
 }

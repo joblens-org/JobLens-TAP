@@ -112,6 +112,9 @@ func Load() (*Config, error) {
 
 	cfg.Normalize()
 	cfg.Viz.Normalize()
+	if err := cfg.Viz.Validate(); err != nil {
+		return nil, fmt.Errorf("viz config: %w", err)
+	}
 
 	return cfg, nil
 }
