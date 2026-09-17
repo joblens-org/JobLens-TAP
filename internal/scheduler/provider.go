@@ -1,6 +1,5 @@
 // provider.go 调度器 Provider 接口与 Condor 域共享逻辑（RESTD 与 CLI 复用）。
-// 移植权威：legacy/backend/schedulers/htc_restd_jobs.py（状态/时间/过滤/校验语义），
-// Go 版契约（小写五态、RFC3339、/jobs 路径）以 task-5-brief.md 为准。
+// 移植权威：legacy/backend/schedulers/htc_restd_jobs.py（状态/时间/映射/过滤/校验语义）。
 package scheduler
 
 import (
@@ -11,7 +10,8 @@ import (
 	"time"
 )
 
-// Job 调度器作业统一视图（Raw 保留原始字段供上层使用）。
+// Job 调度器作业统一视图。Raw 为 legacy 映射 dict 的完整键集
+// （Condor 对齐 _map_job_classad 13 键，Slurm 对齐 _build_job_dict 12 键）。
 type Job struct {
 	JobID     string
 	Owner     string
@@ -21,7 +21,9 @@ type Job struct {
 	Raw       map[string]any
 }
 
-// Query 作业查询条件：Username 必填；UserGroups 非空时附加组白名单；JobID 用于存在性检查。
+// Query 作业查询条件。
+// UserGroups 由上层用于 schedd/tag 选择（internal/cluster.ResolveTags），
+// 不参与作业过滤 — legacy 无组白名单逻辑（fix F7）。
 type Query struct {
 	Username   string
 	UserGroups []string
@@ -35,11 +37,14 @@ type Provider interface {
 	Name() string
 }
 
-// restdTimeout 对齐 Python RESTD_TIMEOUT = 10 秒。
+// restdTimeout 对齐 Python RESTD_TIMEOUT = 10 秒（亦即 CLI sub_command timeout）。
 const restdTimeout = 10 * time.Second
 
-// shanghaiTZ 上海固定 +8 时区（无夏令时，免 tzdata 依赖），对齐 Python ZoneInfo("Asia/Shanghai")。
+// shanghaiTZ 上海固定 +8 时区（无夏令时，免 tzdata 依赖），对齐 ZoneInfo("Asia/Shanghai")。
 var shanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
+
+// shanghaiTimeLayout 对齐 _ts_to_shanghai 的 "%Y-%m-%d %H:%M:%S"（无时区后缀）。
+const shanghaiTimeLayout = "2006-01-02 15:04:05"
 
 // safeInt 安全整数转换，失败返回 0（对齐 _safe_int；JSON 数字解码为 float64）。
 func safeInt(v any) int64 {
@@ -69,22 +74,26 @@ func strValue(v any) string {
 	return ""
 }
 
-// idString 作业 ID 直接使用：字符串原样，数字转十进制字符串（对齐 str(job.get("job_id"))）。
+// idString 对齐 str(job.get("job_id") or "")（slurm_restd_jobs.py:72）：
+// 字符串原样（空串即空），数字 0 / 缺失 → 空串，其余数字转十进制字符串。
 func idString(v any) string {
 	if s, ok := v.(string); ok {
 		return s
 	}
-	return strconv.FormatInt(safeInt(v), 10)
+	if n := safeInt(v); n != 0 {
+		return strconv.FormatInt(n, 10)
+	}
+	return ""
 }
 
-// toRFC3339 Unix 时间戳 → 上海时区 RFC3339；0/无效 → 空串
-// （对齐 _ts_to_shanghai 的 falsy/0 → "" 语义，仅输出格式改为 RFC3339）。
-func toRFC3339(v any) string {
+// toShanghaiTime Unix 时间戳 → 上海时区 "YYYY-MM-DD HH:MM:SS"；
+// 0/无效 → 空串（对齐 _ts_to_shanghai，htc_restd_jobs.py:44-59）。
+func toShanghaiTime(v any) string {
 	ts := safeInt(v)
 	if ts == 0 {
 		return ""
 	}
-	return time.Unix(ts, 0).In(shanghaiTZ).Format(time.RFC3339)
+	return time.Unix(ts, 0).In(shanghaiTZ).Format(shanghaiTimeLayout)
 }
 
 // strSlice 取字符串数组字段（JSON 数组），非数组返回 nil。
@@ -129,64 +138,90 @@ func parseCondorJobID(jobid string) (clusterID, procID int64, err error) {
 	return clusterID, procID, nil
 }
 
-// mapCondorStatus HTCondor JobStatus 数字 → 状态字符串。
-// brief 权威映射：1 idle / 2 running / 3 removed / 4 completed / 5 held，其余 other。
+// mapCondorStatus HTCondor jobstatus 数字 → 状态字符串
+// （对齐 _convert_job_status :33-41，与 htc_jobs.py:218-236 一致）：
+// 1→IDLE / 2→RUNNING / 5→HOLDING / 其余（含 0/3/4）→OTHER。
 func mapCondorStatus(jobstatus int64) string {
 	switch jobstatus {
 	case 1:
-		return "idle"
+		return "IDLE"
 	case 2:
-		return "running"
-	case 3:
-		return "removed"
-	case 4:
-		return "completed"
+		return "RUNNING"
 	case 5:
-		return "held"
+		return "HOLDING"
 	default:
-		return "other"
+		return "OTHER"
 	}
 }
 
-// mapCondorJob 将 Condor 作业对象（condor_q -json / RESTD 的 CamelCase 字段）映射为 Job：
-//   - JobID = "<ClusterId>.<ProcId>"（对齐 htc_restd_jobs.py:93）
-//   - QueueTime ← QDate（无效回退 CompletionDate）→ RFC3339（对齐 _ts_to_shanghai）
-//   - Host 仅 running 填 RemoteHost（对齐 htc_restd_jobs.py:79-83）
-func mapCondorJob(raw map[string]any) Job {
-	status := mapCondorStatus(safeInt(raw["JobStatus"]))
-	queueTime := toRFC3339(raw["QDate"])
-	if queueTime == "" {
-		queueTime = toRFC3339(raw["CompletionDate"])
+// mapCondorClassad 将 restd classad（小写字段）映射为 Job，
+// Raw 为 _map_job_classad（htc_restd_jobs.py:92-106）的 13 键 dict：
+//   - JobNodeList 仅 RUNNING 取 remotehost（:79-83）
+//   - jobStartTime 仅 RUNNING/HOLDING 取 jobstartdate（:73-77）
+//   - hold_reason 仅 HOLDING 取 holdreason（:85-88）
+//   - qdate 无回退（:95）
+func mapCondorClassad(classad map[string]any, schedd string) Job {
+	jobStatus := mapCondorStatus(safeInt(classad["jobstatus"]))
+
+	jobStartTime := ""
+	if jobStatus == "RUNNING" || jobStatus == "HOLDING" {
+		jobStartTime = toShanghaiTime(classad["jobstartdate"])
 	}
-	host := ""
-	if status == "running" {
-		host = strValue(raw["RemoteHost"])
+	jobNodeList := ""
+	if jobStatus == "RUNNING" {
+		jobNodeList = strValue(classad["remotehost"])
+	}
+	holdReason := ""
+	if jobStatus == "HOLDING" {
+		holdReason = strValue(classad["holdreason"])
+	}
+
+	hepJobType := strValue(classad["hepjob_jobtype"])
+	jobID := fmt.Sprintf("%d.%d", safeInt(classad["clusterid"]), safeInt(classad["procid"]))
+	submitTime := toShanghaiTime(classad["qdate"])
+	owner := strValue(classad["owner"])
+
+	raw := map[string]any{
+		"jobId":            jobID,
+		"jobType":          hepJobType,
+		"jobSubmitTime":    submitTime,
+		"jobStatus":        jobStatus,
+		"jobStartTime":     jobStartTime,
+		"JobNodeList":      jobNodeList,
+		"jobrunos":         strValue(classad["hepjob_requestos"]),
+		"jobtimelimit":     "24:00:00",
+		"hold_reason":      holdReason,
+		"owner":            owner,
+		"HepJob_RealGroup": strValue(classad["hepjob_realgroup"]),
+		"HepJob_JobType":   hepJobType,
+		"schedd":           schedd,
 	}
 	return Job{
-		JobID:     fmt.Sprintf("%d.%d", safeInt(raw["ClusterId"]), safeInt(raw["ProcId"])),
-		Owner:     strValue(raw["Owner"]),
-		Status:    status,
-		QueueTime: queueTime,
-		Host:      host,
+		JobID:     jobID,
+		Owner:     owner,
+		Status:    jobStatus,
+		QueueTime: submitTime,
+		Host:      jobNodeList,
 		Raw:       raw,
 	}
 }
 
-// filterJobs 用户过滤：Owner 精确匹配（对齐 Python constraint / user_name 过滤）；
-// UserGroups 非空时附加组字段白名单命中的作业（brief 定义的 Go 版新契约）。
-// 空白名单时 map 查询必不命中，自然退化为仅 owner。
-func filterJobs(jobs []Job, q Query, groupField string) []Job {
-	groups := make(map[string]struct{}, len(q.UserGroups))
-	for _, g := range q.UserGroups {
-		groups[g] = struct{}{}
+// normalizeClassadKeys 将 condor_q -json 的 CamelCase 键小写化，
+// 使 CLI 输出与 restd classad 键名同构（restd 即 ClassAd 属性名的全小写形式）。
+func normalizeClassadKeys(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[strings.ToLower(k)] = v
 	}
+	return out
+}
+
+// filterByOwner 客户端 Owner 精确匹配：Slurm 为对齐 slurm_restd_jobs.py:111 的
+// 客户端过滤；Condor 为服务端 constraint（:138）的等价兜底。
+func filterByOwner(jobs []Job, q Query) []Job {
 	out := make([]Job, 0, len(jobs))
 	for _, j := range jobs {
 		if j.Owner == q.Username {
-			out = append(out, j)
-			continue
-		}
-		if _, ok := groups[strValue(j.Raw[groupField])]; ok {
 			out = append(out, j)
 		}
 	}

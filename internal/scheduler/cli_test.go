@@ -1,5 +1,6 @@
-// cli_test.go CLI Provider 测试：注入 execCommand 替身验证命令构造与 JSON 解析。
-// 需求来源：task-5-brief.md Step 5.5；命令参数对齐 legacy htc_jobs.py / slurm_jobs.py。
+// cli_test.go CLI Provider 测试：注入 execCommand 替身验证命令构造、参数注入与 JSON 解析。
+// 唯一权威：legacy/backend/schedulers/htc_jobs.py、slurm_jobs.py；
+// mock 形状为 condor_q -json / squeue --json 真实输出（CamelCase 顶层数组 / {"jobs":[...]}）。
 package scheduler
 
 import (
@@ -22,11 +23,12 @@ func stubExec(t *testing.T, stdout string, wantCmd func(name string, args []stri
 	}
 }
 
-// TestCondorCLIGetUserJobs condor_q -json（对齐 htc_jobs.py:185-190 的
-// condor_q <user> -name <schedd> -pool <pool>，-af 投影改为 -json）。
+// TestCondorCLIGetUserJobs 参数注入（F6，对齐 htc_jobs.py:185-190：
+// condor_q <user> -name <schedd> -pool <pool>，-af 改 -json）+ 解析。
 func TestCondorCLIGetUserJobs(t *testing.T) {
 	stubExec(t, `[
-		{"ClusterId": 73992885, "ProcId": 0, "Owner": "wzycc", "JobStatus": 2, "QDate": 1789600000},
+		{"ClusterId": 73992885, "ProcId": 0, "Owner": "wzycc", "JobStatus": 2,
+		 "QDate": 1789600000, "RemoteHost": "lhws207.ihep.ac.cn", "JobStartDate": 1789600060},
 		{"ClusterId": 1, "ProcId": 1, "Owner": "alice", "JobStatus": 1, "QDate": 1789600000}
 	]`, func(name string, args []string, _ []string) {
 		if name != "condor_q" {
@@ -40,14 +42,34 @@ func TestCondorCLIGetUserJobs(t *testing.T) {
 		}
 	})
 
-	p := NewCondorCLIProvider()
-	p.schedd, p.pool = "schedd1", "pool1"
+	p := NewCondorCLIProvider().WithSchedd("schedd1").WithPool("pool1")
 	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jobs) != 1 || jobs[0].JobID != "73992885.0" || jobs[0].Status != "running" {
+	if len(jobs) != 1 || jobs[0].JobID != "73992885.0" || jobs[0].Status != "RUNNING" {
 		t.Fatalf("jobs=%+v", jobs)
+	}
+	if jobs[0].Host != "lhws207.ihep.ac.cn" || jobs[0].QueueTime != wantShanghaiTime(1789600000) {
+		t.Errorf("job=%+v", jobs[0])
+	}
+}
+
+// TestCondorCLIZeroValueBareCommand 零值构造 = 裸命令（F6：factory 默认可用，
+// 不带 -name/-pool，对齐 legacy 未注入时的退化形态）。
+func TestCondorCLIZeroValueBareCommand(t *testing.T) {
+	stubExec(t, `[]`, func(name string, args []string, _ []string) {
+		joined := " " + strings.Join(args, " ") + " "
+		for _, banned := range []string{" -name ", " -pool "} {
+			if strings.Contains(joined, banned) {
+				t.Errorf("零值不应带 %q: %v", banned, args)
+			}
+		}
+	})
+
+	p := NewCondorCLIProvider()
+	if _, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -68,7 +90,7 @@ func TestCondorCLIJobExists(t *testing.T) {
 			}
 		})
 
-	p := NewCondorCLIProvider()
+	p := NewCondorCLIProvider().WithSchedd("schedd1").WithPool("pool1")
 	ok, err := p.JobExists(context.Background(), Query{Username: "wzycc", JobID: "73992885.0"})
 	if err != nil {
 		t.Fatal(err)
@@ -84,14 +106,14 @@ func TestCondorCLIJobExists(t *testing.T) {
 	}
 }
 
-// TestSlurmCLIGetUserJobs squeue --json -u <user>（对齐 slurm_jobs.py:113-117 的
-// squeue -u <user>，--format 改为 --json）。
+// TestSlurmCLIGetUserJobs 参数注入（F6，对齐 slurm_jobs.py:112-122：
+// squeue -u <user> [--cluster=tag] + SLURM_CONF env）+ 解析。
 func TestSlurmCLIGetUserJobs(t *testing.T) {
 	stubExec(t, `{"jobs": [
 		{"job_id": 12345, "user_name": "wzycc", "job_state": ["RUNNING"],
 		 "submit_time": 1789600000, "nodes": "node01", "account": "lhaaso"},
 		{"job_id": 12346, "user_name": "alice", "job_state": ["PENDING"], "submit_time": 1789600000}
-	]}`, func(name string, args []string, _ []string) {
+	]}`, func(name string, args []string, env []string) {
 		if name != "squeue" {
 			t.Errorf("命令名=%q want squeue", name)
 		}
@@ -101,20 +123,32 @@ func TestSlurmCLIGetUserJobs(t *testing.T) {
 				t.Errorf("参数 %q 缺失: %v", want, args)
 			}
 		}
+		if !containsEnv(env, "SLURM_CONF=/etc/slurm/slurm1.conf") {
+			t.Errorf("SLURM_CONF 环境缺失: %v", env)
+		}
 	})
 
-	p := NewSlurmCLIProvider()
-	p.cluster = "cl1"
+	p := NewSlurmCLIProvider().WithCluster("cl1").WithSlurmConf("/etc/slurm/slurm1.conf")
 	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(jobs) != 1 || jobs[0].JobID != "12345" || jobs[0].Status != "running" {
+	if len(jobs) != 1 || jobs[0].JobID != "12345" || jobs[0].Status != "RUNNING" {
 		t.Fatalf("jobs=%+v", jobs)
 	}
 	if jobs[0].Host != "node01" {
 		t.Errorf("Host=%q", jobs[0].Host)
 	}
+}
+
+// containsEnv 精确匹配 env 切片中的 KEY=VALUE 项。
+func containsEnv(env []string, kv string) bool {
+	for _, e := range env {
+		if e == kv {
+			return true
+		}
+	}
+	return false
 }
 
 // TestSlurmCLIJobExists 对齐 slurm_jobs.py:156-159：squeue -j <jobid> --json。
@@ -132,7 +166,7 @@ func TestSlurmCLIJobExists(t *testing.T) {
 			}
 		})
 
-	p := NewSlurmCLIProvider()
+	p := NewSlurmCLIProvider().WithCluster("cl1")
 	ok, err := p.JobExists(context.Background(), Query{Username: "wzycc", JobID: "12345"})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +184,7 @@ func TestCLIExecError(t *testing.T) {
 		return nil, errors.New("exit status 1")
 	}
 
-	if _, err := NewCondorCLIProvider().GetUserJobs(context.Background(), Query{Username: "u"}); err == nil {
+	if _, err := NewCondorCLIProvider().WithSchedd("s1").GetUserJobs(context.Background(), Query{Username: "u"}); err == nil {
 		t.Error("condor 命令失败应报错")
 	}
 	if _, err := NewSlurmCLIProvider().GetUserJobs(context.Background(), Query{Username: "u"}); err == nil {

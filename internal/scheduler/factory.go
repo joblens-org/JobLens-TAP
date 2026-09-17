@@ -18,7 +18,7 @@ func NewProvider(cfg *config.VizConfig, clusterType string) (Provider, error) {
 		return NewCondorCLIProvider(), nil
 	case "slurm":
 		if cfg.SlurmBackend == "restd" {
-			return NewSlurmRestdProvider(cfg.SlurmRestdBaseURL, cfg.SlurmAPIVersion, ""), nil
+			return NewSlurmRestdProvider(cfg.SlurmRestdBaseURL, cfg.SlurmAPIVersion, nil), nil
 		}
 		return NewSlurmCLIProvider(), nil
 	}

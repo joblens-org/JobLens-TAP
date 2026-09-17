@@ -1,7 +1,5 @@
 // restd_condor.go HTCondor RESTD Provider（HTTP 实现）。
 // 移植权威：legacy/backend/schedulers/htc_restd_jobs.py。
-// 差异（brief 契约）：请求路径为 {base}/jobs（schedd 走 query 参数），
-// 响应为顶层 {"jobs":[...]} 且字段 CamelCase（与 condor_q -json 同构）。
 package scheduler
 
 import (
@@ -22,11 +20,12 @@ const (
 type CondorRestdProvider struct {
 	baseURL string
 	schedd  string
+	pool    string
 	client  *http.Client
 }
 
-// NewCondorRestdProvider 构造 Condor RESTD Provider；client 为 nil 时用 10s 超时默认客户端
-// （对齐 RESTD_TIMEOUT=10）。
+// NewCondorRestdProvider 构造 Condor RESTD Provider；client 为 nil 时用 10s 超时
+// 默认客户端（对齐 RESTD_TIMEOUT=10）。pool 经 WithPool 注入（legacy 来自 ClusterConfig）。
 func NewCondorRestdProvider(baseURL, schedd string, client *http.Client) *CondorRestdProvider {
 	if client == nil {
 		client = &http.Client{Timeout: restdTimeout}
@@ -34,21 +33,27 @@ func NewCondorRestdProvider(baseURL, schedd string, client *http.Client) *Condor
 	return &CondorRestdProvider{baseURL: baseURL, schedd: schedd, client: client}
 }
 
+// WithPool 注入 condor 收集池（对齐 params pool，htc_restd_jobs.py:137/:164）。
+func (p *CondorRestdProvider) WithPool(pool string) *CondorRestdProvider {
+	p.pool = pool
+	return p
+}
+
 // Name 实现 Provider。
 func (p *CondorRestdProvider) Name() string { return "condor-restd" }
 
-// GetUserJobs 查询用户作业（对齐 htc_restd_jobs.get_user_jobs）：
-// constraint Owner 精确匹配 + 客户端过滤（owner + 组白名单）。
+// GetUserJobs 查询用户作业（对齐 htc_restd_jobs.get_user_jobs :134-148）：
+// constraint Owner 精确匹配 + 客户端 Owner 兜底过滤。
 func (p *CondorRestdProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, error) {
-	raws, err := p.fetch(ctx, condorOwnerConstraint(q.Username), condorUserProjection)
+	jobs, err := p.fetch(ctx, condorOwnerConstraint(q.Username), condorUserProjection)
 	if err != nil {
 		return nil, err
 	}
-	return filterJobs(mapCondorJobs(raws), q, "HepJob_RealGroup"), nil
+	return filterByOwner(jobs, q), nil
 }
 
-// JobExists 检查作业是否存在（对齐 htc_restd_jobs.job_is_exist:151-179）：
-// jobid 整数校验 + constraint Owner/ClusterId/ProcId，命中且 Owner 匹配即存在。
+// JobExists 检查作业是否存在（对齐 job_is_exist :145-179，constraint 形态）：
+// jobid 整数校验（:153-161）+ constraint Owner&&ClusterId&&ProcId（:163-171）。
 func (p *CondorRestdProvider) JobExists(ctx context.Context, q Query) (bool, error) {
 	clusterID, procID, err := parseCondorJobID(q.JobID)
 	if err != nil {
@@ -56,12 +61,12 @@ func (p *CondorRestdProvider) JobExists(ctx context.Context, q Query) (bool, err
 	}
 	constraint := fmt.Sprintf("%s && ClusterId==%d && ProcId==%d",
 		condorOwnerConstraint(q.Username), clusterID, procID)
-	raws, err := p.fetch(ctx, constraint, condorExistProjection)
+	jobs, err := p.fetch(ctx, constraint, condorExistProjection)
 	if err != nil {
 		return false, err
 	}
 	wantJobID := fmt.Sprintf("%d.%d", clusterID, procID)
-	for _, j := range mapCondorJobs(raws) {
+	for _, j := range jobs {
 		if j.Owner == q.Username && j.JobID == wantJobID {
 			return true, nil
 		}
@@ -69,15 +74,19 @@ func (p *CondorRestdProvider) JobExists(ctx context.Context, q Query) (bool, err
 	return false, nil
 }
 
-// fetch GET {base}/jobs，返回 jobs 数组（对齐 _restd_get_jobs：HTTP 错误直接返回 error）。
-func (p *CondorRestdProvider) fetch(ctx context.Context, constraint, projection string) ([]map[string]any, error) {
+// fetch GET {base}/v1/jobs/{schedd}?pool&constraint&projection（对齐 :247-254；
+// schedd 为路径段），响应顶层数组、每元素 classad 嵌套（:144），HTTP 错误直接返回。
+func (p *CondorRestdProvider) fetch(ctx context.Context, constraint, projection string) ([]Job, error) {
+	if p.schedd == "" {
+		return nil, fmt.Errorf("schedd is required for htcondor restd cluster query")
+	}
 	params := url.Values{}
-	if p.schedd != "" {
-		params.Set("schedd", p.schedd)
+	if p.pool != "" {
+		params.Set("pool", p.pool)
 	}
 	params.Set("constraint", constraint)
 	params.Set("projection", projection)
-	reqURL := p.baseURL + "/jobs?" + params.Encode()
+	reqURL := fmt.Sprintf("%s/v1/jobs/%s?%s", p.baseURL, url.PathEscape(p.schedd), params.Encode())
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -91,23 +100,19 @@ func (p *CondorRestdProvider) fetch(ctx context.Context, constraint, projection 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("condor restd GET %s: HTTP %d", reqURL, resp.StatusCode)
 	}
-	var body struct {
-		Jobs []map[string]any `json:"jobs"`
+	// 顶层数组，每元素 {"classad": {...}}（对齐 :142-146 的遍历方式）
+	var raws []struct {
+		Classad map[string]any `json:"classad"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&raws); err != nil {
 		return nil, fmt.Errorf("condor restd 响应解析失败: %w", err)
 	}
-	return body.Jobs, nil
-}
-
-// mapCondorJobs 批量映射（跳过非对象条目，对齐 Python isinstance(classad, dict) 检查）。
-func mapCondorJobs(raws []map[string]any) []Job {
 	jobs := make([]Job, 0, len(raws))
-	for _, raw := range raws {
-		if raw == nil {
+	for _, r := range raws {
+		if r.Classad == nil {
 			continue
 		}
-		jobs = append(jobs, mapCondorJob(raw))
+		jobs = append(jobs, mapCondorClassad(r.Classad, p.schedd))
 	}
-	return jobs
+	return jobs, nil
 }

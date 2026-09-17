@@ -33,18 +33,31 @@ var execCommand = func(ctx context.Context, env []string, name string, args ...s
 }
 
 // CondorCLIProvider 通过 condor_q 命令查询作业（对齐 htc_jobs.py）。
+// 零值 = 裸命令（不带 -name/-pool）；生产参数经 With* 注入（legacy 来自 ClusterConfig）。
 type CondorCLIProvider struct {
-	schedd string // 可选：-name 参数（Python 从集群配置注入）
-	pool   string // 可选：-pool 参数
+	schedd string
+	pool   string
 }
 
 // NewCondorCLIProvider 构造默认 Condor CLI Provider。
 func NewCondorCLIProvider() *CondorCLIProvider { return &CondorCLIProvider{} }
 
+// WithSchedd 注入 -name 参数（对齐 htc_jobs.py:186）。
+func (p *CondorCLIProvider) WithSchedd(schedd string) *CondorCLIProvider {
+	p.schedd = schedd
+	return p
+}
+
+// WithPool 注入 -pool 参数（对齐 htc_jobs.py:189）。
+func (p *CondorCLIProvider) WithPool(pool string) *CondorCLIProvider {
+	p.pool = pool
+	return p
+}
+
 // Name 实现 Provider。
 func (p *CondorCLIProvider) Name() string { return "condor-cli" }
 
-// condorArgs 拼接公共 -name/-pool 参数（对齐 htc_jobs.py:185-190）。
+// condorArgs 拼接可选 -name/-pool 参数。
 func (p *CondorCLIProvider) condorArgs() []string {
 	args := make([]string, 0, 4)
 	if p.schedd != "" {
@@ -56,9 +69,42 @@ func (p *CondorCLIProvider) condorArgs() []string {
 	return args
 }
 
-// GetUserJobs 查询用户作业（对齐 htc_jobs.py:178-257：condor_q <user> ... -json）。
+// GetUserJobs 查询用户作业（对齐 htc_jobs.py:178-257：condor_q <user> -json ...）。
+// condor_q -json 输出顶层数组、CamelCase 键，小写化后与 restd classad 同构。
 func (p *CondorCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, error) {
 	args := append([]string{"-json", q.Username}, p.condorArgs()...)
+	jobs, err := p.runCondorQ(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	return filterByOwner(jobs, q), nil
+}
+
+// JobExists 检查作业是否存在（对齐 htc_jobs.py:345-424）：
+// jobid 整数校验（防 shell/constraint 注入，:351-359）+ 用户名位置参数 + constraint。
+func (p *CondorCLIProvider) JobExists(ctx context.Context, q Query) (bool, error) {
+	clusterID, procID, err := parseCondorJobID(q.JobID)
+	if err != nil {
+		return false, err
+	}
+	constraint := fmt.Sprintf("ClusterId==%d && ProcId==%d", clusterID, procID)
+	args := append([]string{"-json", q.Username, "-constraint", constraint}, p.condorArgs()...)
+	jobs, err := p.runCondorQ(ctx, args)
+	if err != nil {
+		return false, err
+	}
+	wantJobID := fmt.Sprintf("%d.%d", clusterID, procID)
+	for _, j := range jobs {
+		if j.Owner == q.Username && j.JobID == wantJobID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// runCondorQ 执行 condor_q 并解析 JSON 数组输出，映射为 Job（schedd 记入 Raw，
+// 对齐 get_user_jobs_multi 的 job["schedd"] 附加，htc_jobs.py:280）。
+func (p *CondorCLIProvider) runCondorQ(ctx context.Context, args []string) ([]Job, error) {
 	out, err := execCommand(ctx, nil, "condor_q", args...)
 	if err != nil {
 		return nil, err
@@ -67,48 +113,42 @@ func (p *CondorCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, er
 	if err := json.Unmarshal(out, &raws); err != nil {
 		return nil, fmt.Errorf("condor_q -json 输出解析失败: %w", err)
 	}
-	return filterJobs(mapCondorJobs(raws), q, "HepJob_RealGroup"), nil
-}
-
-// JobExists 检查作业是否存在（对齐 htc_jobs.py:345-424）：
-// jobid 整数校验（防 shell/constraint 注入）+ 用户名位置参数 + constraint 精确匹配。
-func (p *CondorCLIProvider) JobExists(ctx context.Context, q Query) (bool, error) {
-	clusterID, procID, err := parseCondorJobID(q.JobID)
-	if err != nil {
-		return false, err
-	}
-	constraint := fmt.Sprintf("ClusterId==%d && ProcId==%d", clusterID, procID)
-	args := append([]string{"-json", q.Username, "-constraint", constraint}, p.condorArgs()...)
-	out, err := execCommand(ctx, nil, "condor_q", args...)
-	if err != nil {
-		return false, err
-	}
-	var raws []map[string]any
-	if err := json.Unmarshal(out, &raws); err != nil {
-		return false, fmt.Errorf("condor_q -json 输出解析失败: %w", err)
-	}
-	wantJobID := fmt.Sprintf("%d.%d", clusterID, procID)
-	for _, j := range mapCondorJobs(raws) {
-		if j.Owner == q.Username && j.JobID == wantJobID {
-			return true, nil
+	jobs := make([]Job, 0, len(raws))
+	for _, raw := range raws {
+		if raw == nil {
+			continue
 		}
+		jobs = append(jobs, mapCondorClassad(normalizeClassadKeys(raw), p.schedd))
 	}
-	return false, nil
+	return jobs, nil
 }
 
 // SlurmCLIProvider 通过 squeue 命令查询作业（对齐 slurm_jobs.py）。
+// 零值 = 裸命令；cluster/slurmConf 经 With* 注入（legacy 来自 ClusterConfig）。
 type SlurmCLIProvider struct {
-	cluster   string // 可选：--cluster 参数（Python _build_squeue_command）
-	slurmConf string // 可选：SLURM_CONF 环境变量（Python slurm_conf_path）
+	cluster   string
+	slurmConf string
 }
 
 // NewSlurmCLIProvider 构造默认 Slurm CLI Provider。
 func NewSlurmCLIProvider() *SlurmCLIProvider { return &SlurmCLIProvider{} }
 
+// WithCluster 注入 --cluster 参数（对齐 slurm_jobs.py:98-102 _build_squeue_command）。
+func (p *SlurmCLIProvider) WithCluster(cluster string) *SlurmCLIProvider {
+	p.cluster = cluster
+	return p
+}
+
+// WithSlurmConf 注入 SLURM_CONF 环境变量（对齐 slurm_jobs.py:120-122）。
+func (p *SlurmCLIProvider) WithSlurmConf(path string) *SlurmCLIProvider {
+	p.slurmConf = path
+	return p
+}
+
 // Name 实现 Provider。
 func (p *SlurmCLIProvider) Name() string { return "slurm-cli" }
 
-// squeueArgs 拼接公共 --cluster 参数；env 返回 SLURM_CONF 追加项。
+// squeueArgs 拼接可选 --cluster 参数；squeueEnv 返回 SLURM_CONF 追加项。
 func (p *SlurmCLIProvider) squeueArgs() []string {
 	if p.cluster != "" {
 		return []string{"--cluster=" + p.cluster}
@@ -123,9 +163,10 @@ func (p *SlurmCLIProvider) squeueEnv() []string {
 	return nil
 }
 
-// GetUserJobs 查询用户作业（对齐 slurm_jobs.py:105-144：squeue -u <user> --json）。
-func (p *SlurmCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, error) {
-	args := append([]string{"--json", "-u", q.Username}, p.squeueArgs()...)
+// runSqueue 执行 squeue --json 并解析 {"jobs": [...]}（与 restd JSON 同构）。
+func (p *SlurmCLIProvider) runSqueue(ctx context.Context, args []string) ([]Job, error) {
+	args = append([]string{"--json"}, args...)
+	args = append(args, p.squeueArgs()...)
 	out, err := execCommand(ctx, p.squeueEnv(), "squeue", args...)
 	if err != nil {
 		return nil, err
@@ -136,21 +177,23 @@ func (p *SlurmCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, err
 	if err := json.Unmarshal(out, &body); err != nil {
 		return nil, fmt.Errorf("squeue --json 输出解析失败: %w", err)
 	}
-	return filterJobs(mapSlurmJobs(body.Jobs), q, "account"), nil
+	return mapSlurmJobs(body.Jobs), nil
+}
+
+// GetUserJobs 查询用户作业（对齐 slurm_jobs.py:105-144：squeue -u <user> --json）。
+func (p *SlurmCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, error) {
+	jobs, err := p.runSqueue(ctx, []string{"-u", q.Username})
+	if err != nil {
+		return nil, err
+	}
+	return filterByOwner(jobs, q), nil
 }
 
 // JobExists 检查作业是否存在（对齐 slurm_jobs.py:147-187：squeue -j <jobid> --json）。
 func (p *SlurmCLIProvider) JobExists(ctx context.Context, q Query) (bool, error) {
-	args := append([]string{"--json", "-j", q.JobID}, p.squeueArgs()...)
-	out, err := execCommand(ctx, p.squeueEnv(), "squeue", args...)
+	jobs, err := p.runSqueue(ctx, []string{"-j", q.JobID})
 	if err != nil {
 		return false, err
 	}
-	var body struct {
-		Jobs []map[string]any `json:"jobs"`
-	}
-	if err := json.Unmarshal(out, &body); err != nil {
-		return false, fmt.Errorf("squeue --json 输出解析失败: %w", err)
-	}
-	return len(body.Jobs) > 0, nil
+	return len(jobs) > 0, nil
 }

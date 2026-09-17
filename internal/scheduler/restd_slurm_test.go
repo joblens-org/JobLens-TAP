@@ -1,5 +1,5 @@
 // restd_slurm_test.go Slurm RESTD Provider 契约测试。
-// 需求来源：task-5-brief.md；字段/状态映射语义参照 legacy slurm_restd_jobs.py。
+// 唯一权威：legacy/backend/schedulers/slurm_restd_jobs.py。
 package scheduler
 
 import (
@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-// newSlurmJobsServer 构造 /slurm/<ver>/jobs 的 JSON 替身（对齐 Python 请求路径）。
+// newSlurmJobsServer 构造 /slurm/<ver>/jobs 的 JSON 替身（对齐 :106-108 裸 GET）。
 func newSlurmJobsServer(t *testing.T, jobs []map[string]any, inspect func(r *http.Request)) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,8 +26,8 @@ func newSlurmJobsServer(t *testing.T, jobs []map[string]any, inspect func(r *htt
 	}))
 }
 
-// TestSlurmRestdGetUserJobs 基本映射：job_id 直接使用、user_name 客户端过滤
-// （对齐 slurm_restd_jobs.py:104-111）、QueueTime ← submit_time。
+// TestSlurmRestdGetUserJobs 基本映射（对齐 _build_job_dict :61-87）：
+// job_id 直接使用、user_name 客户端过滤（:111）、submit_time→上海时间、nodes→Host。
 func TestSlurmRestdGetUserJobs(t *testing.T) {
 	srv := newSlurmJobsServer(t, []map[string]any{
 		{"job_id": 12345, "user_name": "wzycc", "job_state": []string{"RUNNING"},
@@ -37,7 +38,7 @@ func TestSlurmRestdGetUserJobs(t *testing.T) {
 	}, nil)
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "")
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
 	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
 	if err != nil {
 		t.Fatal(err)
@@ -46,35 +47,46 @@ func TestSlurmRestdGetUserJobs(t *testing.T) {
 		t.Fatalf("user_name 过滤失败 jobs=%+v", jobs)
 	}
 	j := jobs[0]
-	if j.JobID != "12345" || j.Status != "running" || j.Owner != "wzycc" {
+	if j.JobID != "12345" || j.Status != "RUNNING" || j.Owner != "wzycc" {
 		t.Errorf("job=%+v", j)
 	}
-	if j.Host != "node01" {
-		t.Errorf("running 作业 Host=%q want node01", j.Host)
-	}
-	if want := wantShanghaiRFC3339(1789600000); j.QueueTime != want {
+	if want := wantShanghaiTime(1789600000); j.QueueTime != want {
 		t.Errorf("QueueTime=%q want %q", j.QueueTime, want)
 	}
-	if j.Raw["account"] != "lhaaso" {
-		t.Errorf("Raw 应保留原始字段 account=%v", j.Raw["account"])
+	if j.Host != "node01" {
+		t.Errorf("Host=%q", j.Host)
+	}
+	// Raw 键集对齐 _build_job_dict 的 12 键
+	for _, key := range []string{"jobId", "jobType", "jobSubmitTime", "jobStatus",
+		"jobStartTime", "JobNodeList", "jobrunos", "jobtimelimit", "hold_reason",
+		"owner", "HepJob_RealGroup", "HepJob_JobType"} {
+		if _, ok := j.Raw[key]; !ok {
+			t.Errorf("Raw 缺少键 %q", key)
+		}
+	}
+	if j.Raw["jobStartTime"] != wantShanghaiTime(1789600500) {
+		t.Errorf("jobStartTime=%v", j.Raw["jobStartTime"])
+	}
+	if j.Raw["HepJob_RealGroup"] != "lhaaso" || j.Raw["jobrunos"] != "main" {
+		t.Errorf("Raw group/os=%v/%v", j.Raw["HepJob_RealGroup"], j.Raw["jobrunos"])
 	}
 }
 
-// TestSlurmRestdStateMapping job_state 数组映射
-// （对齐 slurm_restd_jobs.py:49-58 _map_job_state 的分组，命名跟随 brief 小写约定）。
+// TestSlurmRestdStateMapping job_state 数组映射（F3，对齐 _map_job_state :49-58）：
+// PENDING→IDLE / RUNNING→RUNNING / SUSPENDED|COMPLETING→HOLDING / 其他→OTHER。
 func TestSlurmRestdStateMapping(t *testing.T) {
 	cases := []struct {
 		states []string
 		want   string
 	}{
-		{[]string{"PENDING"}, "idle"},
-		{[]string{"RUNNING"}, "running"},
-		{[]string{"SUSPENDED"}, "held"},
-		{[]string{"COMPLETING"}, "held"},
-		{[]string{"CANCELLED"}, "other"},
-		{[]string{"COMPLETED"}, "other"},
-		{nil, "other"},
-		{[]string{}, "other"},
+		{[]string{"PENDING"}, "IDLE"},
+		{[]string{"RUNNING"}, "RUNNING"},
+		{[]string{"SUSPENDED"}, "HOLDING"},
+		{[]string{"COMPLETING"}, "HOLDING"},
+		{[]string{"CANCELLED"}, "OTHER"},
+		{[]string{"COMPLETED"}, "OTHER"},
+		{nil, "OTHER"},
+		{[]string{}, "OTHER"},
 	}
 	for _, c := range cases {
 		if got := mapSlurmState(c.states); got != c.want {
@@ -83,40 +95,42 @@ func TestSlurmRestdStateMapping(t *testing.T) {
 	}
 }
 
-// TestSlurmRestdHeadersAndPath 请求路径 /slurm/<ver>/jobs、
-// X-SLURM-USER-NAME / X-SLURM-USER-TOKEN 请求头（brief：对齐 slurmrestd 认证头）。
-func TestSlurmRestdHeadersAndPath(t *testing.T) {
-	var gotPath, gotUser, gotToken string
+// TestSlurmRestdNoHeaders 裸 GET 无任何认证头（F5，对齐 :106-108：
+// legacy 不设置 X-SLURM-USER-NAME / X-SLURM-USER-TOKEN）。
+func TestSlurmRestdNoHeaders(t *testing.T) {
+	var gotUser, gotToken string
+	var slurmHeaders []string
 	srv := newSlurmJobsServer(t, []map[string]any{}, func(r *http.Request) {
-		gotPath = r.URL.Path
 		gotUser = r.Header.Get("X-SLURM-USER-NAME")
 		gotToken = r.Header.Get("X-SLURM-USER-TOKEN")
+		for name := range r.Header {
+			if strings.HasPrefix(name, "X-SLURM") {
+				slurmHeaders = append(slurmHeaders, name)
+			}
+		}
 	})
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "tok123")
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
 	if _, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"}); err != nil {
 		t.Fatal(err)
 	}
-	if gotPath != "/slurm/v0.0.44/jobs" {
-		t.Errorf("path=%q", gotPath)
+	if gotUser != "" || gotToken != "" {
+		t.Errorf("不应设置 X-SLURM 头: user=%q token=%q", gotUser, gotToken)
 	}
-	if gotUser != "wzycc" {
-		t.Errorf("X-SLURM-USER-NAME=%q", gotUser)
-	}
-	if gotToken != "tok123" {
-		t.Errorf("X-SLURM-USER-TOKEN=%q", gotToken)
+	if len(slurmHeaders) != 0 {
+		t.Errorf("请求不应含 X-SLURM* 头: %v", slurmHeaders)
 	}
 }
 
 // TestSlurmRestdDefaultAPIVersion apiVersion 为空时回退 v0.0.44
-// （对齐 slurm_restd_jobs.py:31 SLURM_API_VERSION 默认值）。
+// （对齐 :31 SLURM_API_VERSION 默认值）。
 func TestSlurmRestdDefaultAPIVersion(t *testing.T) {
 	var gotPath string
 	srv := newSlurmJobsServer(t, []map[string]any{}, func(r *http.Request) { gotPath = r.URL.Path })
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "", "")
+	p := NewSlurmRestdProvider(srv.URL, "", nil)
 	if _, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,63 +139,57 @@ func TestSlurmRestdDefaultAPIVersion(t *testing.T) {
 	}
 }
 
-// TestSlurmRestdGroupWhitelist user_groups 白名单（brief Step 5.4）：
-// 空则只按 user_name；非空时附加 account 命中的作业。
-func TestSlurmRestdGroupWhitelist(t *testing.T) {
-	srv := newSlurmJobsServer(t, []map[string]any{
-		{"job_id": 1, "user_name": "wzycc", "job_state": []string{"RUNNING"}, "submit_time": 1789600000},
-		{"job_id": 2, "user_name": "alice", "job_state": []string{"RUNNING"},
-			"submit_time": 1789600000, "account": "lhaaso"},
-		{"job_id": 3, "user_name": "bob", "job_state": []string{"RUNNING"},
-			"submit_time": 1789600000, "account": "juno"},
-	}, nil)
-	defer srv.Close()
-
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "")
-
-	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(jobs) != 1 {
-		t.Fatalf("UserGroups 空应只按 user_name，jobs=%+v", jobs)
-	}
-
-	jobs, err = p.GetUserJobs(context.Background(), Query{Username: "wzycc", UserGroups: []string{"lhaaso"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(jobs) != 2 {
-		t.Fatalf("组白名单应附加命中作业，jobs=%+v", jobs)
-	}
-}
-
-// TestSlurmRestdHostOnlyWhenRunning Host 仅 running 填充
-// （对齐 slurm_restd_jobs.py:66-67 start_time/nodes 仅 RUNNING）。
-func TestSlurmRestdHostOnlyWhenRunning(t *testing.T) {
+// TestSlurmRestdHostNotFilteredByState Host（nodes）不按状态过滤
+// （F8，对齐 :67 `node_list = job.get("nodes") or ""`）。
+func TestSlurmRestdHostNotFilteredByState(t *testing.T) {
 	srv := newSlurmJobsServer(t, []map[string]any{
 		{"job_id": 1, "user_name": "wzycc", "job_state": []string{"RUNNING"},
 			"submit_time": 1789600000, "nodes": "node01"},
 		{"job_id": 2, "user_name": "wzycc", "job_state": []string{"PENDING"},
-			"submit_time": 1789600000, "nodes": "node01"},
+			"submit_time": 1789600000, "nodes": "node02"},
 	}, nil)
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "")
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
 	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if jobs[0].Host != "node01" {
-		t.Errorf("running Host=%q", jobs[0].Host)
+	if jobs[0].Host != "node01" || jobs[1].Host != "node02" {
+		t.Errorf("Host 不应按状态过滤: %q / %q", jobs[0].Host, jobs[1].Host)
 	}
-	if jobs[1].Host != "" {
-		t.Errorf("非 running Host 应为空，得 %q", jobs[1].Host)
+	// jobStartTime 仍仅 RUNNING 填充（对齐 :66）
+	if jobs[1].Raw["jobStartTime"] != "" {
+		t.Errorf("非 RUNNING 的 jobStartTime 应为空: %v", jobs[1].Raw["jobStartTime"])
+	}
+}
+
+// TestSlurmRestdJobIDFalsyEmpty job_id 缺失或 0 → 空串
+// （F9，对齐 :72 `str(job.get("job_id") or "")`）。
+func TestSlurmRestdJobIDFalsyEmpty(t *testing.T) {
+	srv := newSlurmJobsServer(t, []map[string]any{
+		{"job_id": 0, "user_name": "wzycc", "job_state": []string{"RUNNING"}, "submit_time": 1789600000},
+		{"user_name": "wzycc", "job_state": []string{"RUNNING"}, "submit_time": 1789600000},
+	}, nil)
+	defer srv.Close()
+
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
+	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("jobs=%+v", jobs)
+	}
+	for i, j := range jobs {
+		if j.JobID != "" {
+			t.Errorf("job[%d].JobID=%q want 空串", i, j.JobID)
+		}
 	}
 }
 
 // TestSlurmRestdJobExists 单作业端点 /slurm/<ver>/job/<id>：
-// 200 且 jobs 非空 → true；404 → false（对齐 slurm_restd_jobs.py:114-123,158-161）。
+// 200 且 jobs 非空 → true；404 → false（对齐 :114-123, :158-161，不做用户过滤）。
 func TestSlurmRestdJobExists(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slurm/v0.0.44/job/12345" {
@@ -194,7 +202,7 @@ func TestSlurmRestdJobExists(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "")
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
 
 	ok, err := p.JobExists(context.Background(), Query{Username: "wzycc", JobID: "12345"})
 	if err != nil {
@@ -220,7 +228,7 @@ func TestSlurmRestdHTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", "")
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
 	if _, err := p.GetUserJobs(context.Background(), Query{Username: "wzycc"}); err == nil {
 		t.Error("HTTP 502 应返回错误")
 	}
