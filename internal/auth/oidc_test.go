@@ -142,6 +142,32 @@ func (ts *oidcTestServer) newTestClient(adminGroups ...string) *OIDCClient {
 	})
 }
 
+// TestOIDCClientTLSVerifyDefault：零值配置必须校验证书（对照 legacy
+// tls_verify 默认 true）；显式 InsecureTLS=true 才跳过——防危险默认回归。
+func TestOIDCClientTLSVerifyDefault(t *testing.T) {
+	transport := func(c *OIDCClient) *http.Transport {
+		tr, ok := c.hc.Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("unexpected transport %T", c.hc.Transport)
+		}
+		return tr
+	}
+
+	// 零值：InsecureTLS 未设置 → 不跳过校验（TLSClientConfig 为 nil 即系统默认验证）
+	c := NewOIDCClient(OIDCSettings{Issuer: "https://sso.example.com"})
+	cfg := transport(c).TLSClientConfig
+	if cfg != nil && cfg.InsecureSkipVerify {
+		t.Fatal("zero-value settings silently disabled TLS verification")
+	}
+
+	// 显式开启才跳过（对应 JOBLENS_AUTH_OIDC_TLS_VERIFY=false）
+	cSkip := NewOIDCClient(OIDCSettings{Issuer: "https://sso.example.com", InsecureTLS: true})
+	cfgSkip := transport(cSkip).TLSClientConfig
+	if cfgSkip == nil || !cfgSkip.InsecureSkipVerify {
+		t.Fatal("explicit InsecureTLS=true must skip verification")
+	}
+}
+
 // ---- PKCE ----
 
 func TestPKCECodeChallengeS256(t *testing.T) {
@@ -313,6 +339,35 @@ func TestExchangeRejectsUnknownKid(t *testing.T) {
 		"joblens-client", "u", "u", "", nil, time.Now().Add(5*time.Minute)))
 	if _, err := ts.newTestClient().Exchange(context.Background(), "c", "v"); err == nil {
 		t.Fatal("unknown kid accepted")
+	}
+}
+
+// TestExchangeRejectsUnknownKidAfterWarmCache：先成功交换预热 JWKS 缓存，
+// 再用缓存中不存在的 kid——覆盖 jwksKey「缓存未过期但 kid miss → 强制刷新
+// 二次查找」路径（密钥刚轮换场景，对照 _pick_jwk 的二次 fetch）。
+func TestExchangeRejectsUnknownKidAfterWarmCache(t *testing.T) {
+	ts := newOIDCTestServer(t)
+	c := ts.newTestClient()
+
+	// 预热：一次成功 Exchange 让 discovery 与 JWKS 进入缓存
+	ts.idToken.Store(ts.validIDToken(t, ""))
+	if _, err := c.Exchange(context.Background(), "warm", "v"); err != nil {
+		t.Fatal(err)
+	}
+	discoAfterWarm := ts.discoHits.Load()
+	jwksAfterWarm := ts.jwksHits.Load()
+
+	// 换 unknown-kid token：缓存内 miss 必须触发 JWKS 强制刷新（计数 +1）后仍拒
+	ts.idToken.Store(ts.signIDToken(t, ts.key, "rotated-away-kid", ts.server.URL,
+		"joblens-client", "u", "u", "", nil, time.Now().Add(5*time.Minute)))
+	if _, err := c.Exchange(context.Background(), "c", "v"); err == nil {
+		t.Fatal("unknown kid accepted against warm cache")
+	}
+	if n := ts.jwksHits.Load(); n != jwksAfterWarm+1 {
+		t.Fatalf("jwks refresh on kid miss: hits %d → %d, want +1", jwksAfterWarm, n)
+	}
+	if n := ts.discoHits.Load(); n != discoAfterWarm {
+		t.Fatalf("discovery should stay cached: %d → %d", discoAfterWarm, n)
 	}
 }
 

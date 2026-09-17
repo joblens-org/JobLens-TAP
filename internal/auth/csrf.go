@@ -1,5 +1,7 @@
-// CSRF 域：写方法（状态改变操作）的 CSRF 校验，对照 legacy
-// passwd.py _require_admin_csrf——CSRF 只用于 POST/PUT 等写方法，GET 无副作用不验。
+// CSRF 域：写方法（状态改变操作）的 CSRF 校验。注意：仅做 CSRF 校验，
+// 不含 admin 校验——Python 的 _require_admin_csrf（passwd.py:416-422）是
+// admin + CSRF 一体，admin 部分归 HTTP handler 层，接盘者勿视为等价。
+// CSRF 只用于 POST/PUT 等写方法，GET 无副作用不验。
 package auth
 
 import (

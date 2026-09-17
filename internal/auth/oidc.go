@@ -34,7 +34,10 @@ type OIDCSettings struct {
 	Scopes      string
 	AdminGroups []string
 	Timeout     time.Duration
-	TLSVerify   bool // false 对应 verify=False（内网自签场景）
+	// InsecureTLS 零值 false = 校验证书（与 legacy tls_verify 默认 true 一致）；
+	// 显式 true 才跳过（对应 JOBLENS_AUTH_OIDC_TLS_VERIFY=false 的内网自签场景）。
+	// 不用 TLSVerify bool：其零值 false 会静默关闭校验，漏传即危险默认。
+	InsecureTLS bool
 }
 
 // TokenClaims 是验签后提取的身份相关 claim。
@@ -84,8 +87,8 @@ func NewOIDCClient(s OIDCSettings) *OIDCClient {
 		s.Timeout = 10 * time.Second
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if !s.TLSVerify {
-		//nolint:gosec // 对照 legacy verify=False：直连内网自签证书场景，显式关闭校验
+	if s.InsecureTLS {
+		//nolint:gosec // 对照 legacy verify=False：直连内网自签证书场景，显式开启才跳过校验
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	return &OIDCClient{
