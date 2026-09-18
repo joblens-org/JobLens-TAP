@@ -53,8 +53,8 @@ func TestGroupMetricsByCollector(t *testing.T) {
 			},
 		},
 		{
-			name:    "空指标列表",
-			metrics: []string{},
+			name:     "空指标列表",
+			metrics:  []string{},
 			expected: map[string]int{},
 		},
 	}

@@ -79,16 +79,26 @@ type UpstreamConfig struct {
 
 // ServiceRecordStream 基于 service 共享 PIT 的 RecordStream 实现。
 type ServiceRecordStream struct {
-	opener PagerOpener
-	cfg    UpstreamConfig
+	opener     PagerOpener
+	aggregator AggregatedFetcher
+	cfg        UpstreamConfig
 }
 
 func NewServiceRecordStream(q *service.QueryService, cfg UpstreamConfig) *ServiceRecordStream {
-	return &ServiceRecordStream{opener: NewQueryServiceOpener(q), cfg: cfg}
+	return &ServiceRecordStream{
+		opener:     NewQueryServiceOpener(q),
+		aggregator: &ServiceAggregatedFetcher{Query: q},
+		cfg:        cfg,
+	}
 }
 
 func NewRecordStreamWithOpener(opener PagerOpener, cfg UpstreamConfig) *ServiceRecordStream {
 	return &ServiceRecordStream{opener: opener, cfg: cfg}
+}
+
+// NewRecordStreamWithDeps 注入 opener 与聚合取数（测试或不启用聚合时 aggregator 可为 nil）。
+func NewRecordStreamWithDeps(opener PagerOpener, aggregator AggregatedFetcher, cfg UpstreamConfig) *ServiceRecordStream {
+	return &ServiceRecordStream{opener: opener, aggregator: aggregator, cfg: cfg}
 }
 
 type queryServiceOpener struct{ q *service.QueryService }
@@ -116,9 +126,13 @@ func (s *ServiceRecordStream) Messages(ctx context.Context, branches []BranchPla
 
 		specs := make([]service.BranchSpec, 0, len(branches))
 		planByID := make(map[string]BranchPlan, len(branches))
+		var aggregatedPlans []BranchPlan
 		for _, b := range branches {
 			if b.Source == "timeseries" {
-				continue // 聚合分支由 Task 11 提供（单查询双 agg）
+				if s.aggregator != nil {
+					aggregatedPlans = append(aggregatedPlans, b)
+				}
+				continue
 			}
 			specs = append(specs, service.BranchSpec{
 				BranchID:  b.BranchID,
@@ -131,36 +145,58 @@ func (s *ServiceRecordStream) Messages(ctx context.Context, branches []BranchPla
 			})
 			planByID[b.BranchID] = b
 		}
-		if len(specs) == 0 {
+		if len(specs) == 0 && len(aggregatedPlans) == 0 {
 			yield(BranchEvent{Done: &StreamDone{Complete: true, StopReason: "exhausted"}}, nil)
 			return
 		}
-		pager, err := s.opener.OpenPager(ctx, s.cfg.ClusterRef, specs, service.SharedPITOptions{
-			Concurrency: s.cfg.Concurrency,
-			Budget:      s.cfg.Budget,
-		})
-		if err != nil {
-			yield(BranchEvent{}, err)
-			return
-		}
-		defer pager.Close()
-
 		returned := 0
-		for {
-			branchID, recs, err := pager.Next(ctx)
-			if errors.Is(err, io.EOF) {
-				break
-			}
+		if len(specs) > 0 {
+			pager, err := s.opener.OpenPager(ctx, s.cfg.ClusterRef, specs, service.SharedPITOptions{
+				Concurrency: s.cfg.Concurrency,
+				Budget:      s.cfg.Budget,
+			})
 			if err != nil {
 				yield(BranchEvent{}, err)
 				return
 			}
-			plan, ok := planByID[branchID]
-			if !ok || len(recs) == 0 {
+			defer pager.Close()
+
+			for {
+				branchID, recs, err := pager.Next(ctx)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					yield(BranchEvent{}, err)
+					return
+				}
+				plan, ok := planByID[branchID]
+				if !ok || len(recs) == 0 {
+					continue
+				}
+				returned += len(recs)
+				if !yield(BranchEvent{Plan: &plan, Records: recs}, nil) {
+					return
+				}
+			}
+		}
+		// 聚合分支：串行于 raw 分支之后（Python 为并发交错到达；内容完整、顺序差异已记录）。
+		for i := range aggregatedPlans {
+			plan := aggregatedPlans[i]
+			points, err := s.aggregator.FetchAggregated(ctx, plan, s.cfg.ClusterRef, s.cfg.Job)
+			if err != nil {
+				yield(BranchEvent{}, err)
+				return
+			}
+			if len(points) == 0 {
 				continue
 			}
-			returned += len(recs)
-			if !yield(BranchEvent{Plan: &plan, Records: recs}, nil) {
+			records := make([]model.Record, 0, len(points))
+			for _, point := range points {
+				records = append(records, rawPointToRecord(point))
+			}
+			returned += len(records)
+			if !yield(BranchEvent{Plan: &plan, Records: records}, nil) {
 				return
 			}
 		}

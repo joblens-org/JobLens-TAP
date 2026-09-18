@@ -46,6 +46,7 @@ func RunPOCCase(ctx context.Context, qsvc *QueryService, cluster, job string, c 
 			From:      ch.From,
 			To:        ch.To,
 			PageSize:  ch.PageSize,
+			Flatten:   true, // POC 对拍基线为 legacy /data/raw 的 flat 形态
 		})
 	}
 

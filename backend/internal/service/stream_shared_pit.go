@@ -23,6 +23,9 @@ type BranchSpec struct {
 	From, To  string
 	PageSize  int  // 0 = 按 registry 推荐值/默认页大小解析
 	FullRange bool // true 时 From/To 忽略，由 ES 发现时间范围（relay/share 依赖）
+	// Flatten true = 平铺 data.* 到 Fields（legacy /data/raw 默认形态）；
+	// false = 保留嵌套 Data（detail 管线与 adapt 层依赖，Python detail 流用 flatten=false）。
+	Flatten bool
 }
 
 // SharedPITOptions 共享 PIT 分页器选项。
@@ -233,7 +236,7 @@ func (p *SharedPITPager) fetchPage(pctx context.Context, b *sharedPITBranch) ([]
 		return nil, true, nil
 	}
 	b.searchAfter = result.Hits[len(result.Hits)-1].Sort
-	recs := FlattenHits(result.Hits, b.plan.clusterName, true, p.q.cfg.Registry, p.q.cfg.MaxFlattenFields)
+	recs := FlattenHits(result.Hits, b.plan.clusterName, b.spec.Flatten, p.q.cfg.Registry, p.q.cfg.MaxFlattenFields)
 	return recs, len(recs) < b.pageSize, nil
 }
 
