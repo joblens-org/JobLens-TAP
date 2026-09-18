@@ -40,6 +40,7 @@ import (
 	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
@@ -67,6 +68,17 @@ type monitorService interface {
 	GetMonitorData(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.Params) monitor.Result
 }
 
+// checkService 是 job_is_monitoring / job_opt 预检依赖的聚合版检查接缝（T5）。
+// 与 monitorService 分离，避免破坏 T4 既有 fake（只实现 GetMonitorData）。
+type checkService interface {
+	CheckJob(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.CheckParams) monitor.CheckResult
+}
+
+// collectService 是 job_opt 依赖的进程内采集触发组合接缝（T5）。
+type collectService interface {
+	TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.CollectParams) monitor.CollectResult
+}
+
 // jobHandler 持有路由共享依赖：查询服务、认证解析、ES 健康探针与 HTTP 客户端。
 type jobHandler struct {
 	deps     JobDeps
@@ -82,6 +94,10 @@ type jobHandler struct {
 
 	// monitor 是 job_monitor_data 的服务接缝（T4）。
 	monitor monitorService
+	// checker 是 job_is_monitoring / job_opt 预检接缝（T5，生产为 *monitor.Service）。
+	checker checkService
+	// collector 是 job_opt 采集触发组合接缝（T5，生产为 *monitor.Service）。
+	collector collectService
 	// jobVisible 是作业可见性接缝（生产默认 jobs.Service.JobVisibleToUser）。
 	jobVisible func(ctx context.Context, clusterName, username, jobID string, groups []string, groupsStr *string) (bool, error)
 }
@@ -102,7 +118,18 @@ func newJobHandler(deps JobDeps) *jobHandler {
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 		now:        time.Now,
 	}
-	h.monitor = monitor.NewService(deps.Config, deps.Query, deps.ESManager)
+	monitorSvc := monitor.NewService(deps.Config, deps.Query, deps.ESManager)
+	// job_opt 采集触发复用 TAP 数据面同一 CollectionService（进程内组合，去掉 HTTP 跳）；
+	// 依赖缺失时保持未注入，路由仍注册，请求返回 J02/失败（对齐"依赖未装配"）。
+	if deps.Config != nil && deps.Cluster != nil {
+		collectionSvc := service.NewCollectionService(deps.Config, deps.Cluster)
+		monitorSvc.SetCollectTrigger(func(ctx context.Context, clusterName, clusterTag, jobID, collector string) (*model.TriggerCollectionResponse, error) {
+			return collectionSvc.TriggerCollection(ctx, clusterName, clusterTag, jobID, collector)
+		})
+	}
+	h.monitor = monitorSvc
+	h.checker = monitorSvc
+	h.collector = monitorSvc
 	h.jobVisible = h.service.JobVisibleToUser
 	return h
 }
@@ -116,6 +143,8 @@ func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/es_health", h.esHealth)
 	rg.GET("/joblens/ready", h.ready)
 	rg.POST("/joblens/job_monitor_data", h.jobMonitorData)
+	rg.POST("/joblens/job_is_monitoring", h.jobIsMonitoring)
+	rg.POST("/joblens/job_opt", h.jobOpt)
 }
 
 // vizConfig 返回 VizConfig 指针（deps.Config 缺失时返回 nil，由调用方兜底）。
@@ -413,6 +442,120 @@ func writeLegacyMonitorError(c *gin.Context, err error) {
 		Msg:    "Failed to get job monitor data: " + err.Error(),
 		Data:   nil,
 	})
+}
+
+// jobIsMonitoring 对齐 job_is_monitoring（joblens.py:528-576）：
+// 会话 → 聚合版进程内 CheckJob → 恒 HTTP 200 的旧 {status,msg,data} 形态；
+// code!=0 时 is_monitoring=false / time_diff=null（前端静默），异常返回 500。
+func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
+	if _, _, ok := h.currentUsername(c); !ok {
+		return
+	}
+
+	var body map[string]any
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		writeLegacyCheckMonitoringError(c, err)
+		return
+	}
+	jobIDValue, hasJob := body["jobId"]
+	if !hasJob {
+		writeLegacyCheckMonitoringError(c, errors.New("'jobId'"))
+		return
+	}
+	jobID := jsonScalarString(jobIDValue)
+	clusterName, _ := body["cluster_name"].(string)
+
+	rc, err := h.service.ResolveCluster(clusterName)
+	if err != nil {
+		writeLegacyCheckMonitoringError(c, err)
+		return
+	}
+
+	result := h.checker.CheckJob(c.Request.Context(), rc, monitor.CheckParams{
+		JobID:  jobID,
+		Groups: stringListOrNil(body["user_groups"]),
+	})
+	if result.Code != 0 {
+		writeLegacyMonitor(c, monitor.Result{
+			Status: "200",
+			Msg:    "get job monitor",
+			Data:   gin.H{"is_monitoring": false, "time_diff": nil},
+		})
+		return
+	}
+	writeLegacyMonitor(c, monitor.Result{
+		Status: "200",
+		Msg:    "get job monitor",
+		Data: gin.H{
+			"is_monitoring": result.Data.Exists,
+			"time_diff":     checkDurationOrNil(result.Data),
+		},
+	})
+}
+
+// jobOpt 对齐 joblens_job_opt（joblens.py:249-277）：无认证依赖（公开路由），
+// 进程内「聚合预检 + 串行 tag 触发」组合，恒 HTTP 200 的旧 {status,msg,data} 形态；
+// 任意异常返回 500 Err:<e>（data=null）。
+func (h *jobHandler) jobOpt(c *gin.Context) {
+	var body map[string]any
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	clusterNameValue, hasCluster := body["cluster_name"]
+	if !hasCluster {
+		writeLegacyServices(c, "500", "Err:'cluster_name'", nil)
+		return
+	}
+	jobIDValue, hasJob := body["jobId"]
+	if !hasJob {
+		writeLegacyServices(c, "500", "Err:'jobId'", nil)
+		return
+	}
+	clusterName := jsonScalarString(clusterNameValue)
+
+	rc, err := h.service.ResolveCluster(clusterName)
+	if err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	result := h.collector.TriggerCollect(c.Request.Context(), rc, monitor.CollectParams{
+		ClusterName: clusterName,
+		JobID:       jsonScalarString(jobIDValue),
+		RawJobID:    jobIDValue,
+		Groups:      stringListOrNil(body["user_groups"]),
+	})
+	writeLegacyServices(c, result.Status, result.Msg, result.Data)
+}
+
+// writeLegacyCheckMonitoringError 写 job_is_monitoring 的异常分支（对齐
+// Python f"Failed to check job is monitoring: {e}"）。
+func writeLegacyCheckMonitoringError(c *gin.Context, err error) {
+	writeLegacyMonitor(c, monitor.Result{
+		Status: "500",
+		Msg:    "Failed to check job is monitoring: " + err.Error(),
+		Data:   nil,
+	})
+}
+
+// checkDurationOrNil 返回 duration_sec；Time 缺失时对齐 Python 的 None。
+func checkDurationOrNil(data *monitor.CheckData) any {
+	if data == nil || data.Time == nil {
+		return nil
+	}
+	return data.Time.DurationSec
+}
+
+// stringListOrNil 提取 JSON 字符串数组；缺失/null/含非字符串项时返回 nil。
+func stringListOrNil(value any) []string {
+	if value == nil {
+		return nil
+	}
+	return stringSlice(value)
 }
 
 // jsonScalarString 复刻 Python str() 对 JSON 标量的常见形态（整值 float 保留 ".0"）。

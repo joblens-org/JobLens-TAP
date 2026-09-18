@@ -1,0 +1,158 @@
+package monitor
+
+// collect.go 采集触发的进程内组合（Phase 3 Task 5）。
+//
+// 移植权威：legacy/backend/services/collect_service.py 的 trigger_collect（L19-82）、
+// legacy/backend/collectors/registry.py 的 trigger_string（L65-71）、
+// legacy/backend/api/joblens.py 的 joblens_job_opt（L249-277）。
+//
+// # 路径合并与语义
+//
+//   - 预检复用同一聚合版 CheckJob（等价于 Python 的 tap_check_job_by_cluster）：
+//     已监控（new_io_ready）→ 短路返回 already_monitoring，不重复触发；
+//     预检异常/失败 best-effort 回退到触发（对齐 Python 的 try/except 兜底）。
+//   - 触发按 tag **串行**迭代（Python 注释的并发约束：约束 agent 侧并发），
+//     collectors 参数一次覆盖全部可触发采集器，不做 per-collector 循环。
+//   - 全失败 → 状态 J02（collection failed）；部分/全部成功 → 200，
+//     msg 为 `collection triggered (success/total)`（对齐 Python）。
+//   - 响应 {status,msg,data} 字段与分支码对齐 collect_service（data 形态见下）。
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/joblens/tap/internal/collectors"
+	"github.com/joblens/tap/internal/model"
+	"github.com/joblens/tap/internal/viz/jobs"
+)
+
+const (
+	// collectSuccessStatus 对齐 PluginStatus.SUCCESS。
+	collectSuccessStatus = "200"
+	// collectAddErrorStatus 对齐 PluginStatus.JOB_ADD_ERROR（J02）。
+	collectAddErrorStatus = "J02"
+)
+
+// CollectParams 是 TriggerCollect 的输入（对齐 trigger_collect 的位置参数）。
+type CollectParams struct {
+	// ClusterName 为请求原始集群名（对齐 collect_service 的 cluster_name，未替换 alias）。
+	ClusterName string
+	// JobID 为作业原生 ID 字符串（Python 内部 str(jobid)）。
+	JobID string
+	// RawJobID 为请求原始 jobId JSON 标量，仅用于 already_monitoring 的 job_id 字段
+	// （对齐 Python 直接回传原对象）。
+	RawJobID any
+	// Groups 为用户组列表（用于 resolve_tags；nil 对齐 Python None/[]）。
+	Groups []string
+}
+
+// CollectResult 对齐 trigger_collect 返回的 {status,msg,data}。
+type CollectResult struct {
+	Status string
+	Msg    string
+	Data   any
+}
+
+// CollectTriggerFunc 是单 tag 采集触发接缝；生产封装 service.CollectionService.TriggerCollection。
+type CollectTriggerFunc func(ctx context.Context, clusterName, clusterTag, jobID, collector string) (*model.TriggerCollectionResponse, error)
+
+// SetCollectTrigger 注入采集触发接缝（job_opt / agent collect 复用）。
+func (s *Service) SetCollectTrigger(fn CollectTriggerFunc) {
+	s.collectTrigger = fn
+}
+
+// TriggerCollect 对齐 collect_service.trigger_collect：预检幂等 + 串行逐 tag 触发。
+//
+// 预检失败不阻断采集（best-effort 幂等，非严格幂等）；预检成功且新 IO 已就绪时短路。
+func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, p CollectParams) CollectResult {
+	// 预检：复用聚合版 CheckJob；失败/异常一律回退到触发（对齐 Python except 分支）。
+	check := s.CheckJob(ctx, rc, CheckParams{JobID: p.JobID, Groups: p.Groups})
+	if check.Code == 0 && check.Data != nil && check.Data.NewIOReady {
+		var timeDiff any
+		if check.Data.Time != nil {
+			timeDiff = check.Data.Time.DurationSec
+		}
+		return CollectResult{
+			Status: collectSuccessStatus,
+			Msg:    "already monitoring, collection not re-triggered",
+			Data: map[string]any{
+				"already_monitoring": true,
+				"job_id":             p.RawJobID,
+				"time_diff":          timeDiff,
+			},
+		}
+	}
+
+	tags := s.effectiveTags(rc, p.Groups)
+	collectorsStr := s.triggerCollectors()
+
+	var (
+		lastResponse *model.TriggerCollectionResponse
+		lastEnvelope any
+		lastError    = "None" // 对齐 Python last_error=None 的字符串化
+		successCount int
+	)
+	// 串行逐 tag 触发（有界并发，避免无界 gather）。
+	for _, tag := range tags {
+		if s.collectTrigger == nil {
+			lastError = "collect trigger unavailable"
+			continue
+		}
+		resp, err := s.collectTrigger(ctx, p.ClusterName, tag, p.JobID, collectorsStr)
+		if err != nil {
+			lastError = err.Error()
+			continue
+		}
+		lastResponse = resp
+		// Python last_response 为 TAP /collect 的完整响应 {code,message,data}，失败分支回传它。
+		lastEnvelope = map[string]any{"code": 0, "message": resp.Message, "data": resp}
+		if resp.Status == "failed" {
+			lastError = resp.Message
+			continue
+		}
+		successCount++
+	}
+
+	if successCount == 0 {
+		return CollectResult{
+			Status: collectAddErrorStatus,
+			Msg:    "collection failed: " + lastError,
+			Data:   lastEnvelope,
+		}
+	}
+	// 成功分支回传最后一次响应，若无响应则 nil（对齐 last_response.get("data") if last_response）。
+	var data any
+	if lastResponse != nil {
+		data = lastResponse
+	}
+	return CollectResult{
+		Status: collectSuccessStatus,
+		Msg:    fmt.Sprintf("collection triggered (%d/%d)", successCount, len(tags)),
+		Data:   data,
+	}
+}
+
+// triggerCollectors 构造 TAP /collect 的 collectors 参数串（对齐 trigger_string）：
+// 按注册顺序遍历可触发采集器，取节点侧实例名（agent_name），逗号分隔；不含已退役的 io。
+//
+// 注册中心未声明 agent_name（或未注册）时回退 `<collector>_collector`，
+// 与 legacy 插件声明的 trigger 值一致（如 net→net_collector、gpu→gpu_collector）。
+func (s *Service) triggerCollectors() string {
+	reg := s.registry()
+	parts := make([]string, 0, len(collectors.PluginOrder))
+	for _, c := range collectors.PluginOrder {
+		parts = append(parts, triggerName(reg, c))
+	}
+	return strings.Join(parts, ",")
+}
+
+// triggerName 解析单个采集器的节点侧实例名。
+func triggerName(reg *model.CollectorRegistry, collector string) string {
+	if reg != nil {
+		if name := reg.GetAgentName(collector); name != "" && name != collector {
+			return name
+		}
+	}
+	return collector + "_collector"
+}
