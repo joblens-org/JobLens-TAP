@@ -1,6 +1,7 @@
 package detail
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/joblens/tap/internal/model"
@@ -118,7 +119,7 @@ func fanoutRecords(pipelines map[string]*ChartPipeline, plan *BranchPlan, record
 				return err
 			}
 			if len(chunks) > 0 {
-				if err := emit(chunks); err != nil {
+				if err := emitFrames(chunks, emit); err != nil {
 					return err
 				}
 			}
@@ -138,7 +139,7 @@ func finishDetailStream(pipelines map[string]*ChartPipeline, order []*ChartPipel
 			return err
 		}
 		if len(chunks) > 0 {
-			if err := emit(chunks); err != nil {
+			if err := emitFrames(chunks, emit); err != nil {
 				return err
 			}
 		}
@@ -267,4 +268,20 @@ func recordByteShares(records []map[string]any) []int {
 		shares[i] = sample
 	}
 	return shares
+}
+
+// emitFrames 逐帧发出管线返回的多帧 blob（对齐 Python drain()/finish() 的逐帧消费）：
+// 出站预算按单帧计量，整块 blob 会被误判为超限帧（detail_frame_budget）。
+func emitFrames(chunks []byte, emit func([]byte) error) error {
+	for len(chunks) > 0 {
+		end := bytes.IndexByte(chunks, '\n')
+		if end < 0 {
+			return emit(chunks)
+		}
+		if err := emit(chunks[:end+1]); err != nil {
+			return err
+		}
+		chunks = chunks[end+1:]
+	}
+	return nil
 }

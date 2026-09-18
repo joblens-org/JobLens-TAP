@@ -101,3 +101,26 @@ func TestSectionFramesIndivisibleValue(t *testing.T) {
 		t.Fatalf("err=%v, want detail_indivisible_value", err)
 	}
 }
+
+func TestEmitFramesSplitsBlobPerFrame(t *testing.T) {
+	// 出站预算按单帧计量：多帧 blob 必须逐帧发出（整块会被误判为超限帧）。
+	blob := append(line("meta", map[string]any{"x": 1}), line("done", map[string]any{"y": 2})...)
+	var got [][]byte
+	if err := emitFrames(blob, func(frame []byte) error {
+		got = append(got, append([]byte(nil), frame...))
+		return nil
+	}); err != nil {
+		t.Fatalf("emitFrames: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("frames=%d, want 2", len(got))
+	}
+	for i, frame := range got {
+		if len(frame) == 0 || frame[len(frame)-1] != '\n' {
+			t.Fatalf("frame %d 未以换行结束: %q", i, frame)
+		}
+	}
+	if string(got[0]) != string(line("meta", map[string]any{"x": 1})) {
+		t.Fatalf("frame0=%q", got[0])
+	}
+}
