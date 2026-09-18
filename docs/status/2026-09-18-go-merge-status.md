@@ -84,7 +84,7 @@
 
 ```bash
 cd backend && go vet ./...                      # 干净
-cd backend && go test -race -short ./...        # 22 包全 ok
+cd backend && go test -race -short ./...        # 23 包全 ok
 cd backend && gofmt -l .                        # 无输出
 git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 ```
@@ -95,11 +95,11 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 ### A. 环境阻塞 —— Gate 0（灰度准入前置，缺一不可）
 
-| 编号 | 事项 | 缺什么（已验证） | 解除条件 | 命令 / 产出 |
-|---|---|---|---|---|
-| G0-1 | 真机 difftest 三面双跑，归一化 diff=0 | ES 可达：`192.168.82.26:9200` / `omat4htc:9200` / `192.168.83.20:9200` 均 HTTP 000（仅 `http://192.168.83.20/tap` 通） | 任一 ES 端点放通 + Python 基线与 Go 目标同连 | `go run ./cmd/difftest -cases tools/difftest/cases.json -baseline <py:8000> -target <go:8080> -out /tmp/phase4/difftest.json -token … -job … -cluster …`；报告 `docs/performance/phase4-difftest.md` |
-| G0-2 | 前端 Playwright 全绿（登录/列表/详情/分享/仪表盘） | ES + 前端 E2E 栈；`frontend/` **无 Playwright 配置**（实测 `package.json` 无依赖，仅 Vitest） | 搭建 E2E 栈（`frontend/playwright.config.ts` + `e2e/**`）并起双后端 | 报告 `docs/performance/phase4-e2e.md` |
-| G0-3 | 真机性能对照（p50 不劣化 / 墙钟 / 请求数） | 同上（需真实 ES 且需 Python 基线双跑） | 同 G0-1 | `query_job`（命中/未命中）、`is_recorded`、`health` p50；`job_monitor_data` raw 墙钟；availability tags×5→1、is_monitoring tags×(5+1)→1 请求数与墙钟；报告 `docs/performance/phase4-perf.md` |
+| 编号 | 事项 | 状态（2026-09-18 更新） | 证据 / 剩余 |
+|---|---|---|---|
+| G0-1 | 真机 difftest 三面双跑 | **已达成（本轮）**：ES 实为 `https://omat4htc-es.ihep.ac.cn:443`（ES 9.1.3，HTTP 200；此前按 `:9200` 探测结论有误）。Pass A 前端+Agent 对 Python 基线 **40/40**；Pass B 第三方对线上 TAP **6/6**；TAP 面 A/B **9/9** | 方法与归一化见 §六；报告 `/tmp/joblens-test/difftest-*.json` |
+| G0-2 | 前端 Playwright 全绿 | **[未开始]** `frontend/` 无 Playwright 配置（仅 Vitest）；E2E 栈需搭建 | 大纲：`frontend/playwright.config.ts` + `e2e/**`，对 Python 与 Go 双后端同用例集全绿；报告 `docs/performance/phase4-e2e.md` |
+| G0-3 | 真机性能对照（p50 / 墙钟 / 请求数） | **[未开始]** 上游与基线本轮均已可用（ES/TAP/RESTD + 本地 Python 基线），可直接按 `phase4.md` G0-3 执行 | 报告 `docs/performance/phase4-perf.md` |
 
 **现有替代证据（不可替代真机）**：T4/T5/T8 单测已锁定每次请求的 ES 调用次数（collector 并发 search 数不变、per tag 单次 terms 聚合）。
 
@@ -107,8 +107,8 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 | # | 事项 | 现状 | 处理时机 |
 |---|---|---|---|
-| 1 | pydantic 422 列表形状折叠为字符串 | T6 已对齐错误体三形状；未逐字段复刻 | G0-1 真机对拍复核 |
-| 2 | `job_visible_to_user` 403 | 接缝已落地（`internal/vizapi/jobs.go`、`streaming.go`、`internal/viz/jobs/service.go`），单测覆盖 | G0-1 真机覆盖 + 灰度观察 |
+| 1 | pydantic 422 列表形状 | `user_groups` 缺参用例真机验证与 FastAPI 形态逐字段一致（`type/loc/msg/input`）；其余端点 422 逐字段复刻待 Phase 4 | 无需阻塞 |
+| 2 | `job_visible_to_user` 403 | **真机已验证**：详情流 18 条流式用例 403/403 与基线一致（`1893f41` 补齐接线）；成功路径（可见作业）待补测试身份 | 灰度观察 |
 | 3 | `VizConfig` 缺 `scalar_source/lookback/detail_records/total_timeout` | T6 暂读同名 env，配置面不可观测 | Phase 4 决定是否补进 `VizConfig` |
 | 4 | 元数据启动期一致性校验 | Phase 3 结论不合并；建议 `registry 采集器名 ⊆ collectors.Registry` fail-fast | Phase 4 Task 10 |
 | 5 | 多 tag 并行车道（`JOBLENS_DETAIL_PARALLEL_TAGS`）与共享 PIT 方案 B 回退开关 | Phase 2 约定；未决定生产开启 | 生产对拍后决定 |
@@ -124,7 +124,7 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 ## 四、解除阻塞后的执行顺序
 
-1. **Gate 0**：G0-1 真机 difftest → G0-2 Playwright → G0-3 性能对照；三项归档证据。
+1. **Gate 0**：G0-1 真机 difftest **已完成**（本轮，见 §六）→ 剩 G0-2 Playwright、G0-3 性能对照。
 2. **与 Gate 0 可并行**：Phase 4 Task 1–3（Go 镜像/CI、compose 双栈、nginx 切流开关）+ Task 10（元数据启动期校验）。
 3. **灰度**：Task 4 影子双跑 → Task 5 小流量只读面 → Task 6 全量只读面 → Task 7 写面**原子**单写切换 → Task 8 全量 + 观察窗；全程 Task 9 回滚检查单可用（演练 ≤5 分钟）。
 4. **Phase 5 退役**：按 `phase4.md` Task 11 清单执行。
@@ -144,3 +144,37 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 | `docs/performance/phase2-realdiff.md` | Phase 2 真实数据跨实现对拍结论 |
 | `docs/performance/go-merge-poc.md`、`poc-pit-index-filter.md` | POC 与共享 PIT / 索引过滤结论 |
 | `backend/tools/difftest/cases.json` | 三面双跑用例集（46 条） |
+
+---
+
+## 六、真机测试记录（2026-09-18，Phase 3 后首轮端到端）
+
+**目标**：用 `joblens_ihep_deploy` 的 dev 部署参数，在本地拉起 Go 单体并对真实上游做集成对拍（Gate 0-1）。
+
+**环境与接入方式**
+- ES：`https://omat4htc-es.ihep.ac.cn:443`（ES 9.1.3，集群 `omat4htc`）——本机直连 200；集群 scheme 经 SSH 只读取自 `192.168.83.20` 回环（`/api/clusters/scheme`），由本机静态服务 (:18081) 提供给两个后端（管理 API 白名单不放行本机，SSH 端口转发被服务端禁用）。
+- 上游：TAP `http://192.168.83.20/tap`、registry `/registry/services`、Condor RESTD `:9680`、Slurm RESTD `:8080`（`SLURM_API_VERSION=v0.0.44`）。
+- 两侧：Go 单体 `cmd/joblens`（:8080，`JOBLENS_AUTH_MODE=dev`，共享 SQLite）+ Python 基线 `legacy/backend`（uvicorn :8000，venv 本地）。
+- 脚本（临时工作区 `/tmp/joblens-test/`）：`run-joblens.sh`、`run-legacy.sh`、`ab-tap.sh`（TAP 面 A/B）、scheme 快照服务、share token（`share-token.txt`，两进程共享同一 SQLite 使 token 双端可用）。
+
+**结果**
+| 对拍 | 范围 | 结果 |
+|---|---|---|
+| TAP 面 A/B | 本地单体 vs 线上 TAP：`/health` `/schema` `/data/raw`×2 `/data/timeseries`×2 `/data/summary`×2 `/data/check-job` | **9/9 diff=0**（`/schema` 采集器序与 `query_time_ms` 属两侧同源的 map 随机序/动态耗时，已归一化） |
+| Pass A | 46 用例中前端 34 + Agent 6，Go vs Python 基线 | **40/40 PASS** |
+| Pass B | 第三方 6，Go vs 线上 TAP | **6/6 PASS** |
+
+**本轮暴露并修复的 parity 差距**（提交 `1893f41`）
+1. 详情流缺 `job_visible_to_user` 403（18 条用例由「基线 403 / 目标 200」转一致）；
+2. `es_health` 形态偏离（应返回 TAP `/ready` 数据 `{clusters,version,commit,build}`）；
+3. `user_groups` 未强制 `cluster_name`（契约必填，缺参应 422）；
+4. 缺 `/api/v2/share/{token}/stream`（GET/POST，NDJSON meta→records→done，meta 派生对齐 legacy：clusters 去 tag、首采集器 indices、auto 协商 page_size）；
+5. relay 空结果 `pages_fetched` 应为 1（legacy 页循环语义）；
+6. `cmd/difftest -var` 触发 nil map panic（工具缺陷，已修 + 回归测试）。
+
+**归一化/白名单（均已在用例内注明理由）**：`time`（health 服务端时钟）、`build`/`commit`/`clusters`（es_health 实例构建与懒加载客户端键）、`last_heartbeat`（registry 实时心跳）、`generated_at`（响应生成时刻）、`query_time_ms`/`bytes`（耗时与流字节记账，同侧多次运行亦抖动）；`indices*`/`common_aliases`/`collectors` 数组排序（两侧同源 map 随机序）。第三方用例改用封闭历史窗口 `2026-09-17 20:00–21:00 +08:00`（计划口径：避免活跃写入与相对窗口造成假失败）。
+
+**本轮未覆盖（遗留）**
+- 详情流**成功路径**的真实数据对拍：测试身份（dev-user）对 POC 作业不可见，18 条用例止于 403/403 一致；数据路径由 Phase 2 realdiff（6 用例）与 TAP 面 A/B 覆盖，可在 Phase 4 用可见作业/受控身份补齐。
+- 第三方面基线用「线上 TAP（旧构建）」代理已退役的 Python TAP；`bytes` 等少量记账差异属版本漂移（两侧同侧均抖动，已白名单）。
+- G0-2（Playwright）与 G0-3（性能对照）未开始；上游与基线在本轮已证明可用，可直接执行。
