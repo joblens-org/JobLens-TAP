@@ -47,6 +47,11 @@ build-backend-image:
     - test-go
   before_script:
     - docker version
+    - |
+      if [ -z "${TARGET_REGISTRY_USER:-}" ] || [ -z "${TARGET_REGISTRY_PASSWORD:-}" ]; then
+        echo "SKIP: 未配置 masked CI 变量 TARGET_REGISTRY_USER / TARGET_REGISTRY_PASSWORD → 跳过镜像构建/推送与部署触发（配置后自动恢复）"
+        exit 0
+      fi
     - echo "$TARGET_REGISTRY_PASSWORD" | docker login "$TARGET_REGISTRY" -u "$TARGET_REGISTRY_USER" --password-stdin
   after_script:
     - docker logout "$TARGET_REGISTRY" || true
@@ -80,6 +85,11 @@ build-frontend-image:
     - test-frontend
   before_script:
     - docker version
+    - |
+      if [ -z "${TARGET_REGISTRY_USER:-}" ] || [ -z "${TARGET_REGISTRY_PASSWORD:-}" ]; then
+        echo "SKIP: 未配置 masked CI 变量 TARGET_REGISTRY_USER / TARGET_REGISTRY_PASSWORD → 跳过镜像构建/推送与部署触发（配置后自动恢复）"
+        exit 0
+      fi
     - echo "$TARGET_REGISTRY_PASSWORD" | docker login "$TARGET_REGISTRY" -u "$TARGET_REGISTRY_USER" --password-stdin
   after_script:
     - docker logout "$TARGET_REGISTRY" || true
@@ -114,6 +124,11 @@ trigger-deploy-pipeline:
     - build-frontend-image
   before_script:
     - chmod +x backend/scripts/trigger-gitlab.sh
+    - |
+      if [ -z "${TARGET_REGISTRY_USER:-}" ] || [ -z "${TARGET_REGISTRY_PASSWORD:-}" ]; then
+        echo "SKIP: 未配置 masked CI 变量 TARGET_REGISTRY_USER / TARGET_REGISTRY_PASSWORD → 跳过镜像构建/推送与部署触发（配置后自动恢复）"
+        exit 0
+      fi
   script:
     - |
       export TRIGGER_VARS=$(cat <<EOF
