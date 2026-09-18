@@ -86,6 +86,22 @@ func doRequest(t *testing.T, handler http.Handler, method, path, body string) *h
 	return rec
 }
 
+// ginNoRouteBody 是 Gin 未命中任何路由时的默认 404 响应体（NoRoute 兜底）。
+// 已注册端点的处理器不会返回该精确文本（其错误体均为 JSON）。
+const ginNoRouteBody = "404 page not found"
+
+// assertRouteRegistered 断言请求命中了已注册路由：判定依据是响应不是 Gin 的
+// 默认 404（状态 404 且 body 恰为 "404 page not found"）。已注册端点会进入自身
+// 处理器，返回 401/403/422/200 等状态码与 JSON 体，从而与「路由缺失」区分。
+func assertRouteRegistered(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := doRequest(t, handler, method, path, body)
+	if rec.Code == http.StatusNotFound && rec.Body.String() == ginNoRouteBody {
+		t.Fatalf("%s %s 未注册：返回 Gin 默认 404（body=%q）", method, path, rec.Body.String())
+	}
+	return rec
+}
+
 // TestAssembledRouterFaces 验证 TAP 面、前端面、Auth 面均注册齐全且中间件生效。
 func TestAssembledRouterFaces(t *testing.T) {
 	mgmt := fakeManagementAPI(t)
@@ -154,6 +170,59 @@ func TestAssembledRouterFaces(t *testing.T) {
 	}
 	if mode.AuthMode != "external_ticket" {
 		t.Fatalf("auth_mode=%q want external_ticket", mode.AuthMode)
+	}
+}
+
+// TestAssembledRouterRegistersAllRouteGroups 逐个探测 Phase 3 T2–T8 新增的路由组，
+// 证明 buildRouter 已把每个注册函数挂到正确前缀：T2/T3/T4/T5/T6/T8 挂 /api/v2，
+// T7 仪表盘/采集器挂 /api/v2/joblens，T9 auth 挂根组。
+//
+// 判定「已注册」= 非 Gin 默认 404；对状态可确定的端点再校验其自身状态码
+// （受保护 cookie 路径在 external_ticket + 无会话下为 401，公开端点为 200）。
+func TestAssembledRouterRegistersAllRouteGroups(t *testing.T) {
+	mgmt := fakeManagementAPI(t)
+	cfg := testConfig(t, mgmt.URL, "external_ticket")
+
+	handles, err := assemble(cfg)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	defer func() {
+		if err := handles.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	streamBody := `{"jobId":"smoke-job","cluster_name":"smoke-cluster","start_time":"2026-01-01T00:00:00Z"}`
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		// wantStatus 非 0 时额外校验端点自身状态码，避免仅凭「非默认 404」误判。
+		wantStatus int
+	}{
+		{"query_clusters", http.MethodGet, "/api/v2/joblens/query_clusters", "", http.StatusOK},
+		{"collectors", http.MethodGet, "/api/v2/joblens/collectors", "", http.StatusOK},
+		{"dashboards", http.MethodGet, "/api/v2/joblens/dashboards", "", http.StatusOK},
+		{"job_monitor_data", http.MethodPost, "/api/v2/joblens/job_monitor_data", `{}`, http.StatusUnauthorized},
+		{"job_is_monitoring", http.MethodPost, "/api/v2/joblens/job_is_monitoring", `{}`, http.StatusUnauthorized},
+		{"job_opt", http.MethodPost, "/api/v2/joblens/job_opt", `{}`, http.StatusOK},
+		{"monitor_record", http.MethodPost, "/api/v2/joblens/monitor_record", `{}`, http.StatusUnauthorized},
+		{"share_relay", http.MethodGet, "/api/v2/share/x", "", 0},
+		{"agent_guide", http.MethodGet, "/api/v2/agent/x/guide", "", 0},
+		{"docs_data_intro", http.MethodGet, "/api/v2/docs/data-intro", "", http.StatusOK},
+		{"auth_mode", http.MethodGet, "/auth/mode", "", http.StatusOK},
+		{"detail_stream", http.MethodPost, "/api/v2/joblens/job_monitor_data/stream", streamBody, http.StatusUnauthorized},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := assertRouteRegistered(t, handles.Router, tc.method, tc.path, tc.body)
+			if tc.wantStatus != 0 && rec.Code != tc.wantStatus {
+				t.Fatalf("%s %s status=%d want=%d body=%s", tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }
 

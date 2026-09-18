@@ -3,9 +3,10 @@
 // cmd/joblens 在单进程内装配三组路由：
 //   - TAP 数据面：与 cmd/server 完全一致（同路径、同中间件链、同处理器），
 //     红线是「TAP 数据面行为零改动」；
-//   - 前端面：/api/v2 下的详情流（T6）+ /auth/* 认证路由（T9）；
-//   - Agent 面：/api/v2 下预留空路由组，待 T8 挂载 share/agent/relay/intro，
-//     当前不注册任何处理器（禁止臆造 T8 行为）。
+//   - 前端面：/api/v2 下的详情流（T6）、基础查询与监控记录（T2/T3/T4/T5）、
+//     仪表盘与采集器元数据（T7，挂 /api/v2/joblens）、/auth/* 认证路由（T9）；
+//   - Agent 面：/api/v2 下的分享/中转/字段释义/可用性（share/relay/intro）与
+//     免认证 agent 端点（T8）。
 //
 // 装配顺序：config → cluster（InitialFetch + mappings 校验）→ storage（ES 客户端
 // 管理器）→ service/handler（TAP 数据面）→ store → auth → scheduler/collectors
@@ -40,6 +41,7 @@ import (
 	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/vizapi"
 )
 
@@ -201,8 +203,8 @@ func assemble(cfg *config.Config) (*appHandles, error) {
 	return &appHandles{Router: router, Store: st, Auth: authSt}, nil
 }
 
-// buildRouter 构造完整路由：TAP 数据面（逐字镜像 cmd/server）+ 前端面（T6/T9）
-// + Auth 路由 + Agent 面扩展点。
+// buildRouter 构造完整路由：TAP 数据面（逐字镜像 cmd/server）+ 前端面
+// （T2–T7）+ Auth 路由（T9）+ Agent 面（T8）。
 //
 // TAP 注册块与 cmd/server/main.go 保持一致：中间件链 Recovery → Logger →
 // ErrorHandler，以及同序同路径的路由注册。viz 全局中间件在其后追加：
@@ -282,10 +284,48 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	// —— Auth 路由（T9，路径自带 /auth，挂根组）——
 	vizapi.RegisterAuthRoutes(r.Group(""), authDeps)
 
-	// —— Agent 面（Phase 3 T8 扩展点）——
-	// share / agent-token / relay / data-intro 等处理器尚未移植；此处仅预留
-	// /api/v2 空路由组，不注册任何 handler。T8 将在此组上挂载对应子路由。
-	apiV2.Group("")
+	// —— 前端面（T2/T3/T4/T5 基础查询与监控记录，路径自带 /joblens）——
+	jobsSvc := jobs.NewService(cfg, clusterMgr, st)
+	vizapi.RegisterJobRoutes(apiV2, vizapi.JobDeps{
+		Config:    cfg,
+		Store:     st,
+		Auth:      authSt,
+		Cluster:   clusterMgr,
+		Query:     querySvc,
+		ESManager: esMgr,
+	})
+	vizapi.RegisterRecordRoutes(apiV2, vizapi.RecordDeps{
+		Config:  cfg,
+		Store:   st,
+		Auth:    authSt,
+		Cluster: clusterMgr,
+		Jobs:    jobsSvc,
+	})
+
+	// —— 前端面（T7 仪表盘与采集器元数据）——
+	// 对照 legacy main.py：dashboard_router/collector_router 挂 prefix=/api/v2/joblens。
+	vizapi.RegisterDashboardRoutes(apiV2.Group("/joblens"), vizapi.DashboardDeps{
+		Config: cfg,
+		Store:  st,
+		Auth:   authSt,
+	})
+
+	// —— Agent 面（T8 share/relay/intro/availability + 免认证 agent，挂 /api/v2）——
+	vizapi.RegisterShareRoutes(apiV2, vizapi.ShareDeps{
+		Config:    cfg,
+		Store:     st,
+		Auth:      authSt,
+		Cluster:   clusterMgr,
+		Query:     querySvc,
+		ESManager: esMgr,
+	})
+	vizapi.RegisterAgentRoutes(apiV2, vizapi.AgentDeps{
+		Config:    cfg,
+		Store:     st,
+		Cluster:   clusterMgr,
+		Query:     querySvc,
+		ESManager: esMgr,
+	})
 
 	return r, nil
 }
