@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,8 +41,10 @@ import (
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
+	"github.com/joblens/tap/internal/viz/monitor"
 	"github.com/joblens/tap/internal/viz/usergroups"
 )
 
@@ -51,6 +54,17 @@ type JobDeps struct {
 	Store   *store.Store
 	Auth    *auth.Store
 	Cluster *cluster.Manager
+
+	// Query / ESManager 供 job_monitor_data 的进程内三路径编排使用（T4）；
+	// 缺失时对应路由仍注册，但请求会得到 500（对齐"依赖未装配"）。
+	Query     *service.QueryService
+	ESManager *repository.ClientManager
+}
+
+// monitorService 是 job_monitor_data 依赖的服务接缝（生产为 *monitor.Service，
+// 测试可注入 fake 以隔离 ES 与作业可见性）。
+type monitorService interface {
+	GetMonitorData(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.Params) monitor.Result
 }
 
 // jobHandler 持有路由共享依赖：查询服务、认证解析、ES 健康探针与 HTTP 客户端。
@@ -65,6 +79,11 @@ type jobHandler struct {
 	httpClient *http.Client
 	// now 是 health 时间戳接缝（测试注入）。
 	now func() time.Time
+
+	// monitor 是 job_monitor_data 的服务接缝（T4）。
+	monitor monitorService
+	// jobVisible 是作业可见性接缝（生产默认 jobs.Service.JobVisibleToUser）。
+	jobVisible func(ctx context.Context, clusterName, username, jobID string, groups []string, groupsStr *string) (bool, error)
 }
 
 // RegisterJobRoutes 注册前端面基础查询路由（调用方挂到 /api/v2 组）。
@@ -75,7 +94,7 @@ func RegisterJobRoutes(rg *gin.RouterGroup, deps JobDeps) {
 
 // newJobHandler 构造 handler：进程内 jobs.Service + ES 探针 + registry 客户端。
 func newJobHandler(deps JobDeps) *jobHandler {
-	return &jobHandler{
+	h := &jobHandler{
 		deps:       deps,
 		service:    jobs.NewService(deps.Config, deps.Cluster, deps.Store),
 		authDeps:   AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
@@ -83,6 +102,9 @@ func newJobHandler(deps JobDeps) *jobHandler {
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 		now:        time.Now,
 	}
+	h.monitor = monitor.NewService(deps.Config, deps.Query, deps.ESManager)
+	h.jobVisible = h.service.JobVisibleToUser
+	return h
 }
 
 func (h *jobHandler) register(rg *gin.RouterGroup) {
@@ -93,6 +115,7 @@ func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/health", h.health)
 	rg.GET("/joblens/es_health", h.esHealth)
 	rg.GET("/joblens/ready", h.ready)
+	rg.POST("/joblens/job_monitor_data", h.jobMonitorData)
 }
 
 // vizConfig 返回 VizConfig 指针（deps.Config 缺失时返回 nil，由调用方兜底）。
@@ -285,6 +308,163 @@ func (h *jobHandler) esHealth(c *gin.Context) {
 // ready 对齐 ready（joblens.py:616-619）：ok(null)。
 func (h *jobHandler) ready(c *gin.Context) {
 	WriteOK(c, nil, nil)
+}
+
+// jobMonitorData 对齐 get_job_monitor_data（joblens.py:461-522）：
+// 会话 → 有效用户组（admin 越权边界）→ admin 代查 → start_time 必填 →
+// 集群解析 → 作业可见性（403）→ 进程内三路径编排。HTTP 恒 200，形态为旧
+// {status,msg,data}（FastAPI 直接返回 dict）。
+func (h *jobHandler) jobMonitorData(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+
+	var body map[string]any
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		writeLegacyMonitorError(c, err)
+		return
+	}
+	jobIDValue, hasJob := body["jobId"]
+	if !hasJob {
+		writeLegacyMonitor(c, monitor.Result{Status: "500", Msg: "Failed to get job monitor data: 'jobId'", Data: nil})
+		return
+	}
+	jobID := jsonScalarString(jobIDValue)
+	targetUsername, _ := body["target_username"].(string)
+	startTime, _ := body["start_time"].(string)
+	clusterName, _ := body["cluster_name"].(string)
+
+	var explicitGroups []string
+	if rawGroups, has := body["user_groups"]; has && rawGroups != nil {
+		explicitGroups = usergroups.StringList(rawGroups)
+	}
+	groups, err := usergroups.EffectiveUserGroups(
+		h.vizConfig(),
+		usergroups.SessionGroups(user),
+		username,
+		isAdmin,
+		optionalString(targetUsername),
+		explicitGroups,
+	)
+	if err != nil {
+		writeLegacyMonitorError(c, err)
+		return
+	}
+	groupsStr := joinOrNil(groups)
+
+	// admin 代查：归属在用户组计算之后覆盖（对照 Python 顺序）。
+	if isAdmin && targetUsername != "" {
+		username = targetUsername
+	}
+
+	if startTime == "" {
+		writeLegacyMonitor(c, monitor.Result{Status: "400", Msg: "start_time is required", Data: nil})
+		return
+	}
+
+	rc, err := h.service.ResolveCluster(clusterName)
+	if err != nil {
+		writeLegacyMonitorError(c, err)
+		return
+	}
+	visible, err := h.jobVisible(c.Request.Context(), clusterName, username, jobID, groups, groupsStr)
+	if err != nil {
+		writeLegacyMonitorError(c, err)
+		return
+	}
+	if !visible {
+		writeLegacyMonitor(c, monitor.Result{
+			Status: "403",
+			Msg:    fmt.Sprintf("User %s is not authorized to query job %s", username, jobID),
+			Data:   nil,
+		})
+		return
+	}
+
+	result := h.monitor.GetMonitorData(c.Request.Context(), rc, monitor.Params{
+		JobID:          jobID,
+		ClusterName:    clusterName,
+		StartTime:      startTime,
+		EndTime:        stringOrEmpty(body["end_time"]),
+		Sections:       stringSlice(body["sections"]),
+		Interval:       stringOrEmpty(body["interval"]),
+		Since:          stringOrEmpty(body["since"]),
+		Cursor:         stringOrEmpty(body["cursor"]),
+		CursorProvided: cursorProvided(body),
+		Limit:          body["limit"],
+		Groups:         groups,
+	})
+	writeLegacyMonitor(c, result)
+}
+
+// writeLegacyMonitor 写 job_monitor_data 的旧 {status,msg,data} 形态（HTTP 恒 200）。
+func writeLegacyMonitor(c *gin.Context, result monitor.Result) {
+	c.JSON(http.StatusOK, gin.H{"status": result.Status, "msg": result.Msg, "data": result.Data})
+}
+
+// writeLegacyMonitorError 对齐 Python 的异常分支文案。
+func writeLegacyMonitorError(c *gin.Context, err error) {
+	writeLegacyMonitor(c, monitor.Result{
+		Status: "500",
+		Msg:    "Failed to get job monitor data: " + err.Error(),
+		Data:   nil,
+	})
+}
+
+// jsonScalarString 复刻 Python str() 对 JSON 标量的常见形态（整值 float 保留 ".0"）。
+func jsonScalarString(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		if v {
+			return "True"
+		}
+		return "False"
+	case float64:
+		if !math.IsInf(v, 0) && !math.IsNaN(v) && v == math.Trunc(v) {
+			return strconv.FormatFloat(v, 'f', 1, 64)
+		}
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+// stringOrEmpty 键缺失/非字符串时返回空串（对齐 Python 的 falsy 回落）。
+func stringOrEmpty(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+// cursorProvided 对齐 Python `cursor is not None`：键存在且值非 null 即为真
+// （显式空串也算提供，用于开启分页封装）。
+func cursorProvided(body map[string]any) bool {
+	value, ok := body["cursor"]
+	return ok && value != nil
+}
+
+// stringSlice 提取 JSON 字符串数组；非数组/含非字符串项时返回 nil。
+func stringSlice(value any) []string {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil
+		}
+		out = append(out, text)
+	}
+	return out
 }
 
 // newESProbe 构造 es_health 的默认 ES 探测：遍历全部启用集群，惰性取 ES 客户端
