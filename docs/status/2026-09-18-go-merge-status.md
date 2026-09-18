@@ -176,9 +176,21 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 **后续补充（同日）**：为让详情流走真实数据，写入一条 `monitor_record`（owner=dev-user、job=73992885.0、cluster=IHEPCondor、user_groups=dev-group；两后端共享同一 SQLite，故两侧同时可见）→ 18 条流式用例进入真实数据路径（17 通过）。该步骤顺带暴露并在 `774f358` 修复了三个缺陷：`Store.AddRecord` 不感知 `user_groups` 的去重短路（记录永不落库而上层报成功）、`created_at` 被驱动格式化为 RFC3339（与 `dict(row)` 原文不一致）、`interop_test` 的假时钟时间炸弹。
 
-**本轮未覆盖（遗留）**
-- 详情流窗口边界 `covered_until` 的**偏移写法**：`detail-stream-bucket-explicit-1h` 为同一时刻的两种写法（Python `+08:00` / Go `+00:00`），40 例中仅此 1 项；定位在 `internal/detail/stream.go` 的 `in.To` 种子（或 handler 窗口归一化）——属表示法差异，非数值差异。
-- 校验错误体（422）形态：Go 对图表参数错误返回字符串 `{"detail":"mode"}`，FastAPI/pydantic 为列表形态（`type/loc/msg/input`）；已在真机复现，待 Phase 4 逐字段复刻。
+**已修复（本轮收尾）**
+- `covered_until` 偏移写法（`3407c9e`）：根因不是格式器，而是**平局取向**——legacy 的
+  `min(covered, default=params["to"], key=instant)`（`stream_detail.py:1043`）在等值时取**分支**
+  值，Go 的 `stream.go`（内层 done 种子）与 `aggregation.go`（跨 cluster 聚合）都用严格 `<`，
+  于是回退值（`RawParameters` 归一化后的 UTC）与内层种子覆盖了 pipeline 的窗口原文。
+  改两处 `<=` 后：尾桶分支恒 UTC 写法、非尾桶回显 `chart.to` 原文（`+08:00`/`Z` 原样），
+  与 legacy `stream_detail.py:631-647` 一致。**Pass A 39/40 → 40/40**；新增 3 条回归
+  （尾桶 UTC / 非尾桶回显 / 平局取分支），detail 包含 golden 26 case 全绿。
+
+**仍遗留（记录在案）**
+- 校验错误体（422）形态：Go 对图表参数错误返回字符串 `{"detail":"mode"}`，FastAPI/pydantic
+  为列表形态（`type/loc/msg/input`）。**消费方核对**：本仓前端 `src/api/detailStream.ts:43-44`
+  对 `!response.ok` 只抛 `DetailStreamError('http_<status>', 'Request failed (<status>)')`，
+  不解析 `detail`（NDJSON 内 `error` 帧才读 `kind/message`），故该差异不影响当前前端；
+  逐字段复刻 pydantic 错误面属契约保真度工作，留待 Phase 4（如引入需要结构化错误的消费方）。
 - 第三方面基线用「线上 TAP（旧构建）」代理已退役的 Python TAP；`bytes` 等少量记账差异属版本漂移（两侧同侧均抖动，已白名单）。
 
 ---
@@ -215,7 +227,7 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 | 对拍 | 结果 |
 |---|---|
-| Pass A（前端 34 + Agent 6，对 Python 基线） | **39/40**（仅 `covered_until` 偏移写法） |
+| Pass A（前端 34 + Agent 6，对 Python 基线） | **40/40**（`covered_until` 平局取向修复后） |
 | Pass B（第三方 6，对线上 TAP） | **6/6** |
 | TAP 面 A/B（9 查询，对线上 TAP） | **9/9** |
 | E2E（前端冒烟 ×2 后端） | **6/6 + 6/6** |
