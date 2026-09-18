@@ -406,6 +406,29 @@ func TestUserGroupsSessionGroupsForAdminSelf(t *testing.T) {
 	}
 }
 
+func TestUserGroupsMissingClusterName422(t *testing.T) {
+	r := newTestRouter(t, nil, nil)
+	code, body := doGet(t, r, "/api/v2/joblens/user_groups")
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("code=%d want 422 body=%v", code, body)
+	}
+	detail, ok := body["detail"].([]any)
+	if !ok || len(detail) != 1 {
+		t.Fatalf("detail=%#v", body["detail"])
+	}
+	item, ok := detail[0].(map[string]any)
+	if !ok {
+		t.Fatalf("detail item=%#v", detail[0])
+	}
+	if item["type"] != "missing" || item["msg"] != "Field required" || item["input"] != nil {
+		t.Fatalf("item=%v", item)
+	}
+	loc, ok := item["loc"].([]any)
+	if !ok || len(loc) != 2 || loc[0] != "query" || loc[1] != "cluster_name" {
+		t.Fatalf("loc=%#v", item["loc"])
+	}
+}
+
 func TestUserGroupsRemoteFailureReturnsBareList(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Viz.AuthMode = "dev" // admin + target → 远端查询，但未配置 URL → 失败
@@ -462,8 +485,13 @@ func TestHealthEnvelope(t *testing.T) {
 
 func TestESHealthEnvelope(t *testing.T) {
 	r := newTestRouter(t, nil, func(h *jobHandler) {
-		h.esProbe = func(context.Context) (map[string]any, error) {
-			return map[string]any{"clusters": map[string]any{"c1": "healthy"}}, nil
+		h.readyProbe = func(context.Context) (map[string]any, int) {
+			return map[string]any{
+				"clusters": map[string]any{"c1": "healthy"},
+				"version":  "1.2.3",
+				"commit":   "abc123",
+				"build":    "2026-01-01T00:00:00Z",
+			}, http.StatusOK
 		}
 	})
 	code, body := doGet(t, r, "/api/v2/joblens/es_health")
@@ -475,12 +503,17 @@ func TestESHealthEnvelope(t *testing.T) {
 	if clusters["c1"] != "healthy" {
 		t.Fatalf("data=%v", data)
 	}
+	for _, key := range []string{"version", "commit", "build"} {
+		if _, ok := data[key]; !ok {
+			t.Fatalf("缺少 TAP /ready 字段 %s：%v", key, data)
+		}
+	}
 }
 
 func TestESHealthUpstreamError(t *testing.T) {
 	r := newTestRouter(t, nil, func(h *jobHandler) {
-		h.esProbe = func(context.Context) (map[string]any, error) {
-			return nil, context.DeadlineExceeded
+		h.readyProbe = func(context.Context) (map[string]any, int) {
+			return map[string]any{"clusters": map[string]any{"c1": "unhealthy: down"}}, http.StatusServiceUnavailable
 		}
 	})
 	code, body := doGet(t, r, "/api/v2/joblens/es_health")

@@ -6,11 +6,11 @@
 // 行为（状态码、错误体形态、响应头、error 帧、流前/流后语义、集群拆分）与 Python
 // 基线逐条对齐（见 docs/contracts/stream-v2.md §2 与 http-api.md §2）。
 //
-// 与 legacy 的已知边界（本任务依赖不含对应组件，见报告"偏差"）：
-//   - job_visible_to_user 的 403 "job is not visible" 属于 T5/T9 的作业可见性面，
-//     本路由未接线；
+// 与 legacy 的已知边界（见报告"偏差"）：
+//   - job_visible_to_user 的 403 "job is not visible" 已在集群解析后接线
+//     （StreamDeps.Jobs，见 handle 中「作业可见性」段）；
 //   - admin + target_username 的远端用户组查询（_remote_user_groups）同属 auth 面，
-//     当前回退到会话组；
+//     当前回退到会话组（仅 owner 归属按 admin 代查覆盖）；
 //   - ScalarSource/LookbackSeconds/DetailRecords/TotalTimeout 等 StreamSettings 字段
 //     尚未收编进 VizConfig，故按同名环境变量解析（对齐 legacy 运行时语义）。
 package vizapi
@@ -37,6 +37,7 @@ import (
 	"github.com/joblens/tap/internal/detail"
 	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
 )
 
 // StreamDeps 详情流路由依赖（T9/T11 装配用）。
@@ -45,6 +46,8 @@ type StreamDeps struct {
 	Store   *store.Store
 	Query   *service.QueryService
 	Cluster *cluster.Manager
+	// Jobs 提供 job_visible_to_user（T5/T6 共用的作业可见性服务）；生产装配必注入。
+	Jobs *jobs.Service
 }
 
 // RegisterStreamRoutes 注册前端面详情流路由；调用方将其挂到 /api/v2 路由组。
@@ -89,6 +92,9 @@ type streamHandler struct {
 	settings  streamRuntimeSettings
 	// newUpstream 上游工厂：生产绑定 QueryService；测试注入 fake。
 	newUpstream func(clusterRef, job string) detail.RecordStream
+	// jobVisible 作业可见性接缝（生产绑定 jobs.Service.JobVisibleToUser）；
+	// 测试注入 fake。nil 表示未装配，请求按内部错误失败关闭，绝不跳过检查。
+	jobVisible func(ctx context.Context, clusterName, username, jobID string, groups []string, groupsStr *string) (bool, error)
 }
 
 func newStreamHandler(deps StreamDeps) *streamHandler {
@@ -99,6 +105,9 @@ func newStreamHandler(deps StreamDeps) *streamHandler {
 		admission: detail.NewAdmission(admissionLimits(deps.Config)),
 	}
 	h.newUpstream = h.defaultNewUpstream
+	if deps.Jobs != nil {
+		h.jobVisible = deps.Jobs.JobVisibleToUser
+	}
 	return h
 }
 
@@ -205,6 +214,28 @@ func (h *streamHandler) handle(c *gin.Context) {
 			return
 		}
 		writeStreamPreStartError(c, status, rerr.Error())
+		return
+	}
+
+	// 作业可见性（对齐 streaming.py:224-231）：集群解析后、任何流输出前判定。
+	// 不可见是流前 FastAPI HTTPException，返回 403 {"detail":"job is not visible"}，
+	// 而非 error 帧。owner 采用 admin 代查语义（target_username 优先）。
+	if h.jobVisible == nil {
+		// 生产装配（cmd/joblens）保证注入 Jobs；nil 视为装配错误，失败关闭。
+		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
+		return
+	}
+	owner := user.Username
+	if user.IsAdmin && body.TargetUsername != nil && *body.TargetUsername != "" {
+		owner = *body.TargetUsername
+	}
+	visible, verr := h.jobVisible(reqCtx, *body.ClusterName, owner, *body.JobID, groups, joinOrNil(groups))
+	if verr != nil {
+		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if !visible {
+		writeStreamPreStartError(c, http.StatusForbidden, "job is not visible")
 		return
 	}
 

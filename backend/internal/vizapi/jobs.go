@@ -60,6 +60,9 @@ type JobDeps struct {
 	// 缺失时对应路由仍注册，但请求会得到 500（对齐"依赖未装配"）。
 	Query     *service.QueryService
 	ESManager *repository.ClientManager
+	// ReadyProbe 是 es_health 的 TAP /ready 数据接缝（生产绑定 handler.HealthHandler.ReadyData，
+	// 保证全进程仅一套健康探测实现）；返回 (data, statusCode)，statusCode!=200 → 502。
+	ReadyProbe func(ctx context.Context) (map[string]any, int)
 }
 
 // monitorService 是 job_monitor_data 依赖的服务接缝（生产为 *monitor.Service，
@@ -85,8 +88,8 @@ type jobHandler struct {
 	service  *jobs.Service
 	authDeps AuthDeps
 
-	// esProbe 是 es_health 的 ES 探测接缝（生产默认探测全部启用集群）。
-	esProbe func(ctx context.Context) (map[string]any, error)
+	// readyProbe 是 es_health 的数据接缝（生产为 TAP /ready 的 ReadyData）。
+	readyProbe func(ctx context.Context) (map[string]any, int)
 	// httpClient 用于 query_services 的 registry 查询。
 	httpClient *http.Client
 	// now 是 health 时间戳接缝（测试注入）。
@@ -114,7 +117,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 		deps:       deps,
 		service:    jobs.NewService(deps.Config, deps.Cluster, deps.Store),
 		authDeps:   AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
-		esProbe:    newESProbe(deps.Cluster),
+		readyProbe: deps.ReadyProbe,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 		now:        time.Now,
 	}
@@ -262,6 +265,11 @@ func (h *jobHandler) userGroups(c *gin.Context) {
 	}
 	isAdmin := user != nil && user.IsAdmin
 	clusterName := c.Query("cluster_name")
+	// FastAPI Query(...) 必填：缺失/空 → 422（请求校验体，先于业务分支）。
+	if clusterName == "" {
+		abortValidationMissing(c, "cluster_name")
+		return
+	}
 	target := c.Query("target_username")
 
 	queryUser := username
@@ -323,12 +331,20 @@ func (h *jobHandler) health(c *gin.Context) {
 	}, nil)
 }
 
-// esHealth 对齐 es_health（joblens.py:598-610）：探测 ES；成功 ok(data)，
-// 失败 502 UPSTREAM_ERROR（对齐 TAP /ready code!=0 的分支）。
+// readyUnavailableMessage 对齐 TAP /ready 不健康分支的 message（Python tap_ready 透传）。
+const readyUnavailableMessage = "some clusters are unavailable"
+
+// esHealth 对齐 es_health（joblens.py:598-610）：转发 TAP /ready 的 data
+// {clusters, version, commit, build}；成功 ok(data)，就绪探测失败 502 UPSTREAM_ERROR。
 func (h *jobHandler) esHealth(c *gin.Context) {
-	data, err := h.esProbe(c.Request.Context())
-	if err != nil {
-		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", err.Error())
+	if h.readyProbe == nil {
+		// 生产装配（cmd/joblens）保证注入 ReadyData；nil 视为装配错误，失败关闭。
+		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", readyUnavailableMessage)
+		return
+	}
+	data, status := h.readyProbe(c.Request.Context())
+	if status != http.StatusOK {
+		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", readyUnavailableMessage)
 		return
 	}
 	WriteOK(c, data, nil)
@@ -610,43 +626,19 @@ func stringSlice(value any) []string {
 	return out
 }
 
-// newESProbe 构造 es_health 的默认 ES 探测：遍历全部启用集群，惰性取 ES 客户端
-// 并 Ping；任一不健康返回错误（对齐 TAP /ready 的 allHealthy 判定）。
-// 复用 repository.ClientManager（惰性创建 + 缓存），不新增独立连接池。
-func newESProbe(clusterMgr *cluster.Manager) func(ctx context.Context) (map[string]any, error) {
-	if clusterMgr == nil {
-		return func(context.Context) (map[string]any, error) {
-			return map[string]any{"clusters": map[string]any{}}, nil
-		}
-	}
-	esMgr := repository.NewClientManager(clusterMgr)
-	return func(ctx context.Context) (map[string]any, error) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		clusters := map[string]any{}
-		healthy := true
-		for _, meta := range clusterMgr.GetAll() {
-			if meta == nil {
-				continue
-			}
-			client, _, err := esMgr.GetClientForCluster(meta.Name)
-			if err != nil {
-				clusters[meta.Name] = "unhealthy: " + err.Error()
-				healthy = false
-				continue
-			}
-			if err := client.Ping(ctx); err != nil {
-				clusters[meta.Name] = "unhealthy: " + err.Error()
-				healthy = false
-				continue
-			}
-			clusters[meta.Name] = "healthy"
-		}
-		if !healthy {
-			return nil, errors.New("some clusters are unavailable")
-		}
-		return map[string]any{"clusters": clusters}, nil
-	}
+// abortValidationMissing 写出 FastAPI 请求校验失败体（必填 query 缺失）：
+// {"detail":[{"type":"missing","loc":["query",field],"msg":"Field required","input":null}]}。
+func abortValidationMissing(c *gin.Context, field string) {
+	c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{
+		"detail": []any{
+			gin.H{
+				"type":  "missing",
+				"loc":   []any{"query", field},
+				"msg":   "Field required",
+				"input": nil,
+			},
+		},
+	})
 }
 
 // --- 旧 {status,msg,data} 形态写出 helper（契约 §2；非 T1 信封）---

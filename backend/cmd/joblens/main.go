@@ -273,26 +273,29 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	r.GET("/skill", skillHandler.Get)
 
 	// —— 前端面（T6 详情流）——
+	// T2 作业服务在详情流之前构造：详情流的 job_visible_to_user 403 与作业路由共用同一实例。
+	jobsSvc := jobs.NewService(cfg, clusterMgr, st)
 	apiV2 := r.Group("/api/v2")
 	vizapi.RegisterStreamRoutes(apiV2, vizapi.StreamDeps{
 		Config:  cfg,
 		Store:   st,
 		Query:   querySvc,
 		Cluster: clusterMgr,
+		Jobs:    jobsSvc,
 	})
 
 	// —— Auth 路由（T9，路径自带 /auth，挂根组）——
 	vizapi.RegisterAuthRoutes(r.Group(""), authDeps)
 
 	// —— 前端面（T2/T3/T4/T5 基础查询与监控记录，路径自带 /joblens）——
-	jobsSvc := jobs.NewService(cfg, clusterMgr, st)
 	vizapi.RegisterJobRoutes(apiV2, vizapi.JobDeps{
-		Config:    cfg,
-		Store:     st,
-		Auth:      authSt,
-		Cluster:   clusterMgr,
-		Query:     querySvc,
-		ESManager: esMgr,
+		Config:     cfg,
+		Store:      st,
+		Auth:       authSt,
+		Cluster:    clusterMgr,
+		Query:      querySvc,
+		ESManager:  esMgr,
+		ReadyProbe: healthHandler.ReadyData,
 	})
 	vizapi.RegisterRecordRoutes(apiV2, vizapi.RecordDeps{
 		Config:  cfg,

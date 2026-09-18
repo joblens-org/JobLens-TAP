@@ -137,7 +137,7 @@ func TestTimeRangeSpecs(t *testing.T) {
 }
 
 // TestEmptyRecordsSuccess 对齐 test_empty_records_returns_200_with_empty_list：
-// 空页返回空列表成功（非错误）。
+// 空页返回空列表成功（非错误），且页循环至少完成一次 fetch → pages_fetched=1。
 func TestEmptyRecordsSuccess(t *testing.T) {
 	src := &fakeRelaySource{pages: [][]model.Record{{}}}
 	agg, err := AggregateJobData(context.Background(), src, RelayInput{
@@ -148,6 +148,27 @@ func TestEmptyRecordsSuccess(t *testing.T) {
 	}
 	if len(agg.Records) != 0 || agg.Pagination.Truncated || agg.Pagination.HasMore {
 		t.Fatalf("agg=%+v", agg)
+	}
+	if agg.Pagination.PagesFetched != 1 {
+		t.Fatalf("pages_fetched=%d want=1", agg.Pagination.PagesFetched)
+	}
+}
+
+// TestEmptyFetchWithoutRecordsCountsOnePage：上游正常返回但未交付任何批次（真实空结果：
+// PIT 直接 EOF、sink 从未被调用）时，pages_fetched 仍为 1（对齐 legacy 空结果计 1 页）。
+func TestEmptyFetchWithoutRecordsCountsOnePage(t *testing.T) {
+	src := &fakeRelaySource{}
+	agg, err := AggregateJobData(context.Background(), src, RelayInput{
+		ClusterName: "c", ClusterType: "slurm", JobID: "1", Collectors: []string{"cpumem"},
+	})
+	if err != nil {
+		t.Fatalf("AggregateJobData: %v", err)
+	}
+	if len(agg.Records) != 0 || agg.Pagination.Truncated || agg.Pagination.HasMore {
+		t.Fatalf("agg=%+v", agg)
+	}
+	if agg.Pagination.PagesFetched != 1 {
+		t.Fatalf("pages_fetched=%d want=1", agg.Pagination.PagesFetched)
 	}
 }
 

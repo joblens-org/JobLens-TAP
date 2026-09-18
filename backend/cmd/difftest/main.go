@@ -104,13 +104,21 @@ func envOr(key, def string) string {
 // multiFlag 支持重复出现的 -var key=value 标志。
 type multiFlag map[string]string
 
-func (m multiFlag) String() string { return "" }
+func (m *multiFlag) String() string {
+	if m == nil || *m == nil {
+		return ""
+	}
+	return fmt.Sprint(map[string]string(*m))
+}
 
-func (m multiFlag) Set(v string) error {
+func (m *multiFlag) Set(v string) error {
 	k, val, ok := strings.Cut(v, "=")
 	if !ok || k == "" {
 		return fmt.Errorf("-var expects key=value, got %q", v)
 	}
-	m[k] = val
+	if *m == nil {
+		*m = multiFlag{}
+	}
+	(*m)[k] = val
 	return nil
 }

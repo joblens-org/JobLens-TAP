@@ -36,6 +36,8 @@ const (
 //
 //   - pages_fetched 语义：legacy 计 TAP 页循环次数；Go 计共享 PIT 的就绪交付批次数，
 //     上限同样为 RelayPageCap=20（PIT 单批大小由 StreamPageSize 决定，而非 PAGE_SIZE）。
+//     为对齐 legacy「空结果仍计 1 页」的语义，任一 Consume 正常返回（未截断/未报错）而
+//     尚无交付批次时，pages_fetched 兜底为 1（见 AggregateJobData 的 completedFetches）。
 //   - 多 tag（condor）：legacy 用逗号拼接 cluster_param 一次性交给 TAP；Go 逐 tag 打开
 //     一条共享 PIT 流（每 tag 单流、多采集器分支），页数预算跨 tag 共享。
 //   - 墙钟截断：legacy 用 time.monotonic 判定；Go 用 context deadline，超时由 pager
@@ -229,9 +231,10 @@ func (s *QueryRelaySource) Consume(ctx context.Context, clusterRef string, specs
 	return err
 }
 
-// relayClusterRefs 把已授权 tags 展开为 PIT 的 clusterRef 列表：
+// ClusterRefs 把已授权 tags 展开为 PIT 的 clusterRef 列表：
 // slurm 直接用集群名；condor 逐 tag 拼 `name:tag`（每个 tag 一条 PIT 流）。
-func relayClusterRefs(in RelayInput) []string {
+// 导出供 vizapi 分享流构造 meta.clusters（与 relay 聚合口径一致）。
+func ClusterRefs(in RelayInput) []string {
 	if in.ClusterType == "slurm" || len(in.Tags) == 0 {
 		return []string{in.ClusterName}
 	}
@@ -248,12 +251,15 @@ func relayClusterRefs(in RelayInput) []string {
 //   - 页数上限 RelayPageCap=20，达到即截断（等价 legacy PAGE_CAP）；
 //   - 记录上限 RelayRecordBudget=200000，达到即截断（等价 20×10000）；
 //   - wall-clock 上限 RelayWallClockBudget=90s，超时即截断；
-//   - full_range（无 from/to）由 PIT 层做时间发现；无数据返回空列表且不报错。
+//   - full_range（无 from/to）由 PIT 层做时间发现；无数据返回空列表且不报错；
+//   - pages_fetched 对齐 legacy：每次正常完成的 Consume（未截断/未报错）至少计 1 页，
+//     即使该次消费未交付任何记录（空结果）。
 //
 // 任一上游错误上抛（由端点映射 502），绝不静默丢数据。
 func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Aggregate, error) {
 	records := make([]model.Record, 0)
 	pagesFetched := 0
+	completedFetches := 0
 	truncated := false
 
 	streamCtx, cancel := context.WithTimeout(ctx, RelayWallClockBudget)
@@ -276,7 +282,7 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 		return nil
 	}
 
-	for _, clusterRef := range relayClusterRefs(in) {
+	for _, clusterRef := range ClusterRefs(in) {
 		specs := make([]service.BranchSpec, 0, len(in.Collectors))
 		for _, collector := range in.Collectors {
 			specs = append(specs, service.BranchSpec{
@@ -298,6 +304,12 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 		if err != nil {
 			return nil, err
 		}
+		completedFetches++
+	}
+
+	// 空结果兜底：legacy 的页循环即便未交付记录也至少完成一次 fetch，故 pages_fetched>=1。
+	if pagesFetched == 0 && completedFetches > 0 {
+		pagesFetched = 1
 	}
 
 	return &Aggregate{

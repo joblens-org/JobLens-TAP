@@ -76,6 +76,10 @@ func newStreamTestServer(t *testing.T, viz config.VizConfig, clusters []map[stri
 		t.Fatalf("cluster manager InitialFetch: %v", err)
 	}
 	h := newStreamHandler(StreamDeps{Config: &config.Config{Viz: viz}, Cluster: mgr})
+	// 详情流默认作业可见：测试按需覆盖为不可见以验证 403 分支。
+	h.jobVisible = func(context.Context, string, string, string, []string, *string) (bool, error) {
+		return true, nil
+	}
 	engine := gin.New()
 	h.register(engine.Group("/api/v2"))
 	return engine, h
@@ -234,6 +238,42 @@ func TestStreamForbiddenNoClusterTags(t *testing.T) {
 	}
 	if detailMsg := decodeDetail(t, rec)["detail"]; detailMsg != "no authorized cluster tags" {
 		t.Fatalf("403 detail 不符: %v", detailMsg)
+	}
+}
+
+// TestStreamJobNotVisible403 移植 streaming.py:224-231：集群解析后作业不可见 →
+// 流前 403 {"detail":"job is not visible"}（非 error 帧）。
+func TestStreamJobNotVisible403(t *testing.T) {
+	engine, h := newStreamTestServer(t, config.VizConfig{}, []map[string]any{slurmCluster("c")})
+	h.jobVisible = func(context.Context, string, string, string, []string, *string) (bool, error) {
+		return false, nil
+	}
+	rec := postStream(t, engine, validStreamBody)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("状态码应为 403, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if detailMsg := decodeDetail(t, rec)["detail"]; detailMsg != "job is not visible" {
+		t.Fatalf("403 detail 不符: %v", detailMsg)
+	}
+}
+
+// TestStreamJobVisibleProceeds visible=true 时可见性检查放行，且入参为请求原始
+// cluster_name / jobId 与会话归属（disabled 模式 → anonymous）。
+func TestStreamJobVisibleProceeds(t *testing.T) {
+	engine, h := newStreamTestServer(t, config.VizConfig{}, []map[string]any{slurmCluster("c")})
+	var gotCluster, gotUser, gotJob string
+	h.jobVisible = func(_ context.Context, clusterName, username, jobID string, _ []string, _ *string) (bool, error) {
+		gotCluster, gotUser, gotJob = clusterName, username, jobID
+		return true, nil
+	}
+	h.newUpstream = func(_ string, _ string) detail.RecordStream { return doneUpstream() }
+
+	rec := postStream(t, engine, validStreamBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码应为 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if gotCluster != "c" || gotUser != "anonymous" || gotJob != "j" {
+		t.Fatalf("可见性入参不符: cluster=%s user=%q job=%s", gotCluster, gotUser, gotJob)
 	}
 }
 

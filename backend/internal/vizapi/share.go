@@ -11,6 +11,7 @@
 //	POST   /joblens/agent-token    创建/轮换 Agent Token（user_groups 取会话快照）
 //	DELETE /joblens/agent-token    撤销当前用户 Agent Token
 //	GET    /share/:token           免认证数据中转（relay.go）
+//	GET/POST /share/:token/stream  免认证 NDJSON 分享流（share_stream.go）
 //	GET    /share/:token/availability 免认证可用性探测
 //	GET    /docs/data-intro        公开双语字段释义（intro.go）
 //	GET    /docs/data-intro/version 文档版本探针（intro.go）
@@ -91,6 +92,8 @@ func (h *shareHandler) register(rg *gin.RouterGroup) {
 	rg.POST("/joblens/agent-token", h.upsertAgentToken)
 	rg.DELETE("/joblens/agent-token", h.revokeAgentToken)
 	rg.GET("/share/:token", h.getSharedJobData)
+	rg.GET("/share/:token/stream", h.shareStream)
+	rg.POST("/share/:token/stream", h.shareStream)
 	rg.GET("/share/:token/availability", h.availability)
 	rg.GET("/docs/data-intro", h.dataIntro)
 	rg.GET("/docs/data-intro/version", h.dataIntroVersion)

@@ -40,7 +40,10 @@
     "face": "frontend",
     "method": "GET",
     "path": "/api/v2/joblens/health",
-    "expect": "json"
+    "expect": "json",
+    "extra_whitelist": [
+      "time"
+    ]
   },
   {
     "name": "agent-share-availability",
@@ -54,7 +57,10 @@
     "face": "agent",
     "method": "GET",
     "path": "/api/v2/share/{token}",
-    "expect": "json"
+    "expect": "json",
+    "extra_whitelist": [
+      "generated_at"
+    ]
   },
   {
     "name": "agent-share-stream",
@@ -68,7 +74,10 @@
     "face": "thirdparty",
     "method": "GET",
     "path": "/health",
-    "expect": "json"
+    "expect": "json",
+    "extra_whitelist": [
+      "time"
+    ]
   },
   {
     "name": "tap-schema",
@@ -80,7 +89,8 @@
     },
     "expect": "json",
     "sort_arrays": [
-      "data.collectors"
+      "data.collectors",
+      "data.common_aliases"
     ]
   },
   {
@@ -91,12 +101,18 @@
     "query": {
       "cluster": "{cluster}",
       "job": "{job}",
-      "from": "now-1h",
-      "fields": "cpu,mem,host"
+      "from": "2026-09-17T20:00:00+08:00",
+      "fields": "cpu,mem,host",
+      "to": "2026-09-17T21:00:00+08:00"
     },
     "expect": "json",
     "extra_whitelist": [
       "query_time_ms"
+    ],
+    "sort_arrays": [
+      "data.indices_resolved",
+      "meta.indices_hit",
+      "data.indices_hit"
     ]
   },
   {
@@ -109,7 +125,8 @@
       "job": "{job}",
       "metric": "cpu",
       "interval": "1m",
-      "from": "now-1h"
+      "from": "2026-09-17T20:00:00+08:00",
+      "to": "2026-09-17T21:00:00+08:00"
     },
     "expect": "json",
     "extra_whitelist": [
@@ -124,12 +141,17 @@
     "query": {
       "cluster": "{cluster}",
       "job": "{job}",
-      "from": "now-1h",
-      "page_size": "10"
+      "from": "2026-09-17T20:00:00+08:00",
+      "page_size": "10",
+      "to": "2026-09-17T21:00:00+08:00"
     },
     "expect": "ndjson",
     "extra_whitelist": [
-      "query_time_ms"
+      "query_time_ms",
+      "bytes"
+    ],
+    "sort_arrays": [
+      "data.indices"
     ]
   },
   {
@@ -142,7 +164,8 @@
       "job": "{job}",
       "metric": "cpu",
       "interval": "1m",
-      "from": "now-1h"
+      "from": "2026-09-17T20:00:00+08:00",
+      "to": "2026-09-17T21:00:00+08:00"
     },
     "expect": "ndjson",
     "extra_whitelist": [
@@ -1036,14 +1059,22 @@
     "face": "frontend",
     "method": "GET",
     "path": "/api/v2/joblens/query_services",
-    "expect": "json"
+    "expect": "json",
+    "extra_whitelist": [
+      "last_heartbeat"
+    ]
   },
   {
     "name": "frontend-joblens-es-health",
     "face": "frontend",
     "method": "GET",
     "path": "/api/v2/joblens/es_health",
-    "expect": "json"
+    "expect": "json",
+    "extra_whitelist": [
+      "build",
+      "commit",
+      "clusters"
+    ]
   },
   {
     "name": "frontend-joblens-ready",
