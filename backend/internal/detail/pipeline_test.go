@@ -1,0 +1,297 @@
+package detail
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func intp2(v int) *int { return &v }
+
+func bucketChart(from, to string, widthMS, targetPoints int) ChartRequest {
+	c := *baseChart()
+	c.ChartID = "c1"
+	c.Mode = "auto"
+	c.From = from
+	c.To = to
+	c.BucketWidthMS = intp2(widthMS)
+	c.TargetPoints = intp2(targetPoints)
+	return c
+}
+
+func rawModeChart(from, to string, targetPoints int) ChartRequest {
+	c := *baseChart()
+	c.ChartID = "c1"
+	c.Mode = "raw"
+	c.From = from
+	c.To = to
+	c.BucketWidthMS = nil
+	c.TargetPoints = intp2(targetPoints)
+	return c
+}
+
+func cpuPoint(ts string, cpu float64) *RawPoint {
+	return &RawPoint{
+		Collector: "cpumem",
+		Time:      ts,
+		Host:      "h1",
+		Cluster:   "c1",
+		Data:      map[string]any{"summary": map[string]any{"cpuPercent": cpu}},
+	}
+}
+
+func parseFrames(t *testing.T, chunks []byte) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, raw := range bytes.Split(bytes.TrimSpace(chunks), []byte("\n")) {
+		if len(raw) == 0 {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("bad frame %q: %v", raw, err)
+		}
+		out = append(out, frame)
+	}
+	return out
+}
+
+func framesContain(chunks []byte, needle string) bool {
+	return strings.Contains(string(chunks), needle)
+}
+
+func TestPipelineAutoSwitchesToBucket(t *testing.T) {
+	// 窗口 [t0, t0+12s]，页大小 1s；10 个去重位置 > target 4 → bucket
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	p, err := NewChartPipeline(bucketChart("2026-01-01T00:00:00Z", "2026-01-01T00:00:12Z", 1000, 4), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	base, _ := Instant("2026-01-01T00:00:00Z")
+	for i := 9; i >= 0; i-- {
+		point := cpuPoint(isoFormatUTC(base+float64(i)), float64(i))
+		if err := p.Push(point, nil, 0); err != nil {
+			t.Fatalf("push %d: %v", i, err)
+		}
+	}
+	if p.Representation() != RepresentationBucket {
+		t.Fatalf("representation=%q, want bucket", p.Representation())
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if len(chunks) == 0 {
+		t.Fatal("no frames")
+	}
+	if !framesContain(chunks, `"representation":"bucket"`) {
+		t.Fatalf("frames must carry bucket representation: %s", chunks)
+	}
+	for _, frame := range parseFrames(t, chunks) {
+		if frame["type"] != "section" && frame["type"] != "meta" {
+			t.Fatalf("unexpected frame type %v", frame["type"])
+		}
+	}
+}
+
+func TestPipelineWideDocLocksRaw(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(1000)
+	cfg.ChartBufferBytes = 100 // 极小字节阈值 → 首条即锁 raw
+	p, err := NewChartPipeline(bucketChart("2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z", 1000, 1000), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	if err := p.Push(cpuPoint("2026-01-01T00:00:10Z", 1), nil, 0); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if p.Representation() != RepresentationRaw {
+		t.Fatalf("representation=%q, want raw (byte lock)", p.Representation())
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if !framesContain(chunks, `"representation":"raw"`) {
+		t.Fatalf("frames must carry raw representation: %s", chunks)
+	}
+}
+
+func TestPipelineRawDirtySlicesOnly(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(8) // count = 4（每桶 1s）
+	// 窗口 [0,4s) epoch 0；target_points=8 → count=4
+	p, err := NewChartPipeline(rawModeChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:04Z", 8), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	base := 0.0
+	if err := p.Push(cpuPoint(isoFormatUTC(base+3.5), 3), nil, 0); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if err := p.Push(cpuPoint(isoFormatUTC(base+1.5), 1), nil, 0); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	batch, err := p.Drain()
+	if err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	frames := parseFrames(t, batch)
+	if len(frames) == 0 {
+		t.Fatal("drain must emit dirty slices")
+	}
+	payload := frames[0]["data"].(map[string]any)["payload"].(map[string]any)
+	stamps := payload["timestamp"].([]any)
+	if len(stamps) != 2 {
+		t.Fatalf("dirty slice stamps=%v, want 2 (only dirty buckets)", stamps)
+	}
+	final, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	finalFrames := parseFrames(t, final)
+	if len(finalFrames) == 0 {
+		t.Fatal("finish must emit full grid")
+	}
+	finalPayload := finalFrames[0]["data"].(map[string]any)["payload"].(map[string]any)
+	if got := len(finalPayload["timestamp"].([]any)); got != 4 {
+		t.Fatalf("final grid stamps=%d, want 4 (full count)", got)
+	}
+}
+
+func TestPipelineCoveredUntilTailIncomplete(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	// 桶宽 1s；查询 to = 2.5s；最后样本落在桶 2（[2s,3s) 越过 to）→ tail
+	p, err := NewChartPipeline(bucketChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:02.500Z", 1000, 4), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	// 6 个降序位置触发 bucket 判定；最后样本落在桶 2（[2s,3s) 越过 to=2.5s）→ tail
+	for _, ts := range []float64{2.2, 1.4, 1.2, 0.9, 0.5, 0.2} {
+		point := cpuPoint(isoFormatUTC(ts), ts)
+		if err := p.Push(point, nil, 0); err != nil {
+			t.Fatalf("push %v: %v", ts, err)
+		}
+	}
+	if p.Representation() != RepresentationBucket {
+		t.Fatalf("representation=%q", p.Representation())
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if !framesContain(chunks, `"tail_incomplete":true`) {
+		t.Fatalf("tail bucket must be flagged: %s", chunks)
+	}
+	wantCovered, _ := Instant("1970-01-01T00:00:02Z")
+	gotCovered, _ := Instant(p.CoveredUntil())
+	if gotCovered != wantCovered {
+		t.Fatalf("covered_until=%q, want bucket 2 start", p.CoveredUntil())
+	}
+}
+
+func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	cfg.StateCells = 1 // 仅允许极少单元
+	p, err := NewChartPipeline(bucketChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:10Z", 1000, 4), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	// bucket 判定后推入大量 detail 样本（job_io files）
+	big := make([]any, 50)
+	for i := range big {
+		big[i] = map[string]any{"path": "/data/x", "pos": float64(i)}
+	}
+	ioPoint := func(ts string) *RawPoint {
+		return &RawPoint{
+			Collector: "new_io_usage",
+			Time:      ts,
+			Host:      "h1",
+			Cluster:   "c1",
+			Data:      map[string]any{"files": big},
+		}
+	}
+	chart := *baseChart()
+	chart.ChartID = "c1"
+	chart.Outputs = map[string]string{"job_io": "fileio"}
+	chart.Mode = "raw" // raw 路径的稀疏树预约同样受 StateBudget 约束
+	chart.From = "1970-01-01T00:00:00Z"
+	chart.To = "1970-01-01T00:00:10Z"
+	chart.BucketWidthMS, chart.TargetPoints = nil, nil
+	p, err = NewChartPipeline(chart, cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	var gotErr error
+	for i := 50; i >= 0; i-- {
+		if err := p.Push(ioPoint(isoFormatUTC(float64(i)*0.1)), nil, 0); err != nil {
+			gotErr = err
+			break
+		}
+	}
+	if gotErr == nil || gotErr.Error() != "detail_state_budget" {
+		t.Fatalf("err=%v, want detail_state_budget", gotErr)
+	}
+}
+
+func TestPipelineRejectsRawOrderAndEntityBudget(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(100)
+	p, err := NewChartPipeline(rawModeChart("1970-01-01T00:00:00Z", "1970-01-01T01:00:00Z", 100), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	if err := p.Push(cpuPoint("1970-01-01T00:00:10Z", 1), nil, 0); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	// 升序破坏 → raw_order
+	if err := p.Push(cpuPoint("1970-01-01T00:00:20Z", 1), nil, 0); err == nil || err.Error() != "raw_order" {
+		t.Fatalf("err=%v, want raw_order", err)
+	}
+	// 同 ts 重复 → 去重（无错）
+	if err := p.Push(cpuPoint("1970-01-01T00:00:10Z", 2), nil, 0); err != nil {
+		t.Fatalf("duplicate ts must dedupe: %v", err)
+	}
+	// entity 超限
+	small := DefaultPipelineConfig()
+	small.MaxPoints = intp2(100)
+	small.Entities = 1
+	p2, err := NewChartPipeline(rawModeChart("1970-01-01T00:00:00Z", "1970-01-01T01:00:00Z", 100), small)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	if err := p2.Push(cpuPoint("1970-01-01T00:00:10Z", 1), nil, 0); err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	other := cpuPoint("1970-01-01T00:00:09Z", 1)
+	other.Host = "h2"
+	if err := p2.Push(other, nil, 0); err == nil || err.Error() != "entity_budget" {
+		t.Fatalf("err=%v, want entity_budget", err)
+	}
+}
+
+func TestPipelineAggregatedRequiresRaw(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	p, err := NewChartPipeline(bucketChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:10Z", 1000, 4), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	// 强制 bucket 判定
+	for i := 4; i >= 0; i-- {
+		if err := p.Push(cpuPoint(isoFormatUTC(float64(i)), 1), nil, 0); err != nil {
+			t.Fatalf("push: %v", err)
+		}
+	}
+	if p.Representation() != RepresentationBucket {
+		t.Fatalf("representation=%q", p.Representation())
+	}
+	err = p.PushAggregated(cpuPoint(isoFormatUTC(1.0), 5), nil, 0)
+	if err == nil || err.Error() != "aggregated_requires_raw" {
+		t.Fatalf("err=%v, want aggregated_requires_raw", err)
+	}
+}
