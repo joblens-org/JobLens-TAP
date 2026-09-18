@@ -53,9 +53,12 @@ docker compose build && docker compose up -d
 - **Phase 0 完成**：Python 后端并入 `legacy/backend/`、契约冻结（`docs/contracts/`）、fixtures 与 v2 golden、`backend/cmd/difftest` 双跑对拍工具、两仓 CI 准备
 - **Phase 1 完成**：viz 基础层 Go 化——config / cluster / collectors / store / scheduler / auth（与 legacy 逐条对齐，`go test -race` 全绿）
 - **仓库结构收敛**：Go 后端（cmd/internal/pkg/tests/tools/doc/deployments/scripts）迁入 `backend/` 子目录；`legacy/` 保留根位至 Phase 5 退役；CI / compose / Dockerfile / 脚本路径同步更新
-- 后续：Phase 2 详情流管线与路径合并（最大收益项）→ Phase 3 业务端点单体内合体 → Phase 4/5 灰度与退役
+- **Phase 2 完成**：detail 管线 Go 化——golden 26/26 逐帧回放通过、真实数据跨实现对拍 6 用例通过（`docs/performance/phase2-realdiff.md`）
+- **Phase 3 完成**：业务端点（前端面 46 + Agent 面 + auth 13 路由）与路径合并落地、`cmd/joblens` 单进程可运行；本地 `go test -race -short ./...` 22 包全绿。真机验收（difftest 双跑 / Playwright / 性能对照）因 ES 不可达**阻塞**（见状态记录）
+- 后续：Phase 4 生产灰度与回滚（计划已产出 `phase4.md`，需先过 Gate 0）→ Phase 5 legacy 退役
 
-计划详情：`docs/superpowers/plans/2026-09-18-joblens-go-merge.md`（总体 v3.2）与 `phase1/2/3`（分阶段）；POC 结论：`docs/performance/go-merge-poc.md`。
+工作状态记录（已完成/未完成清单）：`docs/status/2026-09-18-go-merge-status.md`。
+计划详情：`docs/superpowers/plans/2026-09-18-joblens-go-merge.md`（总体 v3.2）与 `phase1/2/3/4`（分阶段）；POC 结论：`docs/performance/go-merge-poc.md`。
 
 ## 来源
 
