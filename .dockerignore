@@ -12,3 +12,6 @@ legacy/backend/.pytest_cache/
 legacy/backend/.ruff_cache/
 legacy/backend/.mypy_cache/
 legacy/backend/.venv/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
