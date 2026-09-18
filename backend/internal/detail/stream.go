@@ -191,7 +191,7 @@ func finishDetailStream(pipelines map[string]*ChartPipeline, order []*ChartPipel
 			if err != nil {
 				return err
 			}
-			if epoch < best {
+			if epoch <= best {
 				best = epoch
 				coveredUntil = stamp
 			}

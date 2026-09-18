@@ -114,7 +114,7 @@ func SelectedDetailStream(ctx context.Context, in SelectedDetailStreamInput, emi
 			if err != nil {
 				return err
 			}
-			if epoch < bestEpoch {
+			if epoch <= bestEpoch {
 				bestEpoch = epoch
 				best = stamp
 			}

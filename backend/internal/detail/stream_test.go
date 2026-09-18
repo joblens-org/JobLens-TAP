@@ -255,3 +255,56 @@ func TestSelectedDetailStreamAggregatesDoneAcrossClusters(t *testing.T) {
 		t.Fatalf("covered_until missing: %v", doneData)
 	}
 }
+
+func TestSelectedDetailStreamCoveredUntilPrefersBranchOnTie(t *testing.T) {
+	// 非尾桶 bucket 图：分支值 = chart.to 原文（+08:00），回退值 = params.to（UTC），
+	// 两者同刻时取分支——对齐 legacy min(..., key=instant) 不改写窗口原文。
+	newUpstream := func(cluster string) RecordStream {
+		plan := bucketPlan("c1")
+		records := []model.Record{
+			cpuRecord("2026-09-17T10:00:50+08:00", 1),
+			cpuRecord("2026-09-17T10:00:49+08:00", 1),
+			cpuRecord("2026-09-17T10:00:48+08:00", 1),
+			cpuRecord("2026-09-17T10:00:47+08:00", 1),
+			cpuRecord("2026-09-17T10:00:46+08:00", 1),
+			cpuRecord("2026-09-17T10:00:45+08:00", 1),
+		}
+		return &scriptedStream{events: []BranchEvent{
+			{Plan: plan, Records: records},
+			{Done: &StreamDone{Returned: 6, Complete: true, StopReason: "exhausted"}},
+		}}
+	}
+	chart := *baseChart()
+	chart.ChartID = "c1"
+	chart.Mode = "auto"
+	chart.From = "2026-09-17T10:00:00+08:00"
+	chart.To = "2026-09-17T10:01:00+08:00"
+	chart.BucketWidthMS = intp2(60000)
+	chart.TargetPoints = intp2(1)
+	in := SelectedDetailStreamInput{
+		Clusters:    []string{"c1"},
+		Selection:   DetailSelection{Charts: []ChartRequest{chart}, Outputs: chart.Outputs},
+		Params:      map[string]string{"from": "2026-09-17T02:00:00+00:00", "to": "2026-09-17T02:01:00+00:00"},
+		Pipeline:    DefaultPipelineConfig(),
+		NewUpstream: newUpstream,
+	}
+	var frames []byte
+	if err := SelectedDetailStream(context.Background(), in, func(chunk []byte) error {
+		frames = append(frames, chunk...)
+		return nil
+	}); err != nil {
+		t.Fatalf("SelectedDetailStream: %v", err)
+	}
+	var doneData map[string]any
+	for _, frame := range parseFrames(t, frames) {
+		if frame["type"] == "done" {
+			doneData = frame["data"].(map[string]any)
+		}
+	}
+	if doneData == nil {
+		t.Fatal("done frame missing")
+	}
+	if got := doneData["covered_until"]; got != chart.To {
+		t.Fatalf("covered_until=%v, want 分支原文 %q", got, chart.To)
+	}
+}

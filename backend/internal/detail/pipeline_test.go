@@ -295,3 +295,59 @@ func TestPipelineAggregatedRequiresRaw(t *testing.T) {
 		t.Fatalf("err=%v, want aggregated_requires_raw", err)
 	}
 }
+
+func TestPipelineCoveredUntilTailIsUTC(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	// 尾桶分支：legacy 用 datetime.fromtimestamp(ts, timezone.utc).isoformat()，
+	// 故即使窗口是 +08:00，输出也必须落在 UTC（+00:00）。
+	p, err := NewChartPipeline(bucketChart("2026-09-17T10:00:00+08:00", "2026-09-17T10:00:02.500+08:00", 1000, 4), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	base, err := Instant("2026-09-17T10:00:00+08:00")
+	if err != nil {
+		t.Fatalf("base: %v", err)
+	}
+	for _, offset := range []float64{2.2, 1.4, 1.2, 0.9, 0.5, 0.2} {
+		ts := base + offset
+		if err := p.Push(cpuPoint(isoFormatUTC(ts), ts), nil, 0); err != nil {
+			t.Fatalf("push %v: %v", ts, err)
+		}
+	}
+	if _, err := p.Finish(); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	got := p.CoveredUntil()
+	want := isoFormatUTC(base + 2)
+	if got != want {
+		t.Fatalf("covered_until=%q, want %q (尾桶恒 UTC)", got, want)
+	}
+}
+
+func TestPipelineCoveredUntilNonTailEchoesWindow(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(4)
+	// 非尾桶分支：legacy 直接回显 self.chart.to 原文，不做时区归一化。
+	chart := bucketChart("2026-09-17T10:00:00+08:00", "2026-09-17T10:00:10+08:00", 1000, 4)
+	p, err := NewChartPipeline(chart, cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	base, err := Instant("2026-09-17T10:00:00+08:00")
+	if err != nil {
+		t.Fatalf("base: %v", err)
+	}
+	for _, offset := range []float64{9.5, 9.2, 8.5, 5.0, 1.0, 0.2} {
+		ts := base + offset
+		if err := p.Push(cpuPoint(isoFormatUTC(ts), ts), nil, 0); err != nil {
+			t.Fatalf("push %v: %v", ts, err)
+		}
+	}
+	if _, err := p.Finish(); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if got := p.CoveredUntil(); got != chart.To {
+		t.Fatalf("covered_until=%q, want 窗口原文 %q", got, chart.To)
+	}
+}
