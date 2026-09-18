@@ -1,0 +1,105 @@
+import { expect, it } from 'vitest'
+import type { EChartsOption } from 'echarts'
+import { alignedTimeAxis } from '../alignedTimeAxis'
+import { buildPanelLineSeries, splitPairedBand, type PanelSeriesLeaf } from '../representation'
+
+const start = Date.parse('2026-09-17T10:00:00Z')
+const times = [0, 30, 60, 90].map(seconds => new Date(start + seconds * 1000).toISOString())
+
+/** 与 LinePanel.collectLeaves 对 band 叶子的处理一致：splitPairedBand 解包后按叶子缩放传入。 */
+function bandLeaf(name: string, key: string, paired: readonly unknown[], negative = false): PanelSeriesLeaf {
+  const { min, max } = splitPairedBand(paired)
+  return { name, key, values: max, band: min, negative }
+}
+
+it('band：生成同 stack 双边界序列，上边界带 areaStyle，下边界为填充基线（min）', () => {
+  const leaf = bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, { min: 3, max: 6 }, { min: 2, max: 4 }, { min: 5, max: 9 }])
+  const { series, legendData, hasNegativeSeries } = buildPanelLineSeries([leaf], { outputId: 'job_io' })
+  expect(series).toHaveLength(2)
+  const [lower, upper] = series
+  // 下边界 = min 序列（填充基线），上边界贡献 max - min（stack 惯用法）
+  expect(lower.data).toEqual([1, 3, 2, 5])
+  expect(upper.data).toEqual([1, 3, 2, 4])
+  expect(upper.areaStyle).toBeTruthy()
+  expect(lower.areaStyle).toBeUndefined()
+  expect(lower.stack).toBeDefined()
+  expect(lower.stack).toBe(upper.stack)
+  // null 断点：显式 connectNulls=false，不插值不外推
+  expect(lower.connectNulls).toBe(false)
+  expect(upper.connectNulls).toBe(false)
+  // 一个指标一条带：legend 单条目，两条序列同名
+  expect(legendData).toEqual(['Read'])
+  expect(lower.name).toBe('Read')
+  expect(upper.name).toBe('Read')
+  expect(hasNegativeSeries).toBe(false)
+})
+
+it('band：桶缺样本 → 该位置两序列同步 null（断点，填充不桥接）', () => {
+  const leaf = bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, null, { min: 3, max: 7 }, { min: null, max: 9 }])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_io' })
+  const [lower, upper] = series
+  // 映射后的数据点逐位断言：位置 1 与位置 3 为 null（不是 0，不被插值）
+  expect(lower.data).toEqual([1, null, 3, null])
+  expect(upper.data).toEqual([1, null, 4, null])
+})
+
+it('band：多指标各成一带，stack 键互不冲突', () => {
+  const leaves = [
+    bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, { min: 2, max: 3 }]),
+    bandLeaf('Write', 'write_speed', [{ min: 10, max: 20 }, { min: 12, max: 22 }]),
+  ]
+  const { series, legendData } = buildPanelLineSeries(leaves, { outputId: 'job_io' })
+  expect(series).toHaveLength(4)
+  expect(legendData).toEqual(['Read', 'Write'])
+  const stacks = series.map(item => String(item.stack))
+  expect(new Set(stacks).size).toBe(2)
+})
+
+it('raw：单指标单序列，选项形状与现状一致（无 stack / areaStyle / 边界数组复制）', () => {
+  const leaves: PanelSeriesLeaf[] = [
+    { name: 'Read', key: 'read_speed', values: [1, 2, 3, 4], negative: false },
+    { name: 'Write', key: 'write_speed', values: [5, 6, 7, 8], negative: false },
+  ]
+  const { series, legendData } = buildPanelLineSeries(leaves, { outputId: 'job_io' })
+  expect(series).toHaveLength(2)
+  for (const item of series) {
+    expect(item.stack).toBeUndefined()
+    expect(item.areaStyle).toBeUndefined()
+    expect(item.connectNulls).toBeUndefined()
+    expect(String(item.id)).not.toMatch(/:(min|band)$/)
+  }
+  expect(series[0].data).toEqual([1, 2, 3, 4])
+  expect(series[0].id).toBe('job_io:read_speed')
+  expect(series[1].id).toBe('job_io:write_speed')
+  expect(legendData).toEqual(['Read', 'Write'])
+})
+
+it('malformed：全 null 指标 → 不抛异常，数据点全 null（无绘制）', () => {
+  const leaf = bandLeaf('x', 'x', [null, null, null])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'o' })
+  expect(series).toHaveLength(2)
+  expect(series[0].data).toEqual([null, null, null])
+  expect(series[1].data).toEqual([null, null, null])
+})
+
+it('alignedTimeAxis 不回归：band 双序列经时间轴对齐后 null 断点保留且 connectNulls=false', () => {
+  const leaf = bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, { min: 3, max: 6 }, null, { min: 5, max: 9 }])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_io' })
+  const option: EChartsOption = {
+    xAxis: { type: 'category', data: times },
+    series,
+  }
+  const aligned = alignedTimeAxis(option, [start, start + 180000])
+  const alignedSeries = (aligned.series ?? []) as Array<{ connectNulls?: boolean; data?: unknown[]; stack?: string }>
+  expect(alignedSeries).toHaveLength(2)
+  for (const item of alignedSeries) {
+    expect(item.connectNulls).toBe(false)
+    expect(item.stack).toBe(String(series[0].stack))
+  }
+  // 两条序列的 null 位置一致（第三桶断点），且非 null 点映射为 [时间毫秒, 值]
+  const lowerData = alignedSeries[0].data as [number, number | null][]
+  const upperData = alignedSeries[1].data as [number, number | null][]
+  expect(lowerData.map(point => point[1])).toEqual([1, 3, null, 5])
+  expect(upperData.map(point => point[1])).toEqual([1, 3, null, 4])
+  expect(lowerData.map(point => point[0])).toEqual(upperData.map(point => point[0]))
+})

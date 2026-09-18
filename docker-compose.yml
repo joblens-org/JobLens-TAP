@@ -1,0 +1,56 @@
+services:
+  joblens-backend:
+    image: joblens-backend:local
+    build:
+      context: .
+      dockerfile: legacy/backend/Dockerfile
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      LOG_LEVEL: INFO
+      CORS_ALLOWED_ORIGINS: ""
+      DB_PATH: /data/joblens.db
+      SQLITE_DB_PATH: /data/joblens.db
+      PACKAGE_DIR: /app/backend
+      CLUSTER_MAPPINGS_FILE: /app/backend/cluster_mappings.example.yaml
+      CLUSTER_MAPPINGS: ""
+      TAP_BASE_URL: http://192.168.82.46:8080
+      TAP_TIMEOUT: 10
+      REGISTRY_HOST: http://192.168.82.47
+      REGISTRY_PORT: 8080
+      JOBLENS_SERVICE_HOST: http://192.168.82.47
+      JOBLENS_SERVICE_PORT: 8000
+      JOBLENS_AUTH_MODE: disabled
+      JOBLENS_AUTH_PUBLIC_BASE_URL: http://localhost:8080
+      JOBLENS_AUTH_LAUNCH_URL_TEMPLATE: ""
+      JOBLENS_AUTH_EXCHANGE_URL: ""
+      JOBLENS_AUTH_USER_GROUPS_SOURCE: linux
+      JOBLENS_AUTH_USER_GROUPS_URL: ""
+      JOBLENS_AUTH_USER_GROUPS_COMMAND: "id -Gn -- {username}"
+      JOBLENS_AUTH_SERVICE_NAME: joblens
+      JOBLENS_AUTH_REDIRECT_PARAM_NAME: redirect
+      JOBLENS_AUTH_SERVICE_SECRET: ""
+      JOBLENS_AUTH_COOKIE_SECURE: "false"
+      JOBLENS_AUTH_SESSION_TTL_SECONDS: 28800
+      JOBLENS_CONDOR_BACKEND: restd
+      HTCONDOR_RESTD_BASE_URL: http://htcondor-restd:9680
+      JOBLENS_SLURM_BACKEND: restd
+      SLURM_RESTD_BASE_URL: http://slurm-restd:8080
+      SLURM_API_VERSION: v0.0.44
+    volumes:
+      - joblens-data:/data
+    expose:
+      - "8000"
+
+  joblens-frontend:
+    image: joblens-frontend:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      - joblens-backend
+    ports:
+      - "8080:8080"
+
+volumes:
+  joblens-data:

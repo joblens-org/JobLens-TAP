@@ -1,0 +1,113 @@
+/**
+ * Axios 实例 — JobLens 前端统一请求客户端
+ *
+ * 设计原则:
+ *   1. 使用 HttpOnly session cookie 认证，前端不接触任何凭证
+ *   2. 401 响应触发自动重定向到 /auth/external/start?next={currentPath}
+ *   3. 不注入 Authorization 头，不注入 jwtToken 参数
+ *   4. 不使用 localStorage 存取凭证
+ *   5. 不依赖 若依/Vuex/Element UI
+ *
+ * 参考: .omo/evidence/task-19-unauth-redirect.txt
+ */
+
+import axios from 'axios'
+import type { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
+import { normalizeSuccess, normalizeError } from './adapter'
+
+/** 防止 401 重复重定向的模块级标记 */
+let isRedirecting = false
+
+// 站点部署前缀（Vite base，如 /joblens）。API 与 auth 经前端 nginx 在同前缀下反代到后端。
+const SITE_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
+
+/**
+ * 同步获取内存中的 CSRF Token（用于请求拦截器）
+ * 返回 null 表示 CSRF 未启用或未初始化
+ */
+function getCsrfTokenSync(): string | null {
+  return window.__csrfToken || null
+}
+
+/** 创建 Axios 实例 */
+const apiClient: AxiosInstance = axios.create({
+  // 默认 <base>/api/v2（base 为 Vite 部署前缀，如 /joblens）。
+  // 开发环境: 通过 Vite proxy 代理到本地后端；生产环境: 前端 nginx 在 /joblens 前缀下同源反代。
+  baseURL: import.meta.env.VITE_API_BASE_URL || `${SITE_BASE}/api/v2`,
+  // 60 秒超时，与旧版 request.js 保持一致
+  timeout: 60000,
+  // 关键: 浏览器自动在所有同源请求中携带 cookie
+  withCredentials: true,
+  headers: {
+    'Content-Type': 'application/json;charset=utf-8'
+  }
+})
+
+// ============================================================
+// 请求拦截器
+// ============================================================
+
+apiClient.interceptors.request.use(
+  (config: InternalAxiosRequestConfig) => {
+    // 不注入 Authorization 头 — session cookie 由浏览器自动携带
+    // 不注入 jwtToken 参数 — 后端从 session 获取用户身份
+    // 不注入 Ink-Token / Ink-Username 头 — 旧版遗留
+
+    // 可选: 对 state-changing 方法注入 CSRF token
+    const csrfToken = getCsrfTokenSync()
+    if (csrfToken && ['post', 'put', 'delete', 'patch'].includes(config.method?.toLowerCase() ?? '')) {
+      config.headers['X-CSRF-Token'] = csrfToken
+    }
+
+    return config
+  },
+  (error: AxiosError) => {
+    console.error('[API] Request interceptor error:', error)
+    return Promise.reject(error)
+  }
+)
+
+// ============================================================
+// 响应拦截器 — 401 自动重定向（核心）
+// ============================================================
+
+apiClient.interceptors.response.use(
+  (response: AxiosResponse) => {
+    // D6 迁移：把成功响应体归一成旧 envelope，下游消费者无感
+    response.data = normalizeSuccess(response.data)
+    return response
+  },
+  (error: AxiosError) => {
+    const httpStatus = error.response?.status
+    // 401 保持：清用户态 + 重定向登录（不归一）
+    if (httpStatus === 401 && !isRedirecting) {
+      isRedirecting = true
+
+      const currentPath = window.location.pathname + window.location.search
+      const nextParam = encodeURIComponent(currentPath)
+
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'))
+
+      const loginUrl = `${SITE_BASE}/auth/external/start?next=${nextParam}`
+
+      setTimeout(() => {
+        window.location.href = loginUrl
+        isRedirecting = false
+      }, 100)
+
+      return Promise.reject(error)
+    }
+
+    // 其余 4xx/5xx：归一为旧 envelope 并转 resolved，让旧业务分支照常处理
+    // （避免 axios reject 吞掉驱动状态机的业务分支，见 Oracle 最高风险评估）
+    if (error.response && httpStatus && httpStatus !== 401) {
+      const normalized = normalizeError(httpStatus, error.response.data)
+      return Promise.resolve({ ...error.response, data: normalized })
+    }
+
+    // 网络层错误（无 response）：透传给调用方处理
+    return Promise.reject(error)
+  }
+)
+
+export default apiClient

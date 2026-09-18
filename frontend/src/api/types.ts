@@ -1,0 +1,274 @@
+/**
+ * JobLens API 类型定义（接口与响应契约）。
+ * 从 joblens.ts 拆出，供 api/ 各域模块与消费组件共享。
+ */
+
+/** 后端统一响应 envelope */
+export interface ApiEnvelope<T> {
+  status: string
+  msg: string
+  data: T
+}
+
+export interface HealthResponse {
+  status: string
+  version?: string
+  timestamp?: string
+}
+
+export interface JoblensService {
+  service_name: string
+  status: string
+  endpoint?: string
+  description?: string
+}
+
+export interface ClusterInfo {
+  cluster_name: string
+  display_name?: string
+  status?: string
+  description?: string
+}
+
+export interface HtcJob {
+  jobId: string
+  clusterName?: string
+  owner?: string
+  jobStatus?: string
+  jobName?: string
+  submitTime?: string
+  startTime?: string
+  endTime?: string
+  [key: string]: any
+}
+
+export interface HtcJobQuery {
+  cluster_name: string
+  page?: number
+  limit?: number
+  target_username?: string
+  user_groups?: string[]
+  /** 排序字段：jobId/jobSubmitTime/jobStartTime/jobStatus/owner/HepJob_RealGroup/HepJob_JobType */
+  sort_by?: string
+  /** 排序方向 */
+  sort_order?: 'asc' | 'desc'
+  /** 按状态筛选：RUNNING/IDLE/HOLDING/OTHER */
+  status?: string
+  /** 按服务节点短主机名筛选 */
+  service_node?: string
+  /** 按 JobID 子串模糊搜索 */
+  job_id?: string
+  /** 按 WorkNode 子串模糊搜索 */
+  work_node?: string
+  /** 提交时间区间起点 YYYY-MM-DD HH:MM:SS */
+  submit_time_start?: string
+  /** 提交时间区间终点 YYYY-MM-DD HH:MM:SS */
+  submit_time_end?: string
+  /** 开始时间区间起点 YYYY-MM-DD HH:MM:SS */
+  start_time_start?: string
+  /** 开始时间区间终点 YYYY-MM-DD HH:MM:SS */
+  start_time_end?: string
+  /** 跳过缓存强制刷新 */
+  force_refresh?: boolean
+}
+
+export interface JobStats {
+  total: number
+  running: number
+  idle: number
+  holding: number
+  completed: number
+  other: number
+}
+
+export interface HtcJobPage {
+  joblist: HtcJob[]
+  total: number
+  stats: JobStats
+  partial?: boolean
+}
+
+export interface UserGroupQuery {
+  cluster_name: string
+  target_username?: string
+}
+
+export interface UserGroupInfo {
+  group_name: string
+  members?: string[]
+  [key: string]: any
+}
+
+export interface JobOptData {
+  cluster_name: string
+  jobId: string
+  user_groups?: string[]
+}
+
+export interface JobOptResponse {
+  success: boolean
+  message?: string
+  [key: string]: any
+}
+
+export interface JobExistData {
+  jobId: string
+  cluster_name: string
+  target_username?: string
+  user_groups?: string[]
+}
+
+export interface JobExistResponse {
+  exists: boolean
+  jobInfo?: HtcJob
+  [key: string]: any
+}
+
+export interface JobMonitorDataQuery {
+  /** 必填: 作业 ID */
+  jobId: string
+  /** 必填: 开始时间 (ISO 8601) */
+  start_time: string
+  /** 可选: 结束时间 (ISO 8601) */
+  end_time?: string
+  /** 可选: 集群名称 */
+  cluster_name?: string
+  /** 可选: 管理员代理查询的目标用户 */
+  target_username?: string
+  /** 可选: 用户组列表 */
+  user_groups?: string[]
+  /** 可选: 数据分段 (新增字段，当前 UI 不主动使用) */
+  sections?: string[]
+  /** 可选: 采样间隔 (新增字段，当前 UI 不主动使用) */
+  interval?: number
+  /** 可选: 起始时间 (新增字段，当前 UI 不主动使用) */
+  since?: string
+  /** 可选: 分页游标 (新增字段，当前 UI 不主动使用) */
+  cursor?: string
+  /** 可选: 分页大小 (新增字段，当前 UI 不主动使用) */
+  limit?: number
+}
+
+export interface JobMonitorDataResponse {
+  jobId: string
+  data: any[]
+  [key: string]: any
+}
+
+export interface JobIsMonitoredData {
+  jobId: string
+  cluster_name?: string
+  user_groups?: string[]
+}
+
+export interface JobIsMonitoredResponse {
+  status: string
+  msg: string
+  data?: {
+    is_monitoring: boolean
+    time_diff: number | null
+  }
+}
+
+export interface MonitorRecordData {
+  jobInfo: Record<string, any>
+  cluster_name: string
+  tgt_username?: string
+  user_groups?: string[]
+}
+
+export interface MonitorRecordResponse {
+  success: boolean
+  record_id?: string
+  [key: string]: any
+}
+
+export interface UserMonitorRecordQuery {
+  tgt_username?: string
+  user_groups?: string[]
+}
+
+export interface UserMonitorRecord {
+  record_id: string
+  jobId: string
+  cluster_name?: string
+  created_at?: string
+  [key: string]: any
+}
+
+export interface JobRecordQuery {
+  job_id: string
+  cluster_name: string
+  user_groups?: string[]
+}
+
+export interface JobRecordResponse {
+  is_recorded: boolean
+  record_id?: string
+  [key: string]: any
+}
+
+export interface CollectorOutput {
+  /** job_* 输出键 */
+  key: string
+  /** 展示名 */
+  name: string
+  unit: 'percent' | 'bytes' | 'bytes_per_sec' | 'count'
+  chart: 'line'
+}
+
+export interface CollectorMeta {
+  /** 注册表键,如 "cpumem" */
+  id: string
+  trigger: string
+  metric: string
+  section: string
+  outputs: CollectorOutput[]
+}
+
+export interface PanelGrid {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface PanelConfig {
+  id: string
+  type: 'line' | 'stat' | 'table' | 'text' | 'gpu' | 'fileio' | 'ioheat' | 'fsmeta'
+  title: string
+  grid: PanelGrid
+  metric: { collector: string; output: string }
+  options?: Record<string, unknown>
+}
+
+export interface DashboardConfig {
+  version: number
+  panels: PanelConfig[]
+}
+
+export interface DashboardTab {
+  id: string
+  label: string
+  panels: PanelConfig[]
+}
+
+export interface DashboardConfigV2 {
+  ioPanelVersion?: number
+  /** 版本号,固定为 2 */
+  version: number
+  tabs: DashboardTab[]
+}
+
+export interface DashboardRow {
+  id: number
+  uid: string
+  title: string
+  /** JSON 字符串,前端解析后为 DashboardConfig */
+  config: string
+  owner: string
+  is_public: boolean
+  version: number
+  created_at: string
+  updated_at: string
+}

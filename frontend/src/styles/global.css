@@ -1,0 +1,81 @@
+/* ============================================================
+   JobLens 全局样式
+   
+   包含 CSS 重置、基础排版、全局布局规则。
+   设计令牌通过 variables.css 引入。
+   ============================================================ */
+
+@import './variables.css';
+
+/* ----- CSS 重置 ----- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-md);
+  color: var(--text-color-primary);
+  background-color: var(--bg-color);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ----- 链接 ----- */
+a {
+  color: var(--primary-color);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--primary-color-light);
+}
+
+/* ----- 滚动条美化 ----- */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color-base);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-color-placeholder);
+}
+
+/* ----- 应用容器 ----- */
+#app {
+  height: 100%;
+}
+
+/* ----- Element Plus 全局覆盖（按需） ----- */
+
+/* 卡片增加悬浮阴影 */
+.el-card:hover {
+  box-shadow: var(--shadow-md);
+  transition: box-shadow var(--transition-normal);
+}
+
+/* 表格行悬浮效果 */
+.el-table__body tr:hover > td {
+  background-color: var(--bg-color) !important;
+}
+
+/* 分页器间距 */
+.el-pagination {
+  margin-top: var(--spacing-md);
+  justify-content: flex-end;
+}

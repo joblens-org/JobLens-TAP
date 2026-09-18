@@ -7,8 +7,11 @@ variables:
   TARGET_REGISTRY: dockerhub.ihep.ac.cn
   TARGET_NAMESPACE: joblens-management
   BACKEND_REPOSITORY: joblens-visualisation-backend
+  FRONTEND_REPOSITORY: joblens-visualisation-frontend
   BACKEND_SOURCE_IMAGE: joblens-visualisation-backend:$CI_COMMIT_SHA
+  FRONTEND_SOURCE_IMAGE: joblens-visualisation-frontend:$CI_COMMIT_SHA
   BACKEND_TARGET_IMAGE: $TARGET_REGISTRY/$TARGET_NAMESPACE/$BACKEND_REPOSITORY:$CI_COMMIT_REF_SLUG
+  FRONTEND_TARGET_IMAGE: $TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:$CI_COMMIT_REF_SLUG
   DEPLOY_REF: main
   DEPLOY_ENV: dev
   STACK: visualization
@@ -16,7 +19,7 @@ variables:
 test-go:
   stage: test
   script:
-    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src golang:1.25 sh -lc 'go test ./...'
+    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src golang:1.25 sh -lc 'go vet ./... && go test ./...'
   rules:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
@@ -29,8 +32,21 @@ test-python:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
 
-# Phase 0：后端镜像构建责任由前端仓移至本仓；部署触发默认关闭，
-# 需在本项目配置 GITLAB_URL/GITLAB_PROJECT_ID/GITLAB_TOKEN 后自动启用。
+test-frontend:
+  stage: test
+  script:
+    - |
+      docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        -e HOME=/tmp \
+        -v "$CI_PROJECT_DIR/frontend:/app" \
+        -w /app \
+        node:20-alpine \
+        sh -lc 'npm ci --cache /tmp/npm-cache && npm run test:unit && npm run build'
+  rules:
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
 build-backend-image:
   stage: build
   needs:
@@ -65,10 +81,44 @@ build-backend-image:
         docker push "$DEV_IMAGE"
       fi
 
+build-frontend-image:
+  stage: build
+  needs:
+    - test-frontend
+  before_script:
+    - docker version
+    - echo "$TARGET_REGISTRY_PASSWORD" | docker login "$TARGET_REGISTRY" -u "$TARGET_REGISTRY_USER" --password-stdin
+  after_script:
+    - docker logout "$TARGET_REGISTRY" || true
+  rules:
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+  script:
+    - docker build -t "$FRONTEND_SOURCE_IMAGE" -f frontend/Dockerfile .
+    - docker tag "$FRONTEND_SOURCE_IMAGE" "$FRONTEND_TARGET_IMAGE"
+    - docker push "$FRONTEND_TARGET_IMAGE"
+    - |
+      SHA_IMAGE="$TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:$CI_COMMIT_SHORT_SHA"
+      docker tag "$FRONTEND_SOURCE_IMAGE" "$SHA_IMAGE"
+      docker push "$SHA_IMAGE"
+    - |
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        TAG_IMAGE="$TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:$CI_COMMIT_TAG"
+        docker tag "$FRONTEND_SOURCE_IMAGE" "$TAG_IMAGE"
+        docker push "$TAG_IMAGE"
+      fi
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        DEV_IMAGE="$TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:dev"
+        docker tag "$FRONTEND_SOURCE_IMAGE" "$DEV_IMAGE"
+        docker push "$DEV_IMAGE"
+      fi
+
 trigger-deploy-pipeline:
   stage: deploy
   needs:
     - build-backend-image
+    - build-frontend-image
   before_script:
     - chmod +x scripts/trigger-gitlab.sh
   script:
@@ -77,9 +127,9 @@ trigger-deploy-pipeline:
       DEPLOY_ENV=$DEPLOY_ENV
       STACK=$STACK
       VIZ_BACKEND_IMAGE=$TARGET_REGISTRY/$TARGET_NAMESPACE/$BACKEND_REPOSITORY:$CI_COMMIT_SHORT_SHA
-      VIZ_FRONTEND_IMAGE=$TARGET_REGISTRY/$TARGET_NAMESPACE/joblens-visualisation-frontend:dev
+      VIZ_FRONTEND_IMAGE=$TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:$CI_COMMIT_SHORT_SHA
       EOF
       )
       ./scripts/trigger-gitlab.sh "$DEPLOY_REF"
   rules:
-    - if: '$GITLAB_TOKEN && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
