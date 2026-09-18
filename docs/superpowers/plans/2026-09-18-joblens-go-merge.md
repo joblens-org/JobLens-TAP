@@ -9,6 +9,7 @@
 - **v3：取消存储抽象（全部直连 ES）；重心转为「消除两跳后的请求路径合并与优化」——本文档将其列为整合的最大收益点（第 2 节）。**
 - v3.1（review 修订）：增补 `/share/{token}/availability` 与 `monitoring_time`（duration）两条路径合并；修正默认配置（`scalar_source=raw`）与 5 collector 口径；新增共享 PIT 粒度/routing 决策点（PIT 粒度方案 A/B）；预算语义变化显式化；性能目标按图拆解、6h 降档为分档目标（§2.1/§2.2/§2.5/§7/§11/§12）。
 - **v3.2（仓库结构修订，2026-09-18）**：**D1/D2 修订**——底座由「JobLens-TAP 后端仓 + joblens_front 前端仓」改为 **JobLensSpectra monorepo**（`backend/` Go 单体 + `frontend/` Vue3 + `legacy/` Python 过渡快照），前端已并入（提交 `24e8abb`，含工作区改动）；module path 保留 `github.com/joblens/tap` 不变，**Go 代码位于 `backend/`**（`$TAP=/home/nowzycc/code/JobLensSpectra/backend`，Go 命令均在 `backend/` 下执行）；计划 home 迁入本仓 `docs/superpowers/plans/`（POC 结论在 `docs/performance/`）；**前端测试栈收编**（Phase 2/3 的前端验证改用本仓 `frontend/`，不再跨仓）。
+- **v3.2.1（分支与资产收口，2026-09-18）**：`with-deploy`/`without-deploy`（tap-origin 独立历史线）与 `main` 无共同祖先，采用**内容移植**（非跨历史 merge）：部署套件 `backend/deployments/{docker-compose.yml,ihep-condor.py,ihep-slurm.py,collector-registry.json}`、`backend/AGENTS.md`、`backend/doc/{design.md,implementation_checklist.md}` 已迁入；其余分支（`feat/go-merge-phase0/phase1`、`feat/query-resource-guard-and-streaming`）变更全部已包含于 `main`。**工作流：后续修改直接在 `main` 分支进行（不再开 feature 分支）。**
 
 **Goal:** 用 Go 重写 joblens_front 后端并与 JobLens-TAP 合并为**单仓、单体服务**；viz 与 TAP 同进程后，把原先「viz→TAP→ES」的两跳调用链重构为「单体→ES」，合并重复查询路径、消除 NDJSON 编解码与双层预算/游标，对外契约（前端面 + Agent 面）保持不变。
 
