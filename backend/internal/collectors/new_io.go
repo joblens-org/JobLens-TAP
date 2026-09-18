@@ -1,7 +1,6 @@
 package collectors
 
 import (
-	"fmt"
 	"sort"
 	"time"
 )
@@ -137,7 +136,7 @@ func appendPidSeries(parent map[string]any, keys []string, t string, procs any) 
 		if !ok {
 			continue
 		}
-		pid := fmt.Sprint(numOrAny(proc, "pid", ""))
+		pid := pythonStr(numOrAny(proc, "pid", ""))
 		if pid == "" {
 			continue // 对齐 base.py L142-143
 		}

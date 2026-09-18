@@ -3,6 +3,48 @@
 // acc 采用与 Python dict 同构的 map[string]any 作为无类型累积容器。
 package collectors
 
+import (
+	"fmt"
+	"math"
+	"strconv"
+)
+
+// pythonStr 对齐 Python str() 的数值/字符串形式，用于 dict 键序列化。
+//
+// 为什么必需：JSON 整数在 Go 解码为 float64，直接 fmt.Sprint 会退化为科学计数法
+// （pid 1655140 → "1.65514e+06"），而 Python 的 int 键序列化为 "1655140"
+// （基准：base.py L141 的 str(proc.get("pid", ""))）。真实数据对拍暴露此差异。
+// 整数值一律输出十进制整数形式；非整数走定点（贴近 Python str(float) 主体）。
+func pythonStr(v any) string {
+	switch n := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return n
+	case bool:
+		if n {
+			return "True"
+		}
+		return "False"
+	case int:
+		return strconv.Itoa(n)
+	case int64:
+		return strconv.FormatInt(n, 10)
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return fmt.Sprint(n)
+		}
+		if n == math.Trunc(n) && math.Abs(n) < 1e16 {
+			return strconv.FormatInt(int64(n), 10)
+		}
+		if math.Abs(n) < 1e16 {
+			return strconv.FormatFloat(n, 'f', -1, 64)
+		}
+		return strconv.FormatFloat(n, 'g', -1, 64)
+	}
+	return fmt.Sprint(v)
+}
+
 // Transform 是一个 output 从 TAP raw records 累积成时序的算法
 // （对齐 base.py L47-51 的 Transform 协议）。
 // Finalize 对 GpuSummary 无时间点时返回 nil（base.py L340-342）。

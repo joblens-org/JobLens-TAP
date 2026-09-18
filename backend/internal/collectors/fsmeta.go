@@ -1,7 +1,5 @@
 package collectors
 
-import "fmt"
-
 // fsmetaOpKeys 是 fs 元数据操作序列的键表（对齐 base.py L42-44）。
 var fsmetaOpKeys = []string{
 	"calls", "calls_rate", "errors", "success", "last_errno", "avg_latency_us", "max_latency_us",
@@ -72,7 +70,7 @@ func (FsMetaTransform) Accumulate(acc map[string]any, t string, data, _ map[stri
 		if !ok {
 			continue
 		}
-		pid := fmt.Sprint(numOrAny(proc, "pid", ""))
+		pid := pythonStr(numOrAny(proc, "pid", ""))
 		if pid == "" {
 			continue // 对齐 base.py L245-246
 		}

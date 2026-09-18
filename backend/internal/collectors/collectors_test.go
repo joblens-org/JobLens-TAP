@@ -125,7 +125,7 @@ func TestSumConnectionsTransform(t *testing.T) {
 func TestSumConnectionsMultiPoints(t *testing.T) {
 	tr := SumConnectionsTransform{Fields: []string{"send_rate"}}
 	acc := tr.Init()
-	tr.Accumulate(acc, "t3", nil, nil) // 无 summary → 0
+	tr.Accumulate(acc, "t3", nil, nil)                                    // 无 summary → 0
 	tr.Accumulate(acc, "t2", nil, map[string]any{"connections": []any{}}) // 空列表 → 0
 	tr.Accumulate(acc, "t1", nil, map[string]any{"connections": []any{
 		map[string]any{"send_rate": 2},
