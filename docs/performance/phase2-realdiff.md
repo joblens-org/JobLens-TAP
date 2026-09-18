@@ -17,6 +17,9 @@ cm01 全 healthy）。TAP 已封装 ES 访问，因此**无需 ES 直连凭据**
 
 ## 用例与结果（全部 PASS）
 
+覆盖采集器：cpumem / net / new_io_usage / fs_metadata（**4/5**）；GPU 该作业无数据（0 条），
+GPU 路径等价由金标准 `gpu_raw_single` / `gpu_bucket_explicit` 覆盖。
+
 | 用例 | 集群/作业 | 窗口 | 记录数 | 帧数（Go/Py） | Go 管线耗时 | 结果 |
 |---|---|---|---|---|---|---|
 | cpu+mem / io（auto→bucket） | IHEPCondor / 73992885.0 | 1h | 720+720 | 10 / 10 | **172 ms** | 严格逐帧一致 |
@@ -24,6 +27,7 @@ cm01 全 healthy）。TAP 已封装 ES 访问，因此**无需 ES 直连凭据**
 | cpu+mem（auto→bucket） | IHEPCondor / 73992885.0 | 6h | 4320 | 4 / 4 | **37 ms** | 严格逐帧一致 |
 | fsmeta（宽文档） | INKCondor / 14373.0 | 1h | 720（6.5 MB） | 5 / 4 | **166 ms** | 语义一致（批次边界不同） |
 | fsmeta（宽文档，6h 最坏场景） | INKCondor / 14373.0 | 6h | 4320（48 MB） | 6 / 5 | **1370 ms** | 语义一致（批次边界不同） |
+| net（connections 包络） | IHEPCondor / 73992885.0 | 1h | 720 | 3 / 3 | **7 ms** | 严格逐帧一致 |
 
 - 耗时口径：**仅管线**（记录已预捕获，不含 TAP 取数）；单次运行，非 3 轮中位。
 - 计划目标对照：6h 宽图 **≤8 s** → 实测 **1.37 s**（管线侧，远优于目标；完整端到端含取数待 Phase 3）。
