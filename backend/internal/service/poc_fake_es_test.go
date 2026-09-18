@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type pocHit struct {
@@ -25,6 +26,7 @@ type pocFakeES struct {
 	pitClose int
 	searches int
 	openIdx  []string
+	searchAt []time.Time // 每次 _search 到达时刻（预取重叠断言用）
 }
 
 func newPocFakeES() *pocFakeES { return &pocFakeES{} }
@@ -37,6 +39,39 @@ func (f *pocFakeES) counts() (int, int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.pitOpens, f.pitClose, f.searches
+}
+
+func (f *pocFakeES) searchTimes() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.searchAt...)
+}
+
+// extractTermFilter 从 bool.filter 中提取指定字段的 term 过滤值。
+func extractTermFilter(q map[string]any, field string) []string {
+	if q == nil {
+		return nil
+	}
+	b, ok := q["bool"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	filters, _ := b["filter"].([]any)
+	var out []string
+	for _, f := range filters {
+		fm, ok := f.(map[string]any)
+		if !ok {
+			continue
+		}
+		term, ok := fm["term"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, ok := term[field].(string); ok {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func pitIndicesFromPath(p string) []string {
@@ -104,6 +139,16 @@ func containsStr(xs []string, s string) bool {
 	return false
 }
 
+// hitHasTag 判断文档的 job_info.clusterTag 是否命中 tag 过滤集。
+func hitHasTag(h pocHit, tags []string) bool {
+	ji, _ := h.Doc["job_info"].(map[string]any)
+	if ji == nil {
+		return false
+	}
+	tag, _ := ji["clusterTag"].(string)
+	return containsStr(tags, tag)
+}
+
 func (f *pocFakeES) server(t *testing.T) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,15 +187,21 @@ func (f *pocFakeES) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	f.mu.Lock()
 	f.searches++
+	f.searchAt = append(f.searchAt, time.Now())
 	all := append([]pocHit(nil), f.hits...)
 	f.mu.Unlock()
 
 	wanted := extractIndexTerms(body.Query)
+	wantedTags := extractTermFilter(body.Query, "job_info.clusterTag.keyword")
 	candidates := make([]pocHit, 0, len(all))
 	for _, h := range all {
-		if len(wanted) == 0 || containsStr(wanted, h.Index) {
-			candidates = append(candidates, h)
+		if len(wanted) > 0 && !containsStr(wanted, h.Index) {
+			continue
 		}
+		if len(wantedTags) > 0 && !hitHasTag(h, wantedTags) {
+			continue
+		}
+		candidates = append(candidates, h)
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].Time != candidates[j].Time {

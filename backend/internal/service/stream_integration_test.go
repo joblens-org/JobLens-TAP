@@ -19,6 +19,12 @@ import (
 
 func newFakeManagementAPI(t *testing.T, esURL string) *httptest.Server {
 	t.Helper()
+	return fakeManagementAPIFor(t, "c1", esURL, []string{"t1"})
+}
+
+// fakeManagementAPIFor 可配置 cluster 名称与 tag 列表的元数据替身（多 tag 用例）。
+func fakeManagementAPIFor(t *testing.T, name, esURL string, tags []string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/clusters/scheme" {
 			http.NotFound(w, r)
@@ -26,9 +32,9 @@ func newFakeManagementAPI(t *testing.T, esURL string) *httptest.Server {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"clusters": []map[string]any{{
-				"cluster_name": "c1",
+				"cluster_name": name,
 				"cluster_type": "condor",
-				"tags":         []string{"t1"},
+				"tags":         tags,
 				"enabled":      true,
 				"extra":        map[string]any{"es_url": esURL},
 			}},
@@ -39,7 +45,13 @@ func newFakeManagementAPI(t *testing.T, esURL string) *httptest.Server {
 
 func newQueryServiceForTest(t *testing.T, esURL string) (*QueryService, *StreamService) {
 	t.Helper()
-	mgmt := newFakeManagementAPI(t, esURL)
+	return newQueryServiceForTestTags(t, esURL, []string{"t1"})
+}
+
+// newQueryServiceForTestTags 装配真实 QueryService，cluster c1 使用给定 tag 列表。
+func newQueryServiceForTestTags(t *testing.T, esURL string, tags []string) (*QueryService, *StreamService) {
+	t.Helper()
+	mgmt := fakeManagementAPIFor(t, "c1", esURL, tags)
 	t.Cleanup(mgmt.Close)
 
 	mgr := cluster.NewManager(mgmt.URL, 5*time.Minute)

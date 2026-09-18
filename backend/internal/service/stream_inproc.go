@@ -2,35 +2,60 @@ package service
 
 import (
 	"context"
+	"errors"
+	"io"
+	"time"
 
 	"github.com/joblens/tap/internal/model"
 )
 
-// RecordSink 进程内记录消费者：branchID 为该批记录所属分支（POC 以 collector 标识）。
+// RecordSink 进程内记录消费者：branchID 为该批记录所属分支（采集器分支）。
 type RecordSink func(branchID string, records []model.Record) error
 
-// StreamRawInProc 与 StreamRaw 同语义，但不经过 HTTP/消息 marshal 层，
-// 直接把结构化记录交给 sink。POC 阶段以单 collector 请求为输入。
+// StreamRawInProc 多分支进程内流（正式版）：
+// 同 cluster 的多个采集器分支共享一个 PIT、并发预取分页，记录直接经 sink 交付，
+// 不经过 HTTP/StreamMessage 编解码与 TAP 流式预算。
+// 任一分支错误即终止（兄弟分支随 pager 关闭释放）；sink 返回错误同样终止并释放。
 func (s *StreamService) StreamRawInProc(
 	ctx context.Context,
-	req *model.RawStreamRequest,
-	clusterIDs []string,
+	clusterRef string,
+	specs []BranchSpec,
 	sink RecordSink,
 ) (*model.StreamDone, error) {
-	branch := req.Collector
-	emit := func(msg model.StreamMessage) error {
-		if msg.Type != model.StreamTypeRecords {
-			return nil
-		}
-		sr, ok := msg.Data.(model.StreamRecords)
-		if !ok {
-			return nil
-		}
-		recs, ok := sr.Records.([]model.Record)
-		if !ok || len(recs) == 0 {
-			return nil
-		}
-		return sink(branch, recs)
+	if len(specs) == 0 {
+		return nil, NewQueryError(400, ErrKindInvalidRequest, "no branches")
 	}
-	return s.StreamRaw(ctx, req, clusterIDs, emit)
+	pager, err := s.q.OpenSharedPIT(ctx, clusterRef, specs)
+	if err != nil {
+		return nil, err
+	}
+	defer pager.Close()
+
+	started := time.Now()
+	returned := 0
+	for {
+		branchID, recs, err := pager.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(recs) == 0 {
+			continue
+		}
+		returned += len(recs)
+		if sink != nil {
+			if err := sink(branchID, recs); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &model.StreamDone{
+		Status:     "success",
+		Complete:   true,
+		StopReason: "exhausted",
+		Returned:   returned,
+		DurationMs: time.Since(started).Milliseconds(),
+	}, nil
 }
