@@ -31,6 +31,9 @@ type CollectorDef struct {
 // Registry 按 collector ID 索引全部采集器定义（对齐 registry.py COLLECTOR_REGISTRY）。
 var Registry = map[string]CollectorDef{}
 
+// PluginOrder 采集器注册顺序（对齐 registry.py L98 的 _PLUGIN_ORDER）。
+var PluginOrder = []string{"cpumem", "net", "gpu", "new_io_usage", "fs_metadata"}
+
 func register(def CollectorDef) { Registry[def.ID] = def }
 
 // 注册顺序对齐 registry.py L98 的 _PLUGIN_ORDER。
