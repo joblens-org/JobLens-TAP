@@ -19,7 +19,10 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	pit := strings.Repeat("p", 16500)
 	var searches atomic.Int32
+	var inflight atomic.Int32
 	es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inflight.Add(1)
+		defer inflight.Add(-1)
 		w.Header().Set("X-Elastic-Product", "Elasticsearch")
 		response := `{"version":{"number":"8.19.3"}}`
 		switch {
@@ -61,6 +64,18 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 		}
 	}))
 	defer es.Close()
+	// 上游预取是异步的：下一页请求可能在上一次响应写出后才到达 ES，
+	// 采样搜索计数前先等所有在途请求收敛，消除与服务端预取的竞态。
+	drain := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for inflight.Load() != 0 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if n := inflight.Load(); n != 0 {
+			t.Fatalf("ES 请求未收敛: inflight=%d", n)
+		}
+	}
 	h := buildStreamTestHandler(t, es.URL)
 	router := gin.New()
 	router.GET("/data/raw/stream", h.Raw)
@@ -92,6 +107,7 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 		t.Fatal("第二页未完成")
 	}
 	t.Logf("TAP real handler cursor=%d POST request_line=%d body=%d status=%d", len(done.Cursor), len(base)+14, len(body), w.Code)
+	drain()
 	before := searches.Load()
 	for _, tc := range []struct {
 		name, body, suffix string
@@ -110,6 +126,7 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 		{"large", strings.Repeat(" ", 128*1024+1), "", 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			drain()
 			before := searches.Load()
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest("POST", base+tc.suffix, strings.NewReader(tc.body))
@@ -130,6 +147,7 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	drain()
 	before = searches.Load()
 	expiredRequest := httptest.NewRequest("POST", base, bytes.NewReader(expiredBody))
 	expiredRequest.Header.Set("Content-Type", "application/json")
