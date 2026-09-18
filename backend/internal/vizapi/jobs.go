@@ -1,0 +1,382 @@
+// jobs.go 前端面基础查询路由（Phase 3 Task 2）。
+//
+// 7 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
+//
+//	GET /joblens/query_job       作业列表（筛选/排序/分页/统计 + 缓存）
+//	GET /joblens/query_clusters  逻辑集群列表
+//	GET /joblens/user_groups     用户组（session/远端/linux 三来源）
+//	GET /joblens/query_services  服务注册中心转发
+//	GET /joblens/health          健康检查
+//	GET /joblens/es_health       ES 连接状态
+//	GET /joblens/ready           就绪探针
+//
+// 移植权威：legacy/backend/api/joblens.py L44–248（query_job/query_clusters/
+// user_groups/query_services）与 L582–620（health/es_health/ready），
+// docs/contracts/http-api.md §1.1/§2。
+//
+// envelope 形态（逐端点核对 joblens.py 对 ok/err 的使用）：
+//   - query_clusters / health / es_health / ready 用 T1 新信封（ok → {data,meta}；
+//     err → {error:{code,message}}），对应 Python 的 ok()/err()；
+//   - query_job / user_groups / query_services 仍为旧 {status,msg,data} 形态
+//     （契约 §2 冻结的"旧形态与新形态混用"事实），不使用 T1 helper。
+//
+// 路径合并：集群解析/多 schedd/tag 并行/缓存全部在 internal/viz/jobs 进程内完成，
+// 不再经 viz→TAP HTTP。health/es_health 复用 TAP 数据面同一套健康语义（见下）。
+package vizapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/joblens/tap/internal/auth"
+	"github.com/joblens/tap/internal/cluster"
+	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
+	"github.com/joblens/tap/internal/viz/usergroups"
+)
+
+// JobDeps 前端面基础查询路由依赖（T11 装配用）。
+type JobDeps struct {
+	Config  *config.Config
+	Store   *store.Store
+	Auth    *auth.Store
+	Cluster *cluster.Manager
+}
+
+// jobHandler 持有路由共享依赖：查询服务、认证解析、ES 健康探针与 HTTP 客户端。
+type jobHandler struct {
+	deps     JobDeps
+	service  *jobs.Service
+	authDeps AuthDeps
+
+	// esProbe 是 es_health 的 ES 探测接缝（生产默认探测全部启用集群）。
+	esProbe func(ctx context.Context) (map[string]any, error)
+	// httpClient 用于 query_services 的 registry 查询。
+	httpClient *http.Client
+	// now 是 health 时间戳接缝（测试注入）。
+	now func() time.Time
+}
+
+// RegisterJobRoutes 注册前端面基础查询路由（调用方挂到 /api/v2 组）。
+func RegisterJobRoutes(rg *gin.RouterGroup, deps JobDeps) {
+	h := newJobHandler(deps)
+	h.register(rg)
+}
+
+// newJobHandler 构造 handler：进程内 jobs.Service + ES 探针 + registry 客户端。
+func newJobHandler(deps JobDeps) *jobHandler {
+	return &jobHandler{
+		deps:       deps,
+		service:    jobs.NewService(deps.Config, deps.Cluster, deps.Store),
+		authDeps:   AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
+		esProbe:    newESProbe(deps.Cluster),
+		httpClient: &http.Client{Timeout: 10 * time.Second},
+		now:        time.Now,
+	}
+}
+
+func (h *jobHandler) register(rg *gin.RouterGroup) {
+	rg.GET("/joblens/query_job", h.queryJob)
+	rg.GET("/joblens/query_clusters", h.queryClusters)
+	rg.GET("/joblens/user_groups", h.userGroups)
+	rg.GET("/joblens/query_services", h.queryServices)
+	rg.GET("/joblens/health", h.health)
+	rg.GET("/joblens/es_health", h.esHealth)
+	rg.GET("/joblens/ready", h.ready)
+}
+
+// vizConfig 返回 VizConfig 指针（deps.Config 缺失时返回 nil，由调用方兜底）。
+func (h *jobHandler) vizConfig() *config.VizConfig {
+	if h.deps.Config == nil {
+		return nil
+	}
+	return &h.deps.Config.Viz
+}
+
+// currentUsername 对齐 legacy get_username + get_is_admin：
+// disabled/dev 回落 fallback user；external_ticket/legacy_compat 无会话抛 401
+// {"detail":"No valid session"}（其余模式保留 legacy 的"空用户名继续"语义）。
+func (h *jobHandler) currentUsername(c *gin.Context) (string, *store.SessionUser, bool) {
+	user, err := currentUser(c, h.authDeps)
+	if err != nil {
+		abortDetail(c, http.StatusInternalServerError, "internal error")
+		return "", nil, false
+	}
+	username := ""
+	if user != nil {
+		username = user.Username
+	}
+	if username == "" {
+		mode := modeOf(h.authDeps)
+		if mode == "external_ticket" || mode == "legacy_compat" {
+			abortDetail(c, http.StatusUnauthorized, "No valid session")
+			return "", nil, false
+		}
+	}
+	return username, user, true
+}
+
+// queryJob 对齐 query_htc_job（joblens.py:72-156）：服务端筛选 + 排序 + 分页 + 统计。
+func (h *jobHandler) queryJob(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+
+	// FastAPI 必填 Query(...) → 缺失/非法返回 422；此处返回同状态码的 detail 形态。
+	clusterName := c.Query("cluster_name")
+	page, errPage := strconv.Atoi(c.Query("page"))
+	limit, errLimit := strconv.Atoi(c.Query("limit"))
+	if clusterName == "" || errPage != nil || errLimit != nil {
+		abortDetail(c, http.StatusUnprocessableEntity, "invalid query parameters")
+		return
+	}
+
+	originalUsername := username
+	target := c.Query("target_username")
+	if isAdmin && target != "" {
+		username = target
+	}
+
+	groups, err := usergroups.EffectiveUserGroups(
+		h.vizConfig(),
+		usergroups.SessionGroups(user),
+		originalUsername,
+		isAdmin,
+		optionalString(target),
+		usergroups.ParseGroupParam(c.Query("user_groups")),
+	)
+	if err != nil {
+		writeLegacyJobError(c, "500", fmt.Sprintf("Get user %s jobs failed: %v.", username, err), "")
+		return
+	}
+
+	result, queryErr := h.service.QueryJobs(c.Request.Context(), jobs.QueryParams{
+		ClusterName: clusterName,
+		Username:    username,
+		Groups:      groups,
+		Page:        page,
+		Limit:       limit,
+		SortBy:      defaultIfEmpty(c.Query("sort_by"), jobs.DefaultSortBy),
+		SortOrder:   defaultIfEmpty(c.Query("sort_order"), jobs.DefaultSortOrder),
+		Filters: jobs.Filters{
+			Status:          optionalString(c.Query("status")),
+			ServiceNode:     optionalString(c.Query("service_node")),
+			JobID:           optionalString(c.Query("job_id")),
+			WorkNode:        optionalString(c.Query("work_node")),
+			SubmitTimeStart: optionalString(c.Query("submit_time_start")),
+			SubmitTimeEnd:   optionalString(c.Query("submit_time_end")),
+			StartTimeStart:  optionalString(c.Query("start_time_start")),
+			StartTimeEnd:    optionalString(c.Query("start_time_end")),
+		},
+		ForceRefresh: parseBoolQuery(c.Query("force_refresh")),
+	})
+	if queryErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(queryErr, &notFound) {
+			// 集群不存在/被隐藏/已禁用：404 软状态（前端静默空态，不弹错误）
+			writeLegacyJobError(c, "404", queryErr.Error(), "")
+			return
+		}
+		writeLegacyJobError(c, "500", fmt.Sprintf("Get user %s jobs failed: %v.", username, queryErr), "")
+		return
+	}
+
+	writeLegacyJobSuccess(c, fmt.Sprintf("Query user %s jobs successfully.", username), result)
+}
+
+// queryClusters 对齐 query_clusters（joblens.py:162-182）：新信封 ok(list)。
+func (h *jobHandler) queryClusters(c *gin.Context) {
+	WriteOK(c, h.service.ListClusters(), nil)
+}
+
+// userGroups 对齐 get_user_groups（joblens.py:188-217）：旧 {status,msg,data} 形态，
+// data.userGroups = [{group, cluster_name}]；admin + target_username 查远端组。
+func (h *jobHandler) userGroups(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+	clusterName := c.Query("cluster_name")
+	target := c.Query("target_username")
+
+	queryUser := username
+	var (
+		groups   []string
+		groupErr error
+	)
+	if isAdmin && target != "" {
+		queryUser = target
+		groups, groupErr = usergroups.RemoteUserGroups(h.vizConfig(), queryUser)
+	} else {
+		groups = usergroups.SessionGroups(user)
+	}
+	if groupErr != nil {
+		// 对齐 joblens.py:213-217：失败 data 为裸 []（非 {userGroups: []}）。
+		writeLegacyUserGroupsError(c, "500", fmt.Sprintf("Server error: %v", groupErr))
+		return
+	}
+	writeLegacyUserGroups(c, "200", fmt.Sprintf("Get user groups for %s successfully.", queryUser),
+		usergroups.GroupsResponse(groups, clusterName))
+}
+
+// queryServices 对齐 query_joblens_services（joblens.py:223-243）：转发 registry
+// services 查询，旧 {status,msg,data} 形态。
+func (h *jobHandler) queryServices(c *gin.Context) {
+	if _, _, ok := h.currentUsername(c); !ok {
+		return
+	}
+	serviceURL := ""
+	if viz := h.vizConfig(); viz != nil {
+		serviceURL = viz.RegistryServicesURL
+		if serviceURL == "" {
+			serviceURL = viz.RegistryHost + ":" + viz.RegistryPort + "/services"
+		}
+	}
+	resp, err := h.httpClient.Get(serviceURL)
+	if err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// 对齐 Python json.loads(req.content.decode())：数字保留原始形态（UseNumber）。
+	dec := json.NewDecoder(resp.Body)
+	dec.UseNumber()
+	var data any
+	if err := dec.Decode(&data); err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	writeLegacyServices(c, "200", "success", data)
+}
+
+// health 对齐 check_health（joblens.py:582-592）：新信封 ok(TAP /health 的 data)。
+// 路径合并后不再经 HTTP 转发，直接复用 TAP 数据面 /health 的 data 形态。
+func (h *jobHandler) health(c *gin.Context) {
+	WriteOK(c, map[string]any{
+		"status": "healthy",
+		"time":   h.now().UTC().Format(time.RFC3339),
+	}, nil)
+}
+
+// esHealth 对齐 es_health（joblens.py:598-610）：探测 ES；成功 ok(data)，
+// 失败 502 UPSTREAM_ERROR（对齐 TAP /ready code!=0 的分支）。
+func (h *jobHandler) esHealth(c *gin.Context) {
+	data, err := h.esProbe(c.Request.Context())
+	if err != nil {
+		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", err.Error())
+		return
+	}
+	WriteOK(c, data, nil)
+}
+
+// ready 对齐 ready（joblens.py:616-619）：ok(null)。
+func (h *jobHandler) ready(c *gin.Context) {
+	WriteOK(c, nil, nil)
+}
+
+// newESProbe 构造 es_health 的默认 ES 探测：遍历全部启用集群，惰性取 ES 客户端
+// 并 Ping；任一不健康返回错误（对齐 TAP /ready 的 allHealthy 判定）。
+// 复用 repository.ClientManager（惰性创建 + 缓存），不新增独立连接池。
+func newESProbe(clusterMgr *cluster.Manager) func(ctx context.Context) (map[string]any, error) {
+	if clusterMgr == nil {
+		return func(context.Context) (map[string]any, error) {
+			return map[string]any{"clusters": map[string]any{}}, nil
+		}
+	}
+	esMgr := repository.NewClientManager(clusterMgr)
+	return func(ctx context.Context) (map[string]any, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		clusters := map[string]any{}
+		healthy := true
+		for _, meta := range clusterMgr.GetAll() {
+			if meta == nil {
+				continue
+			}
+			client, _, err := esMgr.GetClientForCluster(meta.Name)
+			if err != nil {
+				clusters[meta.Name] = "unhealthy: " + err.Error()
+				healthy = false
+				continue
+			}
+			if err := client.Ping(ctx); err != nil {
+				clusters[meta.Name] = "unhealthy: " + err.Error()
+				healthy = false
+				continue
+			}
+			clusters[meta.Name] = "healthy"
+		}
+		if !healthy {
+			return nil, errors.New("some clusters are unavailable")
+		}
+		return map[string]any{"clusters": clusters}, nil
+	}
+}
+
+// --- 旧 {status,msg,data} 形态写出 helper（契约 §2；非 T1 信封）---
+
+// writeLegacyJobSuccess 写 query_job 成功响应。
+func writeLegacyJobSuccess(c *gin.Context, msg string, data any) {
+	c.JSON(http.StatusOK, gin.H{"status": "200", "msg": msg, "data": data})
+}
+
+// writeLegacyJobError 写 query_job 软状态响应（404/500，data 为 ""）。
+func writeLegacyJobError(c *gin.Context, status, msg, data string) {
+	c.JSON(http.StatusOK, gin.H{"status": status, "msg": msg, "data": data})
+}
+
+// writeLegacyUserGroups 写 user_groups 成功响应：data.userGroups = [{group, cluster_name}]。
+func writeLegacyUserGroups(c *gin.Context, status, msg string, groups []usergroups.GroupInfo) {
+	c.JSON(http.StatusOK, gin.H{"status": status, "msg": msg, "data": gin.H{"userGroups": groups}})
+}
+
+// writeLegacyUserGroupsError 写 user_groups 失败响应：data 为裸空列表（契约冻结形态）。
+func writeLegacyUserGroupsError(c *gin.Context, status, msg string) {
+	c.JSON(http.StatusOK, gin.H{"status": status, "msg": msg, "data": []any{}})
+}
+
+// writeLegacyServices 写 query_services 响应（旧 {status,msg,data}）。
+func writeLegacyServices(c *gin.Context, status, msg string, data any) {
+	c.JSON(http.StatusOK, gin.H{"status": status, "msg": msg, "data": data})
+}
+
+// --- 查询参数 helper ---
+
+// optionalString 把空串归一为 nil（对齐 Python Query(None) 与 falsy 判断）。
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// defaultIfEmpty 空串回退默认值。
+func defaultIfEmpty(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+// parseBoolQuery 对齐 FastAPI bool query 解析：true/1/yes/on（大小写不敏感）为真，
+// 其余（含非法值）为假。
+func parseBoolQuery(value string) bool {
+	parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+	if err != nil {
+		return false
+	}
+	return parsed
+}
