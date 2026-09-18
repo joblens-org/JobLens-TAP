@@ -1,0 +1,180 @@
+# JobLens Agent Guide
+
+JobLens 是面向 HTC/HPC 作业的监控与分享服务，提供作业级 CPU、内存、I/O、元数据操作与网络连接指标。
+JobLens is a monitoring/sharing service for HTC/HPC jobs (job-level CPU, memory, I/O,
+metadata-operation and network-connection metrics collected node-side via /proc and eBPF).
+
+Agent Token 已内嵌于 Agent 接口 URL；分享接口使用独立的 share token。
+这些 URL 是访问凭证，不要写入日志、公开仓库、回答正文或提交给第三方网站。
+
+Base URL: {{BASE}}
+
+## 0) 能力、授权与首次使用流程
+你可以为指定集群和作业触发运行期采集、生成分享链接、读取历史或新采样，
+据此分析 CPU、内存、I/O、元数据行为和同批作业差异。这里只提供本文列出的接口，
+不提供作业提交/取消、资源配额修改、任意作业列表或采集器配置接口。
+集群名和作业号必须来自用户或其已授权的调度器查询，不能猜测或遍历。
+历史数据可直接创建分享后查询；仅在用户要求观测运行中作业且需要新数据时触发采集。
+采集不会补录启用前的数据；有历史数据不代表作业仍在运行。
+
+首次读取本文，先简要向用户说明上述能力，然后明确询问：
+“是否添加一个通过 JobLens 查询作业资源使用情况的 skill，方便后续复用？”
+等待明确同意后才创建或修改 skill；拒绝或未回答时不安装，但可以继续本次已授权查询。
+若已有同用途 skill，先询问是否更新，不能覆盖用户自定义内容。
+同意后按当前 Agent 平台的 skill 格式安装，建议名 joblens-resource-query；
+内容应包含：资源分析触发条件、本文能力边界、检查步骤、抽样规则、调用流程和字段口径。
+description 用第三人称写清做什么、何时用与何时不用，并包含用户会说出的触发词
+（作业资源、CPU/内存/IO、集群作业分析），否则难以被正确触发。
+skill 正文只放精简摘要与流程，字段口径等细节引用本指南 URL 按需读取（渐进披露）；
+每次使用 JobLens 前先查文档版本端点（见文末）：版本与缓存一致则沿用已存释义，
+不一致或无缓存才重新拉取本指南；不在 skill 里保存全文副本。
+skill 中仅保存不含凭证的地址模板与读取本地凭证的方法，不硬编码 token；
+凭证仅放用户授权的本地私密配置或凭证存储。平台不支持 skill 时应说明，不能声称安装成功。
+安装后用一次真实或模拟查询验证 skill 能被触发且调用正确，未验证不要报告安装成功；
+平台提供格式校验工具（如 skills-ref validate）时先校验再安装。
+
+### Token 合法性与服务在线检查（每次工作流开始时执行）
+使用 GET、连接超时 5 秒、总超时 30 秒，不自动跟随重定向，不打印含 token 的正文：
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/guide
+- 200 且 Content-Type 为 text/plain、内容为本指南：Token 在本次请求时有效。
+- 404 且 error=agent token not found：Token 不存在（轮换后的旧值也如此）。
+- 410 且 error=agent token expired or revoked：已过期或撤销。停止操作，请用户重新提供凭证。
+- 普通 HTML 404、登录页或重定向不是 Token 判定结果，应检查部署路径/代理配置。
+GET {{BASE}}/api/v2/joblens/ready
+- 200 且 JSON 为 {"data":null,"meta":{}}：可视化后端可响应，仅为浅层探针。
+GET {{BASE}}/api/v2/joblens/health
+- 200 且 JSON 为 {data,meta} 成功封装：后端到 TAP 健康接口调用成功；
+  还应检查 data 中实际返回的健康状态，不保证所有节点和存储可用。
+GET {{BASE}}/api/v2/joblens/es_health
+- 200 且 JSON 为 {data,meta} 成功封装：TAP ready 探针通过；惰性连接时仍不能证明目标 ES 可读。
+以上三个公共探针不校验 Agent Token，不能替代 guide 校验。
+网络/DNS/TLS/超时或 5xx 应报告服务不可达或上游异常，不能误报 Token 非法；
+出现 401/403 应检查部署访问限制，不要自动轮换 Token。报告各层实际结果，不能统称全链路正常。
+只有目标作业分享查询成功才能说明该查询链路可用；records 为空不等于服务离线或资源使用为零。
+检查失败时停止触发采集，不无限重试；恢复后重新检查。
+同一场合还应用 GET {{BASE}}/api/v2/docs/data-intro/version 比对字段口径文档版本（详见文末），
+不一致时先重新拉取释义文档再继续，避免用旧口径解释数据。
+
+### 同一批作业：先按比例抽样，再触发采集
+先向用户确认批次范围、总作业数 N、抽样比例 p、观测时长和最大样本数。
+没有指定比例时建议从 5% 开始、最多 20 个作业，由用户确认；这是操作建议，不是服务端限额。
+N=0 时不采集；否则在 0<p<=1 下取 n=min(N, ceil(N*p), 最大样本数)。
+按集群、程序/输入规模和资源申请等重要差异分层，再用固定随机种子在层内不放回抽取；
+在总预算内分配名额，预算不足以覆盖所有层时报告未覆盖层，不静默扩大样本量。
+保存批次、种子和样本 job_id，后续轮询使用同一组样本，禁止每轮换样逐步覆盖全部作业。
+不能先对全批触发采集再只抽样查询，那样无法减轻采集和存储压力。
+仅对样本逐个或最多 2 个并发触发，不对同一作业反复 POST collect；已有数据优先复用。
+出现 429/5xx/超时应暂停并降低并发，不能用扩大样本或高频重试补偿。
+报告 N、n、实际比例 n/N、时间窗及偏差；样本均值/峰值不能直接冒充全批结果。
+需要全量或扩大比例时说明采集/存储成本并取得用户确认；本文接口不能调整采样频率或停止采集，
+观测时限只控制 Agent 查询，停止节点采集须由已有策略或管理员处理。
+
+## 1) Trigger collection / 触发采集
+POST {{BASE}}/api/v2/agent/{{TOKEN}}/collect
+Content-Type: application/json
+
+  {"cluster_name": "<cluster>", "job_id": "<job>"}
+
+- 200 {"status":"accepted",...}: 已受理，数据写入后需数秒可见。
+- 404 token 不存在 / 410 token 过期或撤销 / 400 参数错误 / 502 上游采集失败。
+- 采集范围固定为该 token 所属用户的 groups，请求体无法越权扩大范围。
+- 成功受理（含已在监控而跳过触发）的作业会记入 token 所属用户的监控历史，
+  与网页触发一致（网页 JobList 的监视历史/Monitored 可见，运行列表的
+  Monitoring 状态由 ES 实时数据判定，本来就自动生效）。
+- collect 服务端幂等：收到网关 503/超时等模糊失败时稍候重试是安全的——
+  若上次实际已生效，重试会返回 already monitoring 且不重复触发采集。
+
+## 2) Create a data link / 生成数据分享链接
+POST {{BASE}}/api/v2/agent/{{TOKEN}}/share
+Content-Type: application/json
+
+  {"cluster_name": "<cluster>", "job_id": "<job>"}
+
+- 200 {"url":"<legacy-json>","stream_url":"<ndjson>","availability_url":"<availability>","protocol_version":2,"expires_at":"<ISO8601>"}。优先读取 stream_url。
+- protocol_version=2：share/agent 车道的事件形状与 v1 完全一致（meta/records/done/error
+  与游标、done.complete/truncated 语义均不变），v2 仅按 additive-only 新增可选元数据字段。
+  解析时对未知新增键一律容忍，不得因出现 v2 字段判定协议错误；也不要依赖本指南未列出的键。
+- 幂等：同用户 + 集群 + 作业 + groups 会复用现有链接。
+
+## 3) Read the shared data / 读取分享数据
+GET {{BASE}}/api/v2/share/<share-token-from-step-2>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem&fields=cpu,mem
+默认使用 NDJSON 流：meta/records/done/error；逐行消费，不整包缓冲。
+只有完整 EOF 且 done.complete=true、truncated=false 才可推进覆盖水位。
+error、缺 done、取消或超限均不代表完整；原始数据不采样，整数不得转换成浮点。
+单 tag 游标须携带原查询参数；签名绑定权限，过期/篡改返回400。多 tag 无游标。
+续传请 POST {{BASE}}/api/v2/share/<share-token-from-step-2>/stream，保留首请求的全部查询参数（含 collector、fields、from/to、max_records）。
+Content-Type: application/json；请求体仅为 {"cursor":"<上页 done.cursor>"}，不得再在 query 或 Last-Event-ID 携带 cursor。
+JSON 请求体上限 128 KiB、签名游标上限 96 KiB；超大请求体返回413，非法 JSON/游标/混合来源返回400。
+首次请求仍用 GET，旧短游标 GET 保持兼容；长游标禁止拼入 URL，以免代理返回414。
+meta.cursor_scope=process_local 时游标仅当前 worker 有效；shared_key 还要求 TAP 自身共享密钥与 PIT 有效。
+raw 身份为 collector+cluster+host+time；相同时间不同主机不可覆盖。
+以下 JSON 仅为旧客户端兼容，不作为默认读取路径：
+GET {{BASE}}/api/v2/share/<share-token-from-step-2>
+GET {{BASE}}/api/v2/share/<share-token-from-step-2>?from=<ISO8601>&to=<ISO8601>   # 可选时间窗，from/to 必须成对出现
+
+- 200 {"job":{...},"introduction_url":"...","generated_at":"...",
+       "data":{"records":[...],"pagination":{...}}}
+- pagination.truncated=true 表示结果不完整，应拆分为更小的 from/to 时间窗；
+  分享接口不支持客户端 cursor 翻页，合并相邻窗口时应去重，不得声称已取得全量数据。
+- 每条 record 的公共字段：@timestamp（写入时间）、hostname（采集节点）、
+  job_info（作业标识）与 data（采集器载荷）。排序与去重以 @timestamp 为准；
+  同一作业跨多个节点时先按 hostname 分组、对齐时间窗后再聚合，不能混合计算。
+- 404 链接不存在 / 410 链接过期或撤销 / 400 from 缺 to / 502 上游 TAP 失败。
+
+## Error catalog / 错误一览
+幂等性：collect 为 best-effort 幂等触发，share 为幂等创建，读取为只读可重复。
+请求失败用指数退避重试（如 1s/2s/4s，同一请求最多 3 次）；429/5xx 先退避再降低并发。
+- 400 参数错误：补齐 cluster_name/job_id 或修正 from/to 配对后重试。
+- 404 不存在：agent token 不存在（含已轮换）、分享链接或作业不存在；停止重试，向用户核实。
+- 410 过期/撤销：token 或分享链接失效；停止操作，请用户重新提供凭证。
+- 503 网关维护页（如“服务暂时不可用”）：来自站点网关而非本文端点，常见于
+  后端重启窗口；请求可能已生效——稍候重试 collect 安全（幂等短路），
+  或直接创建分享链接确认 records 是否出现，不要仅凭 503 断定触发失败。
+- 429/5xx/超时：先做健康检查，退避后降并发重试；连续失败停止并报告上游异常。
+- 网络/DNS/TLS 错误：服务不可达；报告用户，不要判定 token 非法。
+
+## Field aliases / 字段别名
+  - cpu          -> data.summary.cpuPercent
+  - mem          -> data.summary.mem_rss_kb
+  - io_bytes     -> data.job_total.rchar
+  - metadata_ops -> data.job_metadata_ops_rate
+
+## Collection semantics / 采集方法与字段口径
+字段口径版本: 0b8875b9a6a9f233
+以下按 JobLens 源码口径解释所有公开别名，实际字段取决于部署版本和启用的采集器。
+路径中的 data 是每条原始采集记录的载荷，不是分享响应的 data.records 容器；TAP 可能将路径扁平化为带点的键，应先检查真实记录结构。
+- cpu → data.summary.cpuPercent：cpumem_collector 读取 /proc/<pid>/stat 的 utime/stime，以及 /proc/stat 首行总 CPU jiffies；单进程值为 100*Δ(utime+stime)/Δ总jiffies*在线核数，summary 为作业内本次采到的进程之和。单位为单核百分比，100 表示约占满一核，可超过 100；不是申请核数的利用率。首帧无前一采样基线，不能视为正常区间利用率。
+- mem → data.summary.mem_rss_kb：同一采集器读取 /proc/<pid>/status 的 VmRSS 并求和，是采样时刻 RSS 快照，单位 KiB（乘 1024 才是 bytes），不是内存申请量或累计用量；进程共享页可能重复计数。cpu/mem 两个 summary 路径要求启用 summary 配置；缺失时检查 process_data 和配置，不填零。
+- io_bytes → data.job_total.rchar：NewIOUsageCollector 的 eBPF sys_exit_read/pread64 将返回值>0的字节按 job_id 累加，单位 bytes，自内核作业计数建立以来累计；仅覆盖已挂钩调用，不代表作业完整生命周期或所有 I/O API。它包括缓存命中、管道/socket 等，不是物理磁盘读字节，更不是 bytes/s 或读写总量。wchar 对应 write/pwrite64；rchar_speed/wchar_speed 为相邻采样累计值差除以实际秒数，单位 bytes/s；重启/计数回退需重建基线，不能产生负吞吐或跨重置相减。
+- metadata_ops → data.job_metadata_ops_rate：FSMetadataCollector 读取 eBPF 的 {job_id,op} calls 计数，按实际采集间隔差分后对 op 求和，单位 ops/s；是区间平均速率，不是累计次数。首次无基线或计数回退时速率为 0；job_metadata_ops_total 才是累计 calls，包含失败调用。覆盖 open、close、getattr、readdir、create、mkdir、mknod、unlink、rmdir、rename、link、symlink、readlink、setattr、getxattr、setxattr、listxattr、removexattr、statfs、sync、fsync 的已挂钩 syscall，不能理解为覆盖所有元数据调用（如 statx/openat2 未覆盖）。
+- net → 网络连接级统计（net_collector）：数据源是 /proc/<pid>/fd 的 socket inode 与 /proc/<pid>/net/{tcp,tcp6,udp,udp6}（进程所在网络命名空间的 socket 表，再按该进程的 fd inode 过滤），TCP 连接另经 netlink SOCK_DIAG 读取内核 tcp_info；不使用 eBPF，也没有网卡级收发字节。输出为 data.process_data[].connections[] 连接数组；job 级仅有 data.summary.connections[0] 合成汇总，且要求启用 summary 配置，否则可视化图表无 net 数据。连接字段：sent/recv 为该 TCP socket 的累计发送/接收字节（tcpi_bytes_sent/received）；send_rate/recv_rate 为相邻采样差分速率（bytes/s）；delivery_rate 为内核估算交付速率（bytes/s，非差分）；recv_q/send_q 为采样时刻收/发队列积压字节（瞬时值）；retrans 为累计重传次数；rto/rtt/rtt_var 单位微秒；state 为枚举整数（1=ESTABLISHED、7=CLOSE 等，不是内核十六进制），LISTEN/CLOSE/TIME_WAIT 条目已被丢弃；uid 是 socket 属主 uid，不是作业用户；端口为主机字节序。仅 TCP 有字节与速率：UDP 条目只有地址/端口/inode 等元数据，其 sent/recv/delivery_rate 在源码中未初始化，不保证为 0，应视为无效值。summary 合成连接只累加 sent/recv/send_rate/recv_rate/delivery_rate/retrans 六项，其余字段是设计默认值而非未初始化：uid=0xFFFFFFFF（-1）、state=0（UNKNOWN）、inode/fd/rto/rtt/rtt_var 为 0、地址为空，属预期占位，不是错误也不代表真实 socket 属性。识别汇总记录以 pid==0 为准：parser 将其输出到 data.summary 而非 data.process_data[]，连接本身不带 pid，应取父对象的 pid；不要用 uid==0xFFFFFFFF 或 state==0 判定无效——下游（TAP/展示侧）若按 uid==0xFFFFFFFF 过滤无效连接，必须放行 summary 记录，否则汇总连接会被误判丢弃。首帧速率因基线为空是接近 0 的极小值。net 无包计数、错误/丢包计数、网卡字节数或接口名；TAP 层也没有 net 字段别名（指标名固定为 net）。
+相关字段：cpumem 的 mem_vm_kb=VmSize、mem_peak_rss_kb=VmHWM（KiB），numThreads=Threads，memoryPercent=100*RSS/节点 MemTotal，不是申请内存利用率；当前源码未解析 VmSwap，mem_swap_kb 的 0 不能证明无交换。utime/stime 为 jiffies，hz 为每秒 jiffies；PID/PPID/name 是进程标识，不能将 summary 的 pid=0 当真实进程。
+new_io 的 syscr/syscw 是返回值>0的读/写调用累计次数（失败和 EOF 不计）；read_mean/write_mean 是每次调用字节均值，read_variance/write_variance 存 Welford M2，不是已归一化方差。元数据 job_ops 的 calls/success/errors 为累计次数，calls_rate/error_rate 为次数每秒（后者不是错误百分比），last_errno 为最近错误码；total_latency_ns/max_latency_ns 为纳秒时延统计，不是作业运行时长。
+不要把 job_total/summary 与 processes/files 明细重复相加；明细关闭或进程退出、FD 无法反查时 files/processes 可能为空，不能据此断言无 I/O。同一作业不同节点要先区分主机、采集器和时间窗再聚合；CPU/RSS 快照不沿时间累加，累计计数也不能逐帧相加，跨采集器的同类指标不能相加。
+源码依据（JobLens 仓库）：src/collector/cpumem_collector.cpp（CPUOf/MemOf/collect），src/collector/new_io_usage_collector.cpp、src/ebpf/job_io_new.bpf.c，src/collector/fs_metadata_collector.cpp、src/ebpf/fs_metadata.bpf.c，src/collector/net_usage_collector.cpp（/proc/net 与 netlink 解析、summary 聚合），src/writer/es_writer.cpp。旧 io_collector 使用 /proc/<pid>/io，输出 summary.rchar 而非 job_total.rchar；不能套用新结构。缺失或未知字段须查对应版本的 parser/文档，不能仅凭字段名推断来源、单位或把缺失当成零。
+
+## Reporting / 结果呈现
+向用户报告结论时注明：统计的时间窗、指标单位（按需换算 KiB/MiB、bytes/s）、
+数据来自历史还是新触发采集、样本与全批的区别及未覆盖范围。
+结论要能追溯到集群与作业号；字段缺失或为空时说明可能原因，不断言为零。
+
+## Polling / 轮询建议
+触发后每10秒 GET {{BASE}}/api/v2/share/<share-token-from-step-2>/availability，最多5分钟；exists=true 后以窄时间窗读取 stream_url。
+availability 返回 exists/count，不读取 raw；不要用历史全量读取等待采集。
+collect 每 worker 默认最多2个在途，同一集群作业重复请求返回429与Retry-After；不是跨worker分布式锁。
+批量样本错峰轮询，总并发不超过 2；每次使用成对的窄 from/to 时间窗，
+不要每 10s 重读整个作业历史。拿到数据后停止等待轮询，持续观测须有用户指定的截止时间。
+5 分钟无数据则停止等待并报告可能的采集器未启用、作业未运行、时间窗不匹配或写入延迟，
+不要自动重新触发采集。不要把 404/410/5xx 当成空数据继续轮询。
+
+## Full documentation / 完整文档
+{{BASE}}/api/v2/docs/data-intro
+
+## Doc version check / 文档版本检查（每次使用前执行）
+GET {{BASE}}/api/v2/docs/data-intro/version
+- 200 {"document":"data-intro","version":"<16位hex>"}；响应极小、免认证、不含 token。
+携带 If-None-Match: "<version>" 请求时版本未变会返回 304 无正文。
+流程：保存首次获取的 version 与文档；之后每次使用 JobLens 前先调本端点——
+版本一致则字段释义未变，直接沿用缓存；不一致则重新拉取本指南与完整文档再操作。
+版本是文档内容的 SHA-256 前缀，只随内容变化，与服务重启和时间无关。
+版本端点不可达时按服务不可达处理（见上文检查节），不要跳过比对直接假定文档最新。
