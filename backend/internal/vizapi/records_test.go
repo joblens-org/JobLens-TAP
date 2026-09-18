@@ -1,0 +1,332 @@
+package vizapi
+
+// records_test.go 端点级测试：移植 legacy/backend/tests/test_record_service.py 的
+// 幂等/归属断言，并补充 is_recorded 分支码、user_records 可空序列化、越权隔离、
+// job_is_exist 的 J05/J01/200 分支与 401 会话失败。
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/joblens/tap/internal/auth"
+	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
+)
+
+// recordEnv 是注册了 T3 四端点的测试环境（store 与 auth 共用同一 SQLite 文件）。
+type recordEnv struct {
+	t         *testing.T
+	engine    *gin.Engine
+	store     *store.Store
+	authStore *auth.Store
+}
+
+// newRecordEnv 装配记录路由环境；configure 可注入 jobs 服务接缝。
+func newRecordEnv(t *testing.T, mode string, configure func(*recordHandler)) *recordEnv {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "records-api.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	authStore, err := auth.Open(dbPath)
+	if err != nil {
+		t.Fatalf("auth.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = authStore.Close()
+		_ = st.Close()
+	})
+
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = mode
+	engine := gin.New()
+	h := newRecordHandler(RecordDeps{Config: cfg, Store: st, Auth: authStore})
+	if configure != nil {
+		configure(h)
+	}
+	h.register(engine.Group("/api/v2"))
+	return &recordEnv{t: t, engine: engine, store: st, authStore: authStore}
+}
+
+// session 为用户签发会话并返回 session id（供 Cookie 注入）。
+func (e *recordEnv) session(username string, isAdmin bool) string {
+	e.t.Helper()
+	permissions := []string{"joblens:user", "joblens:read"}
+	if isAdmin {
+		permissions = append(permissions, auth.AdminPermission)
+	}
+	sessionID, _, err := e.authStore.CreateSession(context.Background(), auth.User{
+		Username:    username,
+		Permissions: permissions,
+	}, time.Hour)
+	if err != nil {
+		e.t.Fatalf("CreateSession: %v", err)
+	}
+	return sessionID
+}
+
+// request 执行一次请求；body 非 nil 时按 JSON 序列化，sessionID 非空时注入 Cookie。
+func (e *recordEnv) request(method, path, sessionID string, body any) (int, map[string]any) {
+	e.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if sessionID != "" {
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+sessionID)
+	}
+	rec := httptest.NewRecorder()
+	e.engine.ServeHTTP(rec, req)
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		e.t.Fatalf("decode response %q: %v", rec.Body.String(), err)
+	}
+	return rec.Code, out
+}
+
+// monitorPayload 构造 monitor_record 请求体。
+func monitorPayload(jobID, owner, cluster string) map[string]any {
+	return map[string]any{
+		"jobInfo": map[string]any{
+			"jobId":            jobID,
+			"owner":            owner,
+			"nodeIp":           "node01",
+			"startTime":        "2026-08-23 10:00:00",
+			"monitorStartTime": "2026-08-23 10:05:00",
+		},
+		"tgt_username": "",
+		"cluster_name": cluster,
+		"user_groups":  []any{},
+	}
+}
+
+// ---- monitor_record ----
+
+func TestMonitorRecordCreatesThenIdempotent(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+
+	code, first := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("1.0", "alice", "c"))
+	if code != http.StatusOK || first["status"] != "200" || first["msg"] != "Success!" || first["data"] != nil {
+		t.Fatalf("first: code=%d body=%v", code, first)
+	}
+
+	code, second := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("1.0", "alice", "c"))
+	if code != http.StatusOK || second["status"] != "200" || second["msg"] != "Job has been record" {
+		t.Fatalf("second: code=%d body=%v", code, second)
+	}
+
+	// 重复调用不得产生第二行。
+	_, list := env.request(http.MethodGet, "/api/v2/joblens/user_records", alice, nil)
+	records, _ := list["data"].([]any)
+	if len(records) != 1 {
+		t.Fatalf("records=%d want 1", len(records))
+	}
+}
+
+func TestMonitorRecordAdminUsesTargetOwner(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	admin := env.session("admin", true)
+
+	payload := monitorPayload("1.0", "bob", "c")
+	payload["tgt_username"] = "bob"
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", admin, payload)
+	if code != http.StatusOK || resp["status"] != "200" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+
+	bob := env.session("bob", false)
+	_, recorded := env.request(http.MethodGet, "/api/v2/joblens/is_recorded?job_id=1.0&cluster_name=c", bob, nil)
+	if recorded["status"] != "200" {
+		t.Fatalf("bob 应可见记录: %v", recorded)
+	}
+
+	other := env.session("alice", false)
+	_, absent := env.request(http.MethodGet, "/api/v2/joblens/is_recorded?job_id=1.0&cluster_name=c", other, nil)
+	if absent["status"] != pluginNoRecordForJob {
+		t.Fatalf("他人不应可见: %v", absent)
+	}
+}
+
+func TestMonitorRecordMissingRequiredFieldReturns500(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+
+	payload := monitorPayload("1.0", "alice", "c")
+	delete(payload["jobInfo"].(map[string]any), "startTime")
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, payload)
+	if code != http.StatusOK || resp["status"] != "500" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+	if msg, _ := resp["msg"].(string); len(msg) < len("Error: ") || msg[:len("Error: ")] != "Error: " {
+		t.Fatalf("msg=%v", resp["msg"])
+	}
+}
+
+// ---- is_recorded ----
+
+func TestIsRecordedNoRecord(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodGet, "/api/v2/joblens/is_recorded?job_id=999.0&cluster_name=c", alice, nil)
+	if code != http.StatusOK || resp["status"] != pluginNoRecordForJob || resp["data"] != nil {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestIsRecordedMissingRequiredQuery(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	code, _ := env.request(http.MethodGet, "/api/v2/joblens/is_recorded?cluster_name=c", alice, nil)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("code=%d want 422", code)
+	}
+}
+
+func TestIsRecordedRequiresSessionInExternalMode(t *testing.T) {
+	env := newRecordEnv(t, "external_ticket", nil)
+	code, resp := env.request(http.MethodGet, "/api/v2/joblens/is_recorded?job_id=1.0&cluster_name=c", "", nil)
+	if code != http.StatusUnauthorized || resp["detail"] != "No valid session" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+// ---- user_records ----
+
+func TestUserRecordsReturnsSerializableList(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("2.0", "alice", "c"))
+
+	code, resp := env.request(http.MethodGet, "/api/v2/joblens/user_records", alice, nil)
+	if code != http.StatusOK || resp["status"] != "200" || resp["msg"] != "Success!" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+	records, ok := resp["data"].([]any)
+	if !ok || len(records) != 1 {
+		t.Fatalf("data=%#v", resp["data"])
+	}
+	record := records[0].(map[string]any)
+	if record["jobId"] != "2.0" {
+		t.Fatalf("jobId=%v", record["jobId"])
+	}
+	for _, key := range []string{"id", "owner", "jobId", "cluster_name", "nodeIp",
+		"startTime", "monitorStartTime", "created_at", "user_groups"} {
+		if _, ok := record[key]; !ok {
+			t.Fatalf("缺少键 %q: %#v", key, record)
+		}
+	}
+	if record["created_at"] == nil {
+		t.Fatal("created_at 应非空")
+	}
+}
+
+func TestUserRecordsNonAdminCannotQueryOthers(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("1.0", "alice", "c"))
+
+	bob := env.session("bob", false)
+	_, resp := env.request(http.MethodGet, "/api/v2/joblens/user_records?tgt_username=alice", bob, nil)
+	records, _ := resp["data"].([]any)
+	if len(records) != 0 {
+		t.Fatalf("非 admin 不得代查: %#v", resp["data"])
+	}
+}
+
+// ---- job_is_exist ----
+
+// withFindJobs 注入集群解析与作业条目接缝（job_is_exist 的 data 为条目列表）。
+func withFindJobs(found []map[string]any, err error) func(*recordHandler) {
+	return func(h *recordHandler) {
+		h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor"}, nil
+		}
+		h.jobs.FindJobsFunc = func(context.Context, *jobs.ResolvedCluster, string, string, []string) ([]map[string]any, error) {
+			return found, err
+		}
+	}
+}
+
+func TestJobIsExistSuccess(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withFindJobs([]map[string]any{{"jobId": "1.0", "jobStatus": "D"}}, nil))
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	items, ok := resp["data"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("data 应为作业条目列表: %#v", resp["data"])
+	}
+	if job, _ := items[0].(map[string]any); job["jobId"] != "1.0" {
+		t.Fatalf("jobId=%v", items[0])
+	}
+	if code != http.StatusOK || resp["status"] != "200" || resp["msg"] != "job exist" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestJobIsExistNotFound(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withFindJobs(nil, nil))
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	if code != http.StatusOK || resp["status"] != pluginJobNotExist || resp["data"] != nil {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestJobIsExistStopButRecorded(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withFindJobs(nil, nil))
+	alice := env.session("alice", false)
+	env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "123.0", "cluster_name": "c"})
+	if code != http.StatusOK || resp["status"] != pluginStopButRecord {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+	record, ok := resp["data"].(map[string]any)
+	if !ok || record["jobId"] != "123.0" {
+		t.Fatalf("data=%#v", resp["data"])
+	}
+}
+
+func TestJobIsExistMissingClusterName(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withFindJobs([]map[string]any{{"jobId": "1.0", "jobStatus": "D"}}, nil))
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0"})
+	if code != http.StatusOK || resp["status"] != "400" || resp["msg"] != "cluster_name is required" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestJobIsExistSchedulerFailure(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withFindJobs(nil, errors.New("boom")))
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	if code != http.StatusOK || resp["status"] != "500" {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}

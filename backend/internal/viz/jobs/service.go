@@ -90,6 +90,9 @@ type UserJobsFunc func(ctx context.Context, rc *ResolvedCluster, username string
 // JobExistsFunc 是跨 tag 判定作业存在的接缝，生产默认 jobExistsAcrossTags。
 type JobExistsFunc func(ctx context.Context, rc *ResolvedCluster, username, jobid string, groups []string) (bool, error)
 
+// FindJobsFunc 是跨 tag 查询指定作业条目的接缝，生产默认 findJobsAcrossTags。
+type FindJobsFunc func(ctx context.Context, rc *ResolvedCluster, username, jobid string, groups []string) ([]map[string]any, error)
+
 // Service 作业查询服务：持有配置、集群管理器、映射、存储与两类缓存。
 type Service struct {
 	cfg        *config.Config
@@ -102,6 +105,7 @@ type Service struct {
 	// 可替换接缝（生产由 NewService 设定默认实现；测试可替换以隔离上游）。
 	QueryUserJobs UserJobsFunc
 	JobExistsFunc JobExistsFunc
+	FindJobsFunc  FindJobsFunc
 	ResolveFunc   func(name string) (*ResolvedCluster, error)
 }
 
@@ -127,6 +131,9 @@ func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) 
 	}
 	svc.JobExistsFunc = func(ctx context.Context, rc *ResolvedCluster, username, jobid string, groups []string) (bool, error) {
 		return jobExistsAcrossTags(ctx, svc.vizConfig(), rc, username, jobid, groups)
+	}
+	svc.FindJobsFunc = func(ctx context.Context, rc *ResolvedCluster, username, jobid string, groups []string) ([]map[string]any, error) {
+		return findJobsAcrossTags(ctx, svc.vizConfig(), rc, username, jobid, groups)
 	}
 	return svc
 }
@@ -311,4 +318,14 @@ func (s *Service) JobExists(ctx context.Context, clusterName, username, jobid st
 		return false, err
 	}
 	return s.JobExistsFunc(ctx, rc, username, jobid, groups)
+}
+
+// FindJobs 对齐 job_service.job_exists 的原始返回：命中作业的调度器条目列表
+// （跨 tag 聚合；空列表表示作业不存在）。
+func (s *Service) FindJobs(ctx context.Context, clusterName, username, jobid string, groups []string) ([]map[string]any, error) {
+	rc, err := s.ResolveCluster(clusterName)
+	if err != nil {
+		return nil, err
+	}
+	return s.FindJobsFunc(ctx, rc, username, jobid, groups)
 }

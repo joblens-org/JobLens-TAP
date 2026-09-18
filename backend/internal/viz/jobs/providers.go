@@ -143,6 +143,38 @@ func jobExistsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Resolve
 	return false, nil
 }
 
+// findJobsAcrossTags 对齐 job_service.job_exists 的 list[dict] 返回：跨 tag 并行取
+// 用户作业并按 jobId 精确匹配，返回命中条目（空结果表示作业不存在）。单 tag 失败
+// 按不存在处理（与 jobExistsAcrossTags 同一容错口径）。
+func findJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *ResolvedCluster, username, jobid string, groups []string) ([]map[string]any, error) {
+	if err := requirePool(viz, rc, "job_is_exist"); err != nil {
+		return nil, err
+	}
+	tags := cluster.ResolveTags(rc.Meta, rc.Entry, groups)
+	results := runParallel(ctx, viz, rc, tags, func(ctx context.Context, provider scheduler.Provider, tag string) scanResult {
+		jobs, err := provider.GetUserJobs(ctx, scheduler.Query{Username: username, UserGroups: groups})
+		if err != nil {
+			return scanResult{isErr: true}
+		}
+		raws := make([]map[string]any, 0, len(jobs))
+		for _, job := range jobs {
+			if jobString(job.Raw, "jobId") != jobid {
+				continue
+			}
+			raws = append(raws, job.Raw)
+		}
+		return scanResult{jobs: raws}
+	})
+	out := make([]map[string]any, 0, 1)
+	for _, res := range results {
+		if res.isErr {
+			continue
+		}
+		out = append(out, res.jobs...)
+	}
+	return out, nil
+}
+
 // runParallel 并发对每个 tag 构造 Provider 并执行 fn；返回与 tags 同序的结果。
 // 单 tag 的 Provider 构造失败按查询失败处理（partial/不存在），与 Python 在
 // query_one 内捕获异常一致。
