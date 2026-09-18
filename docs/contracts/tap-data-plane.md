@@ -1,9 +1,9 @@
 # TAP 数据面契约冻结（Phase 0）——第三方接入
 
-> 权威来源：本仓库 Go 实现（`cmd/server/main.go`、`internal/handler`、`internal/service`、`internal/model`）与 `doc/API.md`。
+> 权威来源：本仓库 Go 实现（`backend/cmd/server/main.go`、`backend/internal/handler`、`backend/internal/service`、`backend/internal/model`）与 `backend/doc/API.md`。
 > 面向第三方（Grafana/外部监控）消费方。**端点只增不删、不改语义**；本文是 Phase 0 difftest 用例的冻结依据。
 
-## 1. 13 端点冻结清单（以 `cmd/server/main.go` 路由注册为准）
+## 1. 13 端点冻结清单（以 `backend/cmd/server/main.go` 路由注册为准）
 
 | # | 方法 | 路径 | main.go 行号 | 用途 |
 |---|------|------|--------------|------|
@@ -23,35 +23,35 @@
 
 任何变更不得删改以上方法+路径组合；新增端点须在下一版契约文档登记。
 
-## 2. 响应封装与状态码（internal/model/response.go:4-24；doc/API.md §Unified Response）
+## 2. 响应封装与状态码（backend/internal/model/response.go:4-24；backend/doc/API.md §Unified Response）
 
 - 统一封装：`{"code":int, "message":string, "data":omitempty, "meta":omitempty}`；`meta = {query_time_ms, clusters_queried, indices_hit}`。
-- `code`：`0` 成功，`400` 参数错误，`500` 内部错误（doc/API.md:65-71）。HTTP 状态：`200`/`207`（collect 部分成功）/`400`/`500`/`503`（ready 探针发现 ES 不健康）（doc/API.md:73-81）。
-- 错误形状：`{"code":<http状态>, "message":"..."}`，无 `data`（internal/handler/errors.go:12-33）。
+- `code`：`0` 成功，`400` 参数错误，`500` 内部错误（backend/doc/API.md:65-71）。HTTP 状态：`200`/`207`（collect 部分成功）/`400`/`500`/`503`（ready 探针发现 ES 不健康）（backend/doc/API.md:73-81）。
+- 错误形状：`{"code":<http状态>, "message":"..."}`，无 `data`（backend/internal/handler/errors.go:12-33）。
 - 分页：`pagination = {has_more, next_cursor(omitempty), returned, total(omitempty)}`（response.go:19-24）。**`total` 带 omitempty——零 total 会被整体省略**（omitted-total），消费方语义见 Agent 面契约 §5。
-- 流式端点（#4-#7）在开流前校验失败时回常规 JSON 封装；开流后错误走带内 `error` 帧（doc/API.md:407-411）。流式帧：`meta`→`records`*→`done`（含 `status/complete/stop_reason/returned/truncated/cursor/bytes`），`429 too_many_requests` 超并发上限（doc/API.md:367-413；internal/handler/stream.go:69-76）。
+- 流式端点（#4-#7）在开流前校验失败时回常规 JSON 封装；开流后错误走带内 `error` 帧（backend/doc/API.md:407-411）。流式帧：`meta`→`records`*→`done`（含 `status/complete/stop_reason/returned/truncated/cursor/bytes`），`429 too_many_requests` 超并发上限（backend/doc/API.md:367-413；backend/internal/handler/stream.go:69-76）。
 
-## 3. `page_size` 协商契约（internal/service/stream_request.go:28-56；internal/service/stream.go:36-41）
+## 3. `page_size` 协商契约（backend/internal/service/stream_request.go:28-56；backend/internal/service/stream.go:36-41）
 
 - 仅作用于 raw 流（#4/#5）。取值为 `auto` 或**正整数**；空缺与 `auto` 等价；非正整数 → `400 page_size must be a positive integer or "auto"`。
-- 协商规则（`auto`/缺省）：对请求的全部 collector 取 registry 中 `stream_page_size` 的**最小正值**（宽文档大页/窄文档小页取保守值）；全部未配置则回退全局默认 `TAP_STREAM_PAGE_SIZE`（默认 500，internal/config/config.go:40）。
+- 协商规则（`auto`/缺省）：对请求的全部 collector 取 registry 中 `stream_page_size` 的**最小正值**（宽文档大页/窄文档小页取保守值）；全部未配置则回退全局默认 `TAP_STREAM_PAGE_SIZE`（默认 500，backend/internal/config/config.go:40）。
 - **上限**：显式整数与协商结果一律被 `TAP_MAX_SIZE`（默认 10000）clamp（stream.go:40-41）。
-- 推荐值经 `GET /schema` 的 `collectors[].stream_page_size` 对外可见（internal/model/response.go:124）；当前注册值：cpumem=2000、io=2000、new_io_usage=256、fs_metadata=4、net=2000、gpu=2000（collector-registry.json；internal/model/registry.go:84-133 内置默认一致）。
+- 推荐值经 `GET /schema` 的 `collectors[].stream_page_size` 对外可见（backend/internal/model/response.go:124）；当前注册值：cpumem=2000、io=2000、new_io_usage=256、fs_metadata=4、net=2000、gpu=2000（backend/collector-registry.json；backend/internal/model/registry.go:84-133 内置默认一致）。
 
-## 4. 字段承诺范围（internal/model/registry.go:29-45,361-378；collector-registry.json）
+## 4. 字段承诺范围（backend/internal/model/registry.go:29-45,361-378；backend/collector-registry.json）
 
 - **可聚合别名**：registry 中声明 `summary_agg` 的别名参与 `/data/summary` 聚合——`extended_stats` → `stats[alias]={max,avg,p99}`；`sum`/`max`/`min`/`avg` → `stats[alias]={value}`。当前冻结集合：
   - `cpu`、`mem`（extended_stats，cpumem）
   - `io_bytes`、`io_write_bytes`（sum）、`metadata_ops`（max）、`metadata_ops_total`（sum）
-- **Record 快捷字段**：registry 声明 `record_field` 的别名提取为 `/data/raw` 记录顶层字段，合法值仅 `cpu`/`mem`/`name`/`io_bytes`（registry.go:372-378；doc/API.md:255）。
-- 记录公共字段：`cluster`、`collector`、`time`、`host`、`job`（原生 string/int64）、`fields`（flatten=true）或 `data`（flatten=false）（internal/model/response.go:34-48；doc/API.md:239-253）。
+- **Record 快捷字段**：registry 声明 `record_field` 的别名提取为 `/data/raw` 记录顶层字段，合法值仅 `cpu`/`mem`/`name`/`io_bytes`（registry.go:372-378；backend/doc/API.md:255）。
+- 记录公共字段：`cluster`、`collector`、`time`、`host`、`job`（原生 string/int64）、`fields`（flatten=true）或 `data`（flatten=false）（backend/internal/model/response.go:34-48；backend/doc/API.md:239-253）。
 - **registry 之外的任意 ES 原始字段不在承诺内**：可作为 `fields` 白名单查询、可经 alias 映射声明后升级为承诺，但其存在性、命名与形状随版本可变，第三方不得依赖。
 
 ## 5. 第三方接入约束与 difftest 覆盖集
 
 - **只增不删**：既有 13 端点的方法、路径、请求参数名、响应封装键、错误码语义不得移除或重定义；新增参数/字段必须向后兼容（可选化），与 `protocol_version` additive-only 原则一致。
-- **不改语义**：尤其 `pagination.total` 的 omitempty 行为、`done.truncated`/`complete` 终态语义（doc/API.md:378-388）、`410 cursor_expired`（doc/API.md:398）、`429 too_many_requests`（doc/API.md:410）。
-- POST `/data/raw/stream` 续传约束（internal/handler/stream_body.go:17-70）：`Content-Type: application/json`、无 `Content-Encoding`（否则 415）；cursor 只能出现在 JSON body（query/`Last-Event-ID` 混用 → 400）；body 上限 128KiB（超限 413）；body 仅允许单键 `{"cursor"}`，cursor ≤64KiB。
+- **不改语义**：尤其 `pagination.total` 的 omitempty 行为、`done.truncated`/`complete` 终态语义（backend/doc/API.md:378-388）、`410 cursor_expired`（backend/doc/API.md:398）、`429 too_many_requests`（backend/doc/API.md:410）。
+- POST `/data/raw/stream` 续传约束（backend/internal/handler/stream_body.go:17-70）：`Content-Type: application/json`、无 `Content-Encoding`（否则 415）；cursor 只能出现在 JSON body（query/`Last-Event-ID` 混用 → 400）；body 上限 128KiB（超限 413）；body 仅允许单键 `{"cursor"}`，cursor ≤64KiB。
 - **difftest 最小覆盖集**（契约回归基线）：
   1. 13 端点路由存在性（方法+路径逐一）；
   2. `GET /data/raw` 封装键集与分页键集（含 `total` 省略行为）；
@@ -61,4 +61,4 @@
   6. raw 流事件序（meta→records→done）与 `done` 终态字段；
   7. POST 续传的 400/413/415 边界；
   8. 错误形状 `{code,message}` 与 400/500/503 状态码。
-- difftest 对照数据以本仓库实现当前行为 + `doc/API.md` 为准；两者不一致时以代码为准并先修订文档再冻结（本文撰写时未发现冲突项）。
+- difftest 对照数据以本仓库实现当前行为 + `backend/doc/API.md` 为准；两者不一致时以代码为准并先修订文档再冻结（本文撰写时未发现冲突项）。

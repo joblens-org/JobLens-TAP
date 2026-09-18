@@ -41,8 +41,8 @@ jobs:
       - name: 构建并推送 Docker 镜像
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: ./deployments/Dockerfile
+          context: ./backend
+          file: ./backend/deployments/Dockerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

@@ -3,7 +3,7 @@
 # 变量
 BINARY_NAME=server
 BUILD_DIR=./cmd/server
-DOCKER_COMPOSE=docker-compose -f deployments/docker-compose.yml
+DOCKER_COMPOSE=docker-compose -f ../docker-compose.yml
 
 # 版本信息（Version 在 main.go 中人为维护）
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -46,7 +46,7 @@ docker-down:
 
 # Docker 日志
 docker-logs:
-	$(DOCKER_COMPOSE) logs -f tap
+	$(DOCKER_COMPOSE) logs -f joblens-backend
 
 # 测试
 test:

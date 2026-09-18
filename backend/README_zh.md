@@ -2,7 +2,7 @@
 
 计算集群可观测性数据中台（Trigger&Access Point）
 
-> **English**: [README.md](./README.md)
+> **仓库总览**：[../README.md](../README.md)（JobLensSpectra monorepo）
 
 ## 项目概述
 
@@ -217,7 +217,7 @@ curl -X POST "http://localhost:8080/collect" \
 ## 项目结构
 
 ```
-JobLens-TAP/
+backend/（JobLens-TAP 后端项目）
 ├── cmd/server/              # 程序入口
 ├── internal/
 │   ├── config/              # 环境变量配置加载

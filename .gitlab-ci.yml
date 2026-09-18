@@ -19,7 +19,7 @@ variables:
 test-go:
   stage: test
   script:
-    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src golang:1.25 sh -lc 'go vet ./... && go test ./...'
+    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src/backend golang:1.25 sh -lc 'go vet ./... && go test ./...'
   rules:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
@@ -120,7 +120,7 @@ trigger-deploy-pipeline:
     - build-backend-image
     - build-frontend-image
   before_script:
-    - chmod +x scripts/trigger-gitlab.sh
+    - chmod +x backend/scripts/trigger-gitlab.sh
   script:
     - |
       export TRIGGER_VARS=$(cat <<EOF
@@ -130,6 +130,6 @@ trigger-deploy-pipeline:
       VIZ_FRONTEND_IMAGE=$TARGET_REGISTRY/$TARGET_NAMESPACE/$FRONTEND_REPOSITORY:$CI_COMMIT_SHORT_SHA
       EOF
       )
-      ./scripts/trigger-gitlab.sh "$DEPLOY_REF"
+      ./backend/scripts/trigger-gitlab.sh "$DEPLOY_REF"
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
