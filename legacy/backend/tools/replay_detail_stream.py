@@ -208,6 +208,115 @@ def first_diff(a: Any, b: Any, path: str = "$") -> str | None:
     return None
 
 
+
+FRAME_BYTES = 256 * 1024
+
+
+def frame_bytes(frame: Any) -> int:
+    """线上帧字节数（紧凑分隔符，对齐 line() 的 wire 形态）。"""
+    return len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def section_key(frame: dict[str, Any]) -> tuple:
+    data = frame.get("data") or {}
+    entity = data.get("entity") or {}
+    return (data.get("output"), entity.get("collector"), entity.get("cluster"), entity.get("host"), data.get("aggregation"))
+
+
+def collect_timeline(frames: list[Any]) -> tuple[dict[tuple, dict], list[Any], list[Any], int]:
+    """把 section 帧归并为 (output,entity,aggregation) -> {ts: cell} 的有效时间轴。
+
+    契约：帧批次是内部概念（内部批次切分不承诺逐帧一致），可观测语义是
+    各实体时间轴上的有效数据。故比对前按时间轴归并；无时间轴的 payload
+    （罕见）按规范化 JSON 串收集（内容精确、与批次边界无关）。
+    """
+    groups: dict[tuple, dict] = {}
+    metas: list[Any] = []
+    dones: list[Any] = []
+    max_bytes = 0
+    for frame in frames:
+        max_bytes = max(max_bytes, frame_bytes(frame))
+        kind = frame.get("type")
+        if kind == "meta":
+            metas.append(frame)
+            continue
+        if kind == "done":
+            dones.append(frame)
+            continue
+        if kind != "section":
+            continue
+        data = frame.get("data") or {}
+        group = groups.setdefault(section_key(frame), {})
+        if data.get("mode") == "replace":
+            group.clear()
+            group.pop("__blobs__", None)
+        payload = data.get("payload") or {}
+        stamps = payload.get("timestamp")
+        value = payload.get("value")
+        if isinstance(stamps, list) and stamps:
+            for i, stamp in enumerate(stamps):
+                if isinstance(value, dict):
+                    cell = {
+                        name: (col[i] if isinstance(col, list) and i < len(col) else None)
+                        for name, col in value.items()
+                    }
+                    group[stamp] = cell
+                elif isinstance(value, list):
+                    group[stamp] = value[i] if i < len(value) else None
+                else:
+                    group[stamp] = value
+        else:
+            group.setdefault("__blobs__", []).append(normalize(payload))
+    return groups, metas, dones, max_bytes
+
+
+def cmd_compare_semantic(args: argparse.Namespace) -> int:
+    go_frames = load_frames(args.go)
+    py_frames = load_frames(args.py)
+    go_groups, go_metas, go_dones, go_max = collect_timeline(go_frames)
+    py_groups, py_metas, py_dones, py_max = collect_timeline(py_frames)
+    failures: list[str] = []
+
+    # 红线：单帧 ≤ FRAME_BYTES
+    for label, size in (("go", go_max), ("py", py_max)):
+        if size > FRAME_BYTES:
+            failures.append(f"{label} 存在超过 FRAME_BYTES 的帧：{size} bytes")
+    # 结构：meta/done 各恰好一帧且归一化后一致
+    if len(go_metas) != len(py_metas):
+        failures.append(f"meta 帧数不一致：go={len(go_metas)} py={len(py_metas)}")
+    elif go_metas and (diff := first_diff(normalize(go_metas[0]), normalize(py_metas[0]))):
+        failures.append(f"meta 帧不一致：{diff}")
+    if len(go_dones) != len(py_dones):
+        failures.append(f"done 帧数不一致：go={len(go_dones)} py={len(py_dones)}")
+    elif go_dones and (diff := first_diff(normalize(go_dones[0]), normalize(py_dones[0]))):
+        failures.append(f"done 帧不一致：{diff}")
+
+    # 时间轴数据：实体集合与逐 ts 值一致
+    if set(go_groups) != set(py_groups):
+        only_go = sorted(set(go_groups) - set(py_groups))
+        only_py = sorted(set(py_groups) - set(go_groups))
+        failures.append(f"实体集合不一致：only_go={only_go[:3]} only_py={only_py[:3]}")
+    else:
+        mismatched = 0
+        for key in sorted(go_groups, key=repr):
+            g = normalize(go_groups[key])
+            p = normalize(py_groups[key])
+            if (diff := first_diff(g, p)) is not None:
+                mismatched += 1
+                if mismatched <= 3:
+                    failures.append(f"实体 {key} 时间轴不一致：{diff}")
+
+    if failures:
+        print(f"FAIL semantic（go_frames={len(go_frames)} py_frames={len(py_frames)}）")
+        for item in failures[:6]:
+            print(f"  - {item}")
+        return 1
+    print(
+        f"PASS semantic entities={len(go_groups)} go_frames={len(go_frames)} py_frames={len(py_frames)} "
+        f"max_frame_bytes={max(go_max, py_max)}"
+    )
+    return 0
+
 def cmd_compare(args: argparse.Namespace) -> int:
     go_frames = load_frames(args.go)
     py_frames = load_frames(args.py)
@@ -246,6 +355,11 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--go", required=True)
     p_cmp.add_argument("--py", required=True)
     p_cmp.set_defaults(func=cmd_compare)
+
+    p_sem = sub.add_parser("compare-semantic", help="按有效时间轴比对（批次边界无关，含帧大小红线）")
+    p_sem.add_argument("--go", required=True)
+    p_sem.add_argument("--py", required=True)
+    p_sem.set_defaults(func=cmd_compare_semantic)
 
     args = parser.parse_args(argv)
     return args.func(args)
