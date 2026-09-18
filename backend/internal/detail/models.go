@@ -166,9 +166,14 @@ func (c *ChartRequest) Validate() error {
 	return nil
 }
 
-// instantLayouts 对齐 datetime.fromisoformat 的可接受形态（含空格分隔与无时区）。
+// instantLayouts 对齐 datetime.fromisoformat 的可接受形态：RFC3339（+08:00/Z）、
+// 无冒号时区（+0800，TAP/ES 生产数据的实际形态）、空格分隔与无时区。
 var instantLayouts = []string{
 	time.RFC3339Nano,
+	"2006-01-02T15:04:05-0700",
+	"2006-01-02T15:04:05.999999999-0700",
+	"2006-01-02 15:04:05-0700",
+	"2006-01-02 15:04:05.999999999-0700",
 	"2006-01-02T15:04:05",
 	"2006-01-02T15:04:05.999999999",
 	"2006-01-02 15:04:05",
@@ -181,15 +186,7 @@ var instantLayouts = []string{
 func Instant(timestamp string) (float64, error) {
 	s := strings.TrimSpace(timestamp)
 	for _, layout := range instantLayouts {
-		var (
-			t   time.Time
-			err error
-		)
-		if strings.Contains(layout, "Z07:00") {
-			t, err = time.Parse(layout, s)
-		} else {
-			t, err = time.ParseInLocation(layout, s, time.Local)
-		}
+		t, err := time.ParseInLocation(layout, s, time.Local)
 		if err == nil {
 			return float64(t.Unix()) + float64(t.Nanosecond())/1e9, nil
 		}

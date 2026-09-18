@@ -159,6 +159,26 @@ func TestInstantParsesISOForms(t *testing.T) {
 	if got != float64(local.Unix()) {
 		t.Fatalf("naive Instant=%v, want %v (local)", got, float64(local.Unix()))
 	}
+	// 生产 TAP/ES 数据的实际形态：时区无冒号（+0800）——真机对拍暴露的回归。
+	// 断言等价性：无冒号/空格分隔形态必须与 RFC3339 形态解析为同一时刻。
+	colon, err := Instant("2026-09-17T10:59:59+08:00")
+	if err != nil {
+		t.Fatalf("colon offset Instant: %v", err)
+	}
+	noColon, err := Instant("2026-09-17T10:59:59+0800")
+	if err != nil {
+		t.Fatalf("no-colon offset Instant: %v", err)
+	}
+	if noColon != colon {
+		t.Fatalf("+0800 form %v != +08:00 form %v", noColon, colon)
+	}
+	spaceNoColon, err := Instant("2026-09-17 10:59:59+0800")
+	if err != nil {
+		t.Fatalf("space + no-colon Instant: %v", err)
+	}
+	if spaceNoColon != colon {
+		t.Fatalf("space form %v != %v", spaceNoColon, colon)
+	}
 	if _, err := Instant("not-a-timestamp"); err == nil {
 		t.Fatal("invalid timestamp accepted")
 	}
