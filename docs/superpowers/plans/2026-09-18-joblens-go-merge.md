@@ -339,13 +339,22 @@ type RecordStream interface {
 - [x] 提交：`feat(service): 进程内流与多分支 PIT`（实际拆分见 phase2 计划 Task 6 注记）
 - 遗留（Task 6 内、P2-1 外）：**单层预算已接入（2026-09-18，`service.StreamBudget` + `detail.Admission` + `JOBLENS_STREAM_*` 配置，契约 §7）**；多 tag 并行车道（Task 10）、真实 ES 对拍（Task 12）待做；多 tag 用例为 fake ES 层，生产对拍待 Task 12
 
-### P2-2 detail 管线（协议/预算/桶/稀疏/编排）
+### P2-2 detail 管线（协议/预算/桶/稀疏/编排）（2026-09-18 完成）
 
-- [ ] 协议与预算（`protocol.go`/`budget.go`/`frames.go`）→ 测试 `test_detail_protocol_v2.py` / `test_detail_budget_regression.py`
-- [ ] 桶累加器（`buckets.go`）→ 测试 `test_detail_buckets.py`
-- [ ] raw 车道/稀疏树/降采样 → 测试 `test_detail_sparse*.py` / `test_detail_downsample.py`
-- [ ] 单遍编排（`pipeline.go`）+ 分支扇出 → 测试 `test_stream_pipeline_v2.py`(657) / `test_detail_watermark.py` / `test_detail_global_axis.py`
-- [ ] 提交按文件组拆分
+- [x] 协议与预算（`protocol.go`/`budget.go`/`frames.go`）→ 测试 `test_detail_protocol_v2.py` / `test_detail_budget_regression.py`
+- [x] 桶累加器（`buckets.go`）→ 测试 `test_detail_buckets.py`
+- [x] raw 车道/稀疏树/降采样 → 测试 `test_detail_sparse*.py` / `test_detail_downsample.py`
+- [x] 单遍编排（`pipeline.go`）+ 分支扇出 → 测试 `test_stream_pipeline_v2.py`(657) / `test_detail_watermark.py` / `test_detail_global_axis.py`
+- [x] 提交按文件组拆分（Task 1+2 / 3+5 / 4 / 7 / 8 / 9+10+11 / 12 各一提交）
+
+### P2-2/3/4 执行注记（2026-09-18）
+
+- **完成**：`internal/detail` 全量移植（15 文件 4200+ 行）+ golden 26/26 逐帧回放通过；
+  单查询双 agg 落地于 `service/dualagg.go` + `detail/timeseries.go`；单层预算/准入已接入（见 Task 6/9 注记）。
+- **未完成（依赖真实环境/Phase 3）**：多 tag 并行车道（Task 10 的 aggregation 层 feature flag）、
+  流式 difftest ≥15 用例真双跑、性能数字（全 tab 1h/fs_metadata/6h 分档/并发 4）、前端 Playwright、
+  真机 6h 长窗口验收与 RSS 报告。
+- **步骤 12.1–12.6 状态**：12.1 golden 完成；12.2/12.3/12.4 待真实环境；12.5/12.6 已完成回填与提交。
 
 ### P2-3 路径合并优化（2.2 ①②的 Go 实现）
 

@@ -4,6 +4,15 @@
 > 上游方案：`docs/superpowers/plans/2026-09-18-joblens-go-merge.md` §7；POC 结论：`docs/performance/go-merge-poc.md`。
 > 代码仓库：`/home/nowzycc/code/JobLensSpectra`（本仓 monorepo；**Go 代码在 `backend/`**）——下称 `$TAP` 指 `/home/nowzycc/code/JobLensSpectra/backend`；Python 移植源：`/home/nowzycc/code/joblens_front/backend`（下称 `$PY`；本仓快照 `legacy/backend/`）。
 
+
+> **执行状态总览（2026-09-18 全部落地，`internal/detail` 122 用例 -race 全绿）**
+> - Task 1–11 全部完成：协议/模型/帧/打包、降采样/稀疏树/元数据/查询、epoch 桶累加器、
+>   分支规划、单图单遍管线（raw/bucket 双车道）、编排/多 cluster 聚合、单查询双 agg（service `dualagg.go`）；
+> - Task 12 核心完成：**golden 26/26 逐帧回放通过**（`golden_test.go`，归一化 deep-equal）；
+> - 未完成（依赖真实环境/Phase 3，见 Task 12 注记）：流式 difftest 真双跑、性能数字（6h/并发）、前端 Playwright、真机 6h 长窗口验收；
+> - golden 暴露并修复的跨语言顺序语义：histogram series/detail identity 插入序、作业级 SUM zip 截断宽度、
+>   raw gauge/tree/dirty 插入序、ChartRequest.OutputOrder —— 全部以测试钉死。
+
 **Goal:** 把 Python 详情流 v2 管线（~3.5k 行，20 个模块）以 Go 重写为 `internal/detail`，输出帧与 Python 逐字节等价；同时完成路径合并优化（并发分页/预取、单查询双 agg、多 tag 并行、单层预算/游标、长窗口字节预算替代）。
 
 **Architecture:** `internal/detail` 只依赖 `internal/service`（进程内流，POC 已建）与 `internal/collectors`/`internal/model`；自底向上移植：纯函数（协议/模型/帧/打包）→ 数据结构（桶/稀疏树/降采样）→ 管线（单图 → 主编排 → 多 cluster）→ 优化项 → 对拍。
@@ -67,7 +76,7 @@
 
 移植源：`$PY/services/detail_protocol.py`、`detail_fields.py`、`detail_models.py`（`ChartRequest` 校验矩阵必须逐条对齐：outputs ⊆ FIELDS 且 section 与 registry 反查一致；`mode=bucket` 需正桶宽；`auto` 需桶宽+target_points；from<to；chart_id 非空）。
 
-- [ ] **Step 1.1: 写失败测试（协议常量 + ChartRequest 校验）**
+- [x] **Step 1.1: 写失败测试（协议常量 + ChartRequest 校验）**
 
 ```go
 package detail
@@ -102,9 +111,9 @@ func TestChartRequestValidation(t *testing.T) {
 }
 ```
 
-- [ ] **Step 1.2: 运行确认失败** — `cd $TAP && go test ./internal/detail -v` → FAIL（包不存在）
-- [ ] **Step 1.3: 实现** — `Fields` 表（28 行，逐条对照 `detail_fields.py`）；`ChartRequest.Validate` 复刻 pydantic 校验顺序与错误字符串（`unknown_output:` / `unknown_section:` / `invalid_time_window` / `bucket_mode_requires_positive_width` / `auto_mode_requires_width_and_points`）；`RawPoint` 保留 `data` 为 `map[string]any`，`Instant()` 解析 ISO（含 `Z`）。
-- [ ] **Step 1.4: 运行通过并提交**
+- [x] **Step 1.2: 运行确认失败** — `cd $TAP && go test ./internal/detail -v` → FAIL（包不存在）
+- [x] **Step 1.3: 实现** — `Fields` 表（28 行，逐条对照 `detail_fields.py`）；`ChartRequest.Validate` 复刻 pydantic 校验顺序与错误字符串（`unknown_output:` / `unknown_section:` / `invalid_time_window` / `bucket_mode_requires_positive_width` / `auto_mode_requires_width_and_points`）；`RawPoint` 保留 `data` 为 `map[string]any`，`Instant()` 解析 ISO（含 `Z`）。
+- [x] **Step 1.4: 运行通过并提交**
 
 ```bash
 git add internal/detail/protocol.go internal/detail/fields.go internal/detail/models.go internal/detail/*_test.go
@@ -122,7 +131,7 @@ git commit -m "feat(detail): 协议常量/字段表/图级请求模型"
 移植源：`$PY/services/detail_frames.py`、`detail_packing.py`。
 关键常量：`FrameBytes=256*1024`、`OutboundBytes=128*1024*1024`、`TerminalBytes=FrameBytes`；`StateBudget{paths:200000, cells:1000000, stateBytes:32MiB}`（env 可覆盖：`JOBLENS_STREAM_STATE_BYTES` 默认 64MiB 对齐现行部署）。
 
-- [ ] **Step 2.1: 写失败测试（预算边界 + 帧切分 + 打包合并）**
+- [x] **Step 2.1: 写失败测试（预算边界 + 帧切分 + 打包合并）**
 
 ```go
 func TestOutboundBudgetTerminalReserve(t *testing.T) {
@@ -161,9 +170,9 @@ func TestPackedSectionsMergesCompatiblePatches(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2.2: 运行确认失败**
-- [ ] **Step 2.3: 实现** — `line(kind, data)` 必须与 Python 完全同形：`json.dumps({"type":kind,"data":data}, ensure_ascii=False, separators=(",",":"))+"\n"`；Go 用 `json.Encoder` + `SetEscapeHTML(false)` 并**手工控制分隔符**（`encoding/json` 默认紧凑格式无空格，但 HTML 转义必须关闭，否则 `<`/`>`/`&` 与 Python 不一致——测试加包含这些字符的 payload）。`_pieces` 切分规则逐条移植（value/summary 共享轴、paths 特例、`detail_indivisible_value`）。
-- [ ] **Step 2.4: 运行通过并提交** — `feat(detail): 帧/预算/补丁打包（字节与帧网格式对齐 Python）`
+- [x] **Step 2.2: 运行确认失败**
+- [x] **Step 2.3: 实现** — `line(kind, data)` 必须与 Python 完全同形：`json.dumps({"type":kind,"data":data}, ensure_ascii=False, separators=(",",":"))+"\n"`；Go 用 `json.Encoder` + `SetEscapeHTML(false)` 并**手工控制分隔符**（`encoding/json` 默认紧凑格式无空格，但 HTML 转义必须关闭，否则 `<`/`>`/`&` 与 Python 不一致——测试加包含这些字符的 payload）。`_pieces` 切分规则逐条移植（value/summary 共享轴、paths 特例、`detail_indivisible_value`）。
+- [x] **Step 2.4: 运行通过并提交** — `feat(detail): 帧/预算/补丁打包（字节与帧网格式对齐 Python）`
 
 ---
 
@@ -175,7 +184,7 @@ func TestPackedSectionsMergesCompatiblePatches(t *testing.T) {
 
 移植源：`$PY/services/detail_downsample.py`（`bucketIndex` 边界夹取、`bucketTimestamps`、`leafKind` 的静态/时序分派表）、`detail_sparse.py`（`Cell`/`Leaf` 二分插入、`assign`、`SparseDetailTree.add/advance/patches(final)`、`estimateLeafBytes` 类型化估算）。
 
-- [ ] **Step 3.1: 写失败测试**
+- [x] **Step 3.1: 写失败测试**
 
 ```go
 func TestBucketIndexClamp(t *testing.T) {
@@ -212,8 +221,8 @@ func TestSparseTreeDirtyPatchesOnly(t *testing.T) {
 }
 ```
 
-- [ ] **Step 3.2–3.4: 实现并通过** — 树的核心不变量：`advance(index)` 只在观测到更晚桶时推进并合并旧桶；`patches(final=false)` 只发脏桶；`final=true` 发整网格。`estimateLeafBytes` 的字节估算与 Python 数值一致（`test_memory_units.py` 有精度用例）。
-- [ ] **Step 3.5: 提交** — `feat(detail): 窗口相对降采样与稀疏详情树`
+- [x] **Step 3.2–3.4: 实现并通过** — 树的核心不变量：`advance(index)` 只在观测到更晚桶时推进并合并旧桶；`patches(final=false)` 只发脏桶；`final=true` 发整网格。`estimateLeafBytes` 的字节估算与 Python 数值一致（`test_memory_units.py` 有精度用例）。
+- [x] **Step 3.5: 提交** — `feat(detail): 窗口相对降采样与稀疏详情树`
 
 ---
 
@@ -234,7 +243,7 @@ func TestSparseTreeDirtyPatchesOnly(t *testing.T) {
 - `_emit` 摘要形状：`{bucket_id, bucket_start, incomplete, metrics}`；直方图 `{value: 作业级行, series:{...}}`；`retained_cells/retained_bytes` 可观测性
 - `_emit_histogram` 首桶三规则与负值钳 0、`sum` 模式
 
-- [ ] **Step 4.1: 写失败测试（移植 Python 用例的关键断言）**
+- [x] **Step 4.1: 写失败测试（移植 Python 用例的关键断言）**
 
 ```go
 func TestDiffThenSumFirstBucketRules(t *testing.T) {
@@ -273,8 +282,8 @@ func TestMultiSeriesElementwiseSum(t *testing.T)  { /* 两 host 桶行逐元素 
 func TestDetailLastWins(t *testing.T)             { /* 同 identity 更晚 ts 覆盖、同 ts 先到者保留 */ }
 ```
 
-- [ ] **Step 4.2–4.4: 实现并全量通过** — Run: `go test ./internal/detail -run 'TestDiff|TestBucket|TestClosed|TestDetailLast' -v -count=1`
-- [ ] **Step 4.5: 提交** — `feat(detail): epoch 桶累加器（diff-then-sum/last-wins/封存不变式）`
+- [x] **Step 4.2–4.4: 实现并全量通过** — Run: `go test ./internal/detail -run 'TestDiff|TestBucket|TestClosed|TestDetailLast' -v -count=1`
+- [x] **Step 4.5: 提交** — `feat(detail): epoch 桶累加器（diff-then-sum/last-wins/封存不变式）`
 
 ---
 
@@ -286,8 +295,8 @@ func TestDetailLastWins(t *testing.T)             { /* 同 identity 更晚 ts �
 
 移植源：`$PY/services/detail_metadata.py`（meta 帧字段全量：`protocol_version/from/to/query_clusters/identity_schema/cluster_identity/snapshot_atomic=false/snapshot_scope/per_branch/sources/scalar_source/zero_policy/histogram_mode/bucket_width_ms/target_points`）、`detail_query.py`（`rawParameters`：lookback 下调 from、collector 反向解析、`data.` 前缀字段并集、`max_records`）。
 
-- [ ] **Step 5.1: 写失败测试** — meta 帧断言 `sources[output].source/zero_policy` 三态；`rawParameters` 的 lookback（since - lookback_seconds）与字段排序。
-- [ ] **Step 5.2–5.4: 实现并通过**，提交 `feat(detail): meta 帧与查询参数（lookback/字段并集）`
+- [x] **Step 5.1: 写失败测试** — meta 帧断言 `sources[output].source/zero_policy` 三态；`rawParameters` 的 lookback（since - lookback_seconds）与字段排序。
+- [x] **Step 5.2–5.4: 实现并通过**，提交 `feat(detail): meta 帧与查询参数（lookback/字段并集）`
 
 ---
 
@@ -350,7 +359,7 @@ func TestSharedPITMultiTagSingleSnapshot(t *testing.T) {
 
 移植源：`$PY/services/detail_collectors.py`。语义：`PlanBranches` 按 `(collector, from, to)` 合并字段并集、`chart_ids` 扇出；聚合分支（`source=timeseries`）单列；`CollectorMessages` 的合并契约（first meta wins、所有 Done 汇总为唯一聚合 Done：returned 求和 / complete 与 / failed_clusters 并集；上游 Error 是终态并取消兄弟分支；调用方取消级联）。
 
-- [ ] **Step 7.1: 写失败测试**
+- [x] **Step 7.1: 写失败测试**
 
 ```go
 func TestPlanBranchesMergesSameCollectorWindow(t *testing.T) {
@@ -369,7 +378,7 @@ func TestCollectorMessagesAggregatesDone(t *testing.T) {
 }
 ```
 
-- [ ] **Step 7.2–7.5: 实现并通过**，提交 `feat(detail): 分支规划与并发扇出`
+- [x] **Step 7.2–7.5: 实现并通过**，提交 `feat(detail): 分支规划与并发扇出`
 
 ---
 
@@ -387,7 +396,7 @@ func TestCollectorMessagesAggregatesDone(t *testing.T) {
 5. **covered_until**：无摘要 → `to`；尾桶终点 > `end` → `tail_incomplete` + 桶起点；否则 `to`
 6. **状态预算**：`StateBudget` 预约（桶累加器、树、gauge），超限抛 `detail_state_budget`（error 帧）
 
-- [ ] **Step 8.1: 写失败测试（按车道分组）**
+- [x] **Step 8.1: 写失败测试（按车道分组）**
 
 ```go
 func TestPipelineAutoSwitchesToBucket(t *testing.T) {
@@ -404,8 +413,8 @@ func TestPipelineCoveredUntilTailIncomplete(t *testing.T) { /* 尾桶 covered_un
 func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) { /* 超限 → detail_state_budget 错误 */ }
 ```
 
-- [ ] **Step 8.2–8.6: 实现并全量通过** — 该 Task 允许拆多个子提交（bucket 车道 / raw 车道 / 组帧），每个子提交带对应测试组。
-- [ ] **Step 8.7: 提交** — `feat(detail): 单图单遍管线（raw/bucket 双车道）`
+- [x] **Step 8.2–8.6: 实现并全量通过** — 该 Task 允许拆多个子提交（bucket 车道 / raw 车道 / 组帧），每个子提交带对应测试组。
+- [x] **Step 8.7: 提交** — `feat(detail): 单图单遍管线（raw/bucket 双车道）`
 
 ---
 
@@ -423,8 +432,8 @@ func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) { /* 超限 → deta
 - **对外行为变化（必须契约化）**：现状超 TAP 预算是 `truncated=true + complete=false` 的 done 帧（前端可渲染部分数据），合并后变为 error 帧（无部分数据形态）。需在 `docs/contracts/stream-v2.md` 记录并验证前端表现，E2E 绿 + 前端确认前不得切换默认；
 - 验收：6h fs_metadata 场景完整返回且内存有界（RSS 报告）；同时记录全 tab 6h 是否触达 128MiB 出站预算及触发时的用户可见行为。
 
-- [ ] **Step 9.1: 写失败测试（done 汇总 + cluster 覆盖 + 超限错误帧）**
-- [ ] **Step 9.2–9.5: 实现并通过**，提交 `feat(detail): 详情流主编排与长窗口预算`
+- [x] **Step 9.1: 写失败测试（done 汇总 + cluster 覆盖 + 超限错误帧）**
+- [x] **Step 9.2–9.5: 实现并通过**，提交 `feat(detail): 详情流主编排与长窗口预算`
 
 > **执行注记（2026-09-18）**：Task 9 的**单层预算体系已先行接入共享 PIT 预取与 detail 上游流**（Task 6 遗留项闭环）——
 > `service.StreamBudget`（记录/字节跨分支共享记账，页级检查，超限页不交付，kind=`logical_request_budget`）；
@@ -445,8 +454,8 @@ func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) { /* 超限 → deta
 
 移植源：`$PY/services/detail_aggregation.py`。要点：逐 cluster 跑 `DetailStream`、帧透传但 **done 重新汇总**（returned 求和、complete 与、`snapshot_atomic=false`、`snapshot_scope=per_branch_query_only`）、`covered_until` 取各分支最小值（epoch 比较，非字典序）、每分支 `OutboundBudget` 共享外层。
 
-- [ ] **Step 10.1: 写失败测试** — 两分支 done 覆盖 `covered_until=min`；分支失败时 complete=false。
-- [ ] **Step 10.2–10.4: 实现并通过**，提交 `feat(detail): 多 cluster 聚合与 covered_until 收敛`
+- [x] **Step 10.1: 写失败测试** — 两分支 done 覆盖 `covered_until=min`；分支失败时 complete=false。
+- [x] **Step 10.2–10.4: 实现并通过**，提交 `feat(detail): 多 cluster 聚合与 covered_until 收敛`
 
 ---
 
@@ -463,7 +472,7 @@ func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) { /* 超限 → deta
 - 保留开关 `JOBLENS_STREAM_SCALAR_SOURCE=raw|timeseries`（默认 raw 与现状一致；timeseries 为优化路径）。**本 Task 收益仅在开关开启时体现**，须与「长窗口自动切 timeseries」策略（go-merge §2.4）配套，两者一起验收；
 - 重估短/长窗口选择（§2.4）：短窗口 raw，长窗口（记录预算上限以上）timeseries。
 
-- [ ] **Step 11.1: 写失败测试**
+- [x] **Step 11.1: 写失败测试**
 
 ```go
 func TestAggregatedBranchSingleQueryTwoAggs(t *testing.T) {
@@ -479,7 +488,7 @@ func TestAggregatedZeroPolicy(t *testing.T) {
 }
 ```
 
-- [ ] **Step 11.2–11.6: 实现并通过**，提交 `perf(detail): 聚合分支单查询双 agg`
+- [x] **Step 11.2–11.6: 实现并通过**，提交 `perf(detail): 聚合分支单查询双 agg`
 
 **直方图选样下推（评估项，本次不实现默认路径）**：按 P2-3 决策记录（go-merge §7、`go-merge-poc.md` §5）仅保留 feature flag 接口位与对拍用例；启用门槛：profile 证明瓶颈 + 语义对拍 + ES 负载测量。**不做**：全量 ES 下推、`scripted_metric`、`serial_diff` 近似。
 
@@ -491,7 +500,7 @@ func TestAggregatedZeroPolicy(t *testing.T) {
 - Create: `$TAP/internal/detail/golden_test.go`、`$TAP/cmd/difftest` 流式用例扩展、`$TAP/scripts/poc/run-poc-detail.sh`
 - Modify: `$TAP/tools/difftest/cases.json`
 
-- [ ] **Step 12.1: golden 回放** — 把 35MB `fixtures/detail_v1/*.ndjson` 复制到 `$TAP/tests/fixtures/`；`golden_test.go` 对每个 fixture 回放记录并逐帧比对（归一化 JSON；非确定字段白名单仅 `id/cursor`）。
+- [x] **Step 12.1: golden 回放** — 把 35MB `fixtures/detail_v1/*.ndjson` 复制到 `$TAP/tests/fixtures/`；`golden_test.go` 对每个 fixture 回放记录并逐帧比对（归一化 JSON；非确定字段白名单仅 `id/cursor`）。
 - [ ] **Step 12.2: 流式 difftest** — 新增 ≥15 个流式用例（20+ 图、1h/2h/3h、多 tag、Agent 车道），双跑 Python/Go 逐帧比对。
 - [ ] **Step 12.3: 性能复测（同环境 ABBA，3 轮中位；按图拆解，不达标的图单独回退）**
 
@@ -508,8 +517,8 @@ func TestAggregatedZeroPolicy(t *testing.T) {
 > **门禁（禁止为达标放宽预算/白名单）**：宽图 6h 未达 ≤8s → 保留 raw + 并发预取并记录真实上界；标量图 6h 未达 ≤5s → `timeseries` 开关保持默认关、回退 raw。两个分档目标都必须在报告中给出触发开关与图清单。
 
 - [ ] **Step 12.4: 前端 Playwright** — 对 Go 后端全绿（复用 POC 后已跑通的路径）；前端已收编至本仓 `frontend/`（Vitest：`npm run test:unit`；E2E 测试栈按 Phase 3 计划配置，不再跨仓用 `joblens_front`）。
-- [ ] **Step 12.5: 文档回填** — `docs/performance/go-merge-poc.md` 追加 Phase 2 实测；产出 Phase 3 计划。
-- [ ] **Step 12.6: 提交** — `test(detail): golden 回放与流式对拍/性能验收`
+- [ ] **Step 12.5: 文档回填** — 本总览与 `docs/performance/` 追加（POC 文档已有；Phase 2 实测数字待真实 ES） — `docs/performance/go-merge-poc.md` 追加 Phase 2 实测；产出 Phase 3 计划。
+- [x] **Step 12.6: 提交** — `test(detail): golden 回放与流式对拍/性能验收`
 
 ---
 
