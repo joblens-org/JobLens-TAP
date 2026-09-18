@@ -83,44 +83,64 @@ func TestOpenExistingPythonDB(t *testing.T) {
 	}
 }
 
-func TestAddRecordIdempotent(t *testing.T) {
+func TestAddRecordInsertsEachCall(t *testing.T) {
+	// Given: 同一 (owner, jobId, cluster) 的两次写入，含 cluster NULL 的形态
 	s := mustOpenTemp(t)
 	ctx := context.Background()
-	rec := Record{Owner: "alice", JobID: "1.0", ClusterName: sql.NullString{String: "c1", Valid: true}}
-	id1, err := s.AddRecord(ctx, rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id2, err := s.AddRecord(ctx, rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id1 != id2 {
-		t.Fatalf("not idempotent: %d vs %d", id1, id2)
-	}
-}
-
-func TestAddRecordIdempotent_whenClusterNull(t *testing.T) {
-	// Given: 无 cluster（NULL）的记录
-	s := mustOpenTemp(t)
-	ctx := context.Background()
-	rec := Record{Owner: "alice", JobID: "2.0"}
-	// When: 两次写入
-	id1 := mustAddRecord(t, s, rec)
-	id2 := mustAddRecord(t, s, rec)
-	// Then: 幂等且库中仅一条
-	if id1 != id2 {
-		t.Fatalf("not idempotent: %d vs %d", id1, id2)
+	for _, rec := range []Record{
+		{Owner: "alice", JobID: "1.0", ClusterName: sql.NullString{String: "c1", Valid: true}},
+		{Owner: "alice", JobID: "2.0"},
+	} {
+		// When: 连续写入两次
+		id1 := mustAddRecord(t, s, rec)
+		id2 := mustAddRecord(t, s, rec)
+		// Then: 两次都落库（库层不去重），幂等由上层的 user_groups 感知判定
+		if id1 == id2 {
+			t.Fatalf("库层不应合并: %d vs %d", id1, id2)
+		}
 	}
 	recs, err := s.GetUserRecords(ctx, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recs) != 1 {
-		t.Fatalf("want 1 record, got %d", len(recs))
+	if len(recs) != 4 {
+		t.Fatalf("want 4 records, got %d", len(recs))
 	}
-	if recs[0].ClusterName.Valid {
-		t.Fatalf("cluster_name should be NULL, got %q", recs[0].ClusterName.String)
+	sawNullCluster := false
+	for _, rec := range recs {
+		if !rec.ClusterName.Valid {
+			sawNullCluster = true
+		}
+	}
+	if !sawNullCluster {
+		t.Fatal("cluster_name=NULL 的记录应可读回")
+	}
+}
+
+func TestAddRecordKeepsRowsDifferingByUserGroups(t *testing.T) {
+	// Given: 同一 (owner, jobId, cluster) 但 user_groups 不同的记录
+	s := mustOpenTemp(t)
+	ctx := context.Background()
+	base := Record{Owner: "alice", JobID: "3.0", ClusterName: sql.NullString{String: "c1", Valid: true}}
+	emptyGroups := base
+	emptyGroups.UserGroups = sql.NullString{String: "", Valid: true}
+	grouped := base
+	grouped.UserGroups = sql.NullString{String: "juno", Valid: true}
+
+	// When: 先写空组，再写 juno 组
+	idEmpty := mustAddRecord(t, s, emptyGroups)
+	idGrouped := mustAddRecord(t, s, grouped)
+
+	// Then: 两条都在（否则按 juno 组查询可见性会永远落空）
+	if idEmpty == idGrouped {
+		t.Fatalf("user_groups 不同的记录不应合并: %d vs %d", idEmpty, idGrouped)
+	}
+	recs, err := s.GetUserRecords(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("want 2 records, got %d", len(recs))
 	}
 }
 

@@ -1061,7 +1061,8 @@
     "path": "/api/v2/joblens/query_services",
     "expect": "json",
     "extra_whitelist": [
-      "last_heartbeat"
+      "last_heartbeat",
+      "last_check"
     ]
   },
   {

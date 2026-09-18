@@ -157,6 +157,8 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
+	// 读取阶段沿用同一假时钟：会话/state 的 TTL 判定依赖 now
+	s2.now = func() time.Time { return fixed }
 
 	// Then: 全部读回一致
 	rec, err := s2.GetRecordByID(ctx, recID)

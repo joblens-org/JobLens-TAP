@@ -22,8 +22,10 @@ type Record struct {
 	CreatedAt        sql.NullString
 }
 
+// created_at 显式 CAST 为 TEXT：该列声明为 TIMESTAMP，驱动会解析成 time.Time，
+// 经 database/sql 赋给 string 时按 RFC3339 字符串化，与 Python dict(row) 的库内原文不一致。
 const recordColumns = `id, owner, jobId, cluster_name, nodeIp, startTime,
-	monitorStartTime, user_groups, created_at`
+	monitorStartTime, user_groups, CAST(created_at AS TEXT) AS created_at`
 
 func scanRecord(row scanner) (*Record, error) {
 	var r Record
@@ -38,31 +40,13 @@ func scanRecord(row scanner) (*Record, error) {
 	return &r, nil
 }
 
-// AddRecord 新增监控记录（幂等）：owner+jobId+cluster_name 已存在则直接返回
-// 既有 id。查重与插入在同一 BEGIN IMMEDIATE 事务内保证原子。
+// AddRecord 新增监控记录：直接 INSERT，不做库层去重；幂等按
+// owner+jobId+cluster_name+user_groups 由调用方（records.Service）判定。
 // 与 Python add_record 的差异：Python 校验 nodeIp/startTime/monitorStartTime
 // 必填，Go 端交由上层校验（DB 约束仅 owner/jobId 非空）。
 func (s *Store) AddRecord(ctx context.Context, rec Record) (int64, error) {
 	var id int64
 	err := s.immTx(ctx, func(conn *sql.Conn) error {
-		var err error
-		if rec.ClusterName.Valid {
-			err = conn.QueryRowContext(ctx, `
-				SELECT id FROM job_monitor_records
-				WHERE owner = ? AND jobId = ? AND cluster_name = ?`,
-				rec.Owner, rec.JobID, rec.ClusterName.String).Scan(&id)
-		} else {
-			err = conn.QueryRowContext(ctx, `
-				SELECT id FROM job_monitor_records
-				WHERE owner = ? AND jobId = ? AND cluster_name IS NULL`,
-				rec.Owner, rec.JobID).Scan(&id)
-		}
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
 		// user_groups 默认空串，对照 Python record.get('user_groups', '')
 		userGroups := rec.UserGroups
 		if !userGroups.Valid {
