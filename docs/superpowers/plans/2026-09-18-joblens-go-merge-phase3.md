@@ -16,6 +16,16 @@
 
 ---
 
+
+> **执行状态（2026-09-18，HTTP 管道层首波落地）**：T1（envelope/脱敏日志）、
+> T6（详情流端点，直连 detail 管线）、T9（auth 13 路由与会话/CSRF 中间件）、
+> T11（cmd/joblens 单体装配 + 冒烟脚本）已完成并提交（`00a9edb`/`14926ea`/`a168c05`/`539944f`）；
+> TAP 数据面与 `cmd/server` 逐条镜像（零改动）；全仓 `go test -race -short ./...` 无回归。
+> **已知遗留（后续任务收口）**：`job_visible_to_user` 403 待 T2/T5 提供作业可见性依赖；
+> pydantic 422 列表形状折叠为字符串（待 T12 difftest 复核是否需逐字段复刻）；
+> VizConfig 暂无 `scalar_source/lookback/detail_records/total_timeout` 字段，T6 暂读同名 env；
+> Agent 面（T8）在 T11 中仅注册空组占位；T2–T5/T7/T8/T10/T12 未开始。
+
 ## 路径合并与优化清单（本阶段核心）
 
 | # | 路径 | 现状调用链（Python） | 合并后（Go 单体） | 对应任务 |
@@ -58,7 +68,7 @@
 - Create: `$TAP/internal/vizapi/envelope.go`、`$TAP/internal/middleware/viz_log.go`
 - Test: `$TAP/internal/vizapi/envelope_test.go`、`$TAP/internal/middleware/viz_log_test.go`
 
-- [ ] **Step 1.1: 写失败测试**
+- [x] **Step 1.1: 写失败测试**
 
 ```go
 func TestEnvelopeThreeForms(t *testing.T) {
@@ -75,8 +85,8 @@ func TestVizLogRedactsTokenPath(t *testing.T) {
 }
 ```
 
-- [ ] **Step 1.2–1.4: 实现** — envelope 三形态与旧 `{status,msg,data}` 的转换规则（前端 adapter 依赖：业务分支 HTTP 200 + `meta.code`）；日志中间件移植 `_redact_token_path`/`_safe_query`/`_safe_response_meta`（`$PY/app/main.py` L67–146），加 `x-request-id`。
-- [ ] **Step 1.5: 提交** — `feat(vizapi): envelope 三形态与脱敏请求日志`
+- [x] **Step 1.2–1.4: 实现**（2026-09-18 完成：envelope 三形态 + zlog 中间件，81+16 测试，含流式响应透传与 x-request-id 回写） — envelope 三形态与旧 `{status,msg,data}` 的转换规则（前端 adapter 依赖：业务分支 HTTP 200 + `meta.code`）；日志中间件移植 `_redact_token_path`/`_safe_query`/`_safe_response_meta`（`$PY/app/main.py` L67–146），加 `x-request-id`。
+- [x] **Step 1.5: 提交** — `feat(vizapi): envelope 三形态与脱敏请求日志`（`00a9edb`）
 
 ---
 
@@ -198,8 +208,8 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 
 **路径合并**：`POST /joblens/job_monitor_data/stream` 直接调用 Phase 2 `detail.SelectedDetailStream`（无 HTTP/NDJSON 中间层）；校验（`ChartRequest`、token、权限）在流开始前完成 → 普通 JSON 错误；流开始后错误 → `error` 帧（`CheckedStreamResponse` 语义）；响应头 `Content-Type: application/x-ndjson`。
 
-- [ ] **Step 6.1: 写失败测试（流前 4xx JSON / 流中 error 帧 / 断连取消）**
-- [ ] **Step 6.2–6.5: 实现**，提交 `feat(vizapi): 详情流路由（直连 detail 管线）`
+- [x] **Step 6.1: 写失败测试（流前 4xx JSON / 流中 error 帧 / 断连取消）**（20 项：401/403/422/429、200 头与帧、流后 error 帧、断连取消）
+- [x] **Step 6.2–6.5: 实现**，提交 `feat(vizapi): 详情流路由（直连 detail 管线）`（`14926ea`；错误体三形状对齐 FastAPI {detail}/CheckedStreamResponse {error}，刻意不复用 envelope err）
 
 ---
 
@@ -242,8 +252,8 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 
 路由：`/auth/mode`、`/auth/me`、`/auth/csrf`、`/auth/logout`、`/auth/external/start|callback`、`/auth/oidc/login|callback`、`/auth/passwd/login`、`/auth/admin/access-codes`（POST/GET）、`revoke`、`/auth/admin/password`（PUT）。中间件：session 解析、CSRF 校验（写方法）、401 重定向契约（`/auth/external/start?next=`）；CORS 禁 `*`。
 
-- [ ] **Step 9.1: 写失败测试（模式分派 + 401 + CSRF 拒绝 + 开放重定向防护）**
-- [ ] **Step 9.2–9.5: 实现**，提交 `feat(vizapi): auth 路由与会话/CSRF 中间件接入`
+- [x] **Step 9.1: 写失败测试（模式分派 + 401 + CSRF 拒绝 + 开放重定向防护）**（13 路由 + 中间件豁免 + CORS 禁 * 均有测试）
+- [x] **Step 9.2–9.5: 实现**，提交 `feat(vizapi): auth 路由与会话/CSRF 中间件接入`（`a168c05`；中间件为收拢实现——legacy 仅 admin 写端点强制 CSRF，已按其语义分派）
 
 ---
 
@@ -267,9 +277,9 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 
 装配顺序：config → cluster（InitialFetch + mappings 校验）→ storage（ES client manager）→ service/handler（TAP 数据面）→ store → auth → scheduler → collectors → detail → viz → vizapi → 三组路由（TAP/前端/Agent）→ 优雅退出。
 
-- [ ] **Step 11.1: 写装配测试**（三组路由注册齐全、启动校验失败即退出、优雅关闭）
-- [ ] **Step 11.2: 实现 + 冒烟脚本**（TAP 面/前端面/Agent 面各 3 条 curl，含 1 条流式）
-- [ ] **Step 11.3: 提交** — `feat(cmd/joblens): 单体装配与冒烟脚本`
+- [x] **Step 11.1: 写装配测试**（三组路由注册齐全、启动校验失败即退出、优雅关闭）（cmd/joblens 1.46s 全绿）
+- [x] **Step 11.2: 实现 + 冒烟脚本**（TAP 面/前端面/Agent 面各 3 条 curl，含 1 条流式）（Agent 面为占位组，脚本对其返回 404 判 FAIL 留待 T8；bash -n 通过）
+- [x] **Step 11.3: 提交** — `feat(cmd/joblens): 单体装配与冒烟脚本`（`539944f`）
 
 ---
 
