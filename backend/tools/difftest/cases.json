@@ -79,7 +79,9 @@
       "cluster": "{cluster}"
     },
     "expect": "json",
-    "sort_arrays": ["data.collectors"]
+    "sort_arrays": [
+      "data.collectors"
+    ]
   },
   {
     "name": "tap-data-raw",
@@ -93,7 +95,9 @@
       "fields": "cpu,mem,host"
     },
     "expect": "json",
-    "extra_whitelist": ["query_time_ms"]
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
   },
   {
     "name": "tap-data-timeseries",
@@ -108,7 +112,9 @@
       "from": "now-1h"
     },
     "expect": "json",
-    "extra_whitelist": ["query_time_ms"]
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
   },
   {
     "name": "tap-data-raw-stream",
@@ -122,7 +128,9 @@
       "page_size": "10"
     },
     "expect": "ndjson",
-    "extra_whitelist": ["query_time_ms"]
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
   },
   {
     "name": "tap-data-timeseries-stream",
@@ -137,7 +145,9 @@
       "from": "now-1h"
     },
     "expect": "ndjson",
-    "extra_whitelist": ["query_time_ms"]
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
   },
   {
     "name": "detail-stream-cpu-1h",
@@ -156,7 +166,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -184,7 +196,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -196,7 +210,9 @@
           "outputs": {
             "job_mem": "resources"
           },
-          "metrics": ["job_mem"],
+          "metrics": [
+            "job_mem"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -224,7 +240,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -252,7 +270,9 @@
           "outputs": {
             "job_io_latency": "fileio"
           },
-          "metrics": ["job_io_latency"],
+          "metrics": [
+            "job_io_latency"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -280,7 +300,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -308,7 +330,9 @@
           "outputs": {
             "job_net": "network"
           },
-          "metrics": ["job_net"],
+          "metrics": [
+            "job_net"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -336,7 +360,9 @@
           "outputs": {
             "job_gpu": "gpu"
           },
-          "metrics": ["job_gpu"],
+          "metrics": [
+            "job_gpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -364,7 +390,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -376,7 +404,9 @@
           "outputs": {
             "job_mem": "resources"
           },
-          "metrics": ["job_mem"],
+          "metrics": [
+            "job_mem"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -388,7 +418,9 @@
           "outputs": {
             "job_net": "network"
           },
-          "metrics": ["job_net"],
+          "metrics": [
+            "job_net"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -400,7 +432,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -412,7 +446,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -424,7 +460,9 @@
           "outputs": {
             "job_gpu": "gpu"
           },
-          "metrics": ["job_gpu"],
+          "metrics": [
+            "job_gpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -452,7 +490,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -464,7 +504,9 @@
           "outputs": {
             "job_mem": "resources"
           },
-          "metrics": ["job_mem"],
+          "metrics": [
+            "job_mem"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -476,7 +518,9 @@
           "outputs": {
             "job_net": "network"
           },
-          "metrics": ["job_net"],
+          "metrics": [
+            "job_net"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -488,7 +532,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -500,7 +546,9 @@
           "outputs": {
             "job_io_latency": "fileio"
           },
-          "metrics": ["job_io_latency"],
+          "metrics": [
+            "job_io_latency"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -512,7 +560,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -524,7 +574,9 @@
           "outputs": {
             "job_gpu": "gpu"
           },
-          "metrics": ["job_gpu"],
+          "metrics": [
+            "job_gpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -536,7 +588,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -548,7 +602,9 @@
           "outputs": {
             "job_mem": "resources"
           },
-          "metrics": ["job_mem"],
+          "metrics": [
+            "job_mem"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -560,7 +616,9 @@
           "outputs": {
             "job_net": "network"
           },
-          "metrics": ["job_net"],
+          "metrics": [
+            "job_net"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -572,7 +630,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -584,7 +644,9 @@
           "outputs": {
             "job_io_latency": "fileio"
           },
-          "metrics": ["job_io_latency"],
+          "metrics": [
+            "job_io_latency"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -596,7 +658,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -608,7 +672,9 @@
           "outputs": {
             "job_gpu": "gpu"
           },
-          "metrics": ["job_gpu"],
+          "metrics": [
+            "job_gpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -620,7 +686,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -632,7 +700,9 @@
           "outputs": {
             "job_mem": "resources"
           },
-          "metrics": ["job_mem"],
+          "metrics": [
+            "job_mem"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -644,7 +714,9 @@
           "outputs": {
             "job_net": "network"
           },
-          "metrics": ["job_net"],
+          "metrics": [
+            "job_net"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -656,7 +728,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -668,7 +742,9 @@
           "outputs": {
             "job_io_latency": "fileio"
           },
-          "metrics": ["job_io_latency"],
+          "metrics": [
+            "job_io_latency"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -680,7 +756,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -708,7 +786,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T09:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -736,7 +816,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T08:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -764,7 +846,9 @@
           "outputs": {
             "job_fsmeta": "fsmetadata"
           },
-          "metrics": ["job_fsmeta"],
+          "metrics": [
+            "job_fsmeta"
+          ],
           "from": "2026-09-17T05:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -792,7 +876,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -820,7 +906,9 @@
           "outputs": {
             "job_io": "fileio"
           },
-          "metrics": ["job_io"],
+          "metrics": [
+            "job_io"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "raw"
@@ -846,7 +934,9 @@
           "outputs": {
             "job_cpu": "resources"
           },
-          "metrics": ["job_cpu"],
+          "metrics": [
+            "job_cpu"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "bucket",
@@ -874,7 +964,9 @@
           "outputs": {
             "job_io_latency": "fileio"
           },
-          "metrics": ["job_io_latency"],
+          "metrics": [
+            "job_io_latency"
+          ],
           "from": "2026-09-17T10:00:00+08:00",
           "to": "2026-09-17T11:00:00+08:00",
           "mode": "auto",
@@ -895,7 +987,10 @@
       "cluster_name": "{cluster}",
       "start_time": "2026-09-17T10:00:00+08:00",
       "end_time": "2026-09-17T11:00:00+08:00",
-      "outputs": ["job_cpu", "job_mem"],
+      "outputs": [
+        "job_cpu",
+        "job_mem"
+      ],
       "max_points": 100
     },
     "expect": "ndjson"
@@ -910,10 +1005,129 @@
       "cluster_name": "{cluster}",
       "start_time": "2026-09-17T10:00:00+08:00",
       "end_time": "2026-09-17T11:00:00+08:00",
-      "sections": ["resources", "network"],
-      "outputs": ["job_cpu", "job_net"],
+      "sections": [
+        "resources",
+        "network"
+      ],
+      "outputs": [
+        "job_cpu",
+        "job_net"
+      ],
       "max_points": 100
     },
     "expect": "ndjson"
+  },
+  {
+    "name": "frontend-query-clusters",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_clusters",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-user-groups",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/user_groups",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-query-services",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_services",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-joblens-es-health",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/es_health",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-joblens-ready",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/ready",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-is-recorded",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/is_recorded",
+    "expect": "json",
+    "query": {
+      "job_id": "{job}",
+      "cluster_name": "{cluster}"
+    }
+  },
+  {
+    "name": "frontend-user-records",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/user_records",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-job-is-exist",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_is_exist",
+    "expect": "json",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}"
+    }
+  },
+  {
+    "name": "frontend-dashboards-list",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/dashboards",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-dashboard-get",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/dashboards/difftest-probe",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-collectors",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/collectors",
+    "expect": "json"
+  },
+  {
+    "name": "agent-guide",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/agent/{token}/guide",
+    "expect": "json"
+  },
+  {
+    "name": "agent-data-intro",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/docs/data-intro",
+    "expect": "json"
+  },
+  {
+    "name": "agent-data-intro-version",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/docs/data-intro/version",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-auth-mode",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/auth/mode",
+    "expect": "json"
   }
 ]
