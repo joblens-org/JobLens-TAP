@@ -90,11 +90,11 @@ func TestApplySortPathsAfterWhitelist(t *testing.T) {
 
 // 单元级：非 map 帧根 / 空路径段 → 直接返回不 panic。
 func TestApplySortPathsEdgeCases(t *testing.T) {
-	ApplySortPaths([]any{1, 2}, []string{"a.b"})       // 帧根是数组
-	ApplySortPaths("scalar", []string{"a"})           // 帧根是标量
-	ApplySortPaths(nil, []string{"a"})                // 帧根是 null
+	ApplySortPaths([]any{1, 2}, []string{"a.b"})        // 帧根是数组
+	ApplySortPaths("scalar", []string{"a"})             // 帧根是标量
+	ApplySortPaths(nil, []string{"a"})                  // 帧根是 null
 	ApplySortPaths(map[string]any{}, []string{"", "x"}) // 空路径段
-	ApplySortPaths(map[string]any{}, nil)             // 无路径
+	ApplySortPaths(map[string]any{}, nil)               // 无路径
 }
 
 func TestCanonicalJSONNotTruncated(t *testing.T) {

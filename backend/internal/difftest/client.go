@@ -80,4 +80,3 @@ func (c Case) ExpectContentType() string {
 	}
 	return "application/json"
 }
-

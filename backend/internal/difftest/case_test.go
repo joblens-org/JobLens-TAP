@@ -48,12 +48,12 @@ func TestLoadCasesDefaultsAndInvalid(t *testing.T) {
 	}
 
 	for name, content := range map[string]string{
-		"bad-json":    `[{`,
+		"bad-json":     `[{`,
 		"missing-name": `[{"path":"/p"}]`,
-		"dup-name":    `[{"name":"a","path":"/p"},{"name":"a","path":"/q"}]`,
-		"bad-path":    `[{"name":"a","path":"p"}]`,
-		"bad-expect":  `[{"name":"a","path":"/p","expect":"xml"}]`,
-		"bad-method":  `[{"name":"a","path":"/p","method":"DELETE"}]`,
+		"dup-name":     `[{"name":"a","path":"/p"},{"name":"a","path":"/q"}]`,
+		"bad-path":     `[{"name":"a","path":"p"}]`,
+		"bad-expect":   `[{"name":"a","path":"/p","expect":"xml"}]`,
+		"bad-method":   `[{"name":"a","path":"/p","method":"DELETE"}]`,
 	} {
 		if _, err := LoadCases(writeCases(t, content)); err == nil {
 			t.Errorf("%s: 期望报错，实际通过", name)
@@ -68,10 +68,10 @@ func TestLoadCasesDefaultsAndInvalid(t *testing.T) {
 func TestExpand(t *testing.T) {
 	vars := map[string]string{"token": "tk-1", "job": "172.0"}
 	c := Case{
-		Name:   "e",
-		Path:   "/api/v2/share/{token}",
-		Query:  map[string]string{"job": "{job}", "cluster": "{cluster}"},
-		Body:   []byte(`{"job":"{job}"}`),
+		Name:  "e",
+		Path:  "/api/v2/share/{token}",
+		Query: map[string]string{"job": "{job}", "cluster": "{cluster}"},
+		Body:  []byte(`{"job":"{job}"}`),
 	}
 
 	// cluster 缺失 → 不展开
