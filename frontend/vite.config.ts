@@ -31,6 +31,19 @@ export default defineConfig(({ mode }) => {
         '/auth': {
           target: backendProxyTarget,
           changeOrigin: true
+        },
+        // 前端 SITE_BASE=/joblens/ 时请求走带前缀路径；生产由 nginx
+        // 重写前缀后反代（nginx/container.conf 的 /joblens/auth、/joblens/api/v2），
+        // dev 缺这两条会落到 SPA fallback（HTML）→ 鉴权初始化 503。
+        '/joblens/auth': {
+          target: backendProxyTarget,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/joblens/, '')
+        },
+        '/joblens/api': {
+          target: backendProxyTarget,
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/joblens/, '')
         }
       }
     },
