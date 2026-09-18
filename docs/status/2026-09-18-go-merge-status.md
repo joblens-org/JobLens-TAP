@@ -263,6 +263,10 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 - 命令改用 `sh -c`（登录 shell 的 `/etc/profile` 会重置 PATH、丢掉 `/usr/local/go/bin`），并显式 `GOPATH=/tmp/go`、`GOPROXY=https://goproxy.cn,direct`、`GOSUMDB=sum.golang.google.cn`；本地与 82.24 均以该命令验证 `go vet ./... && go test ./...`。
 - **移除 `test-python`**（legacy Python 测试移出 CI，仅本地对拍保留）；`build-backend-image` 的 `needs` 同步调整。
 - 新增单体镜像 `backend/deployments/Dockerfile.joblens`（`golang:1.27-alpine` 构建 `./cmd/joblens` + `almalinux:9` 运行，`167bec6`）；已推送至 `origin`（`code.ihep.ac.cn:wangzhenyuan/JobLensSpectra`）。
+- **首次真实跑出的两个新问题（已修）**：
+  1. `internal/handler` 的 `TestRawPostResumePreservesLargeSnapshot` 在 CI 抖动失败（`expired status=410 searches=8`）：内层流的上游**异步预取**（`startPITPrefetch`，P0-2 特性）可能有在途 `_search` 落在测试采样之后，属测试与服务端预取的竞态。修法（测试侧，不动 TAP 数据面）：假 ES 增加在途计数，采样搜索基线前等待收敛（`a0db6e9`）；`-count=20` 与整包/全量均稳定。
+  2. `build-*-image` 的 `docker login` 因 `TARGET_REGISTRY_USER` 为空失败：为构建/推送与部署触发加凭据守卫，缺失时打印 SKIP 并 `exit 0`（流水线不再因缺凭据变红），配置后自动恢复（`e387f36`）。
+- **验证方式更正**：此前本地/82.24 的「验证」用了 `go test ... | tail`，管道会吞掉退出码 → 实际未校验失败。本轮改为记录**真实退出码**执行：本地与 82.24（runner 检出目录、`golang:1.27-alpine`）均 `go vet ./... && go test ./...` 退出码 0、23 包 ok、0 FAIL。
 
 ### 8.3 82.26 手动栈（与既有 dev 栈并存）
 

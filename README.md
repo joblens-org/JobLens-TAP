@@ -47,6 +47,7 @@ docker compose build && docker compose up -d
 - `build-backend-image`：`legacy/backend/Dockerfile` → `dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend`（过渡期 Python 镜像/回滚用）
 - `build-frontend-image`：`frontend/Dockerfile` → `.../joblens-visualisation-frontend`
 - `trigger-deploy-pipeline`：main 分支触发部署项目（需配置 `TARGET_REGISTRY_USER/PASSWORD`、`GITLAB_URL/GITLAB_PROJECT_ID/GITLAB_TOKEN`）
+- **镜像/部署凭据**：`build-backend-image` / `build-frontend-image` / `trigger-deploy-pipeline` 在未配置 masked 变量 `TARGET_REGISTRY_USER` / `TARGET_REGISTRY_PASSWORD` 时会打印 SKIP 并跳过（流水线保持绿）；在项目 CI/CD Variables 配好这两个变量后自动恢复构建、推送与部署触发。
 - **runner 前置**：CI 在 `htcondor01`（82.24）用 `docker run` 执行，且内网无法直连 Docker Hub → 所需镜像必须已在 runner 本地存在，否则镜像拉取超时失败。当前已具备：`golang:1.27-alpine`、`node:20-alpine`、`nginx:1.27-alpine`、`almalinux:9.8`。新增镜像用 `docker save <img> | ssh <runner> docker load` 同步。
 - **单体镜像**：`backend/deployments/Dockerfile.joblens`（`golang:1.27-alpine` 构建 `./cmd/joblens` + `almalinux:9` 运行），构建：`cd backend && docker build -f deployments/Dockerfile.joblens -t joblens-spectra:dev-go .`
 
