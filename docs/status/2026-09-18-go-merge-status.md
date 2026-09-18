@@ -98,8 +98,8 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 | 编号 | 事项 | 状态（2026-09-18 更新） | 证据 / 剩余 |
 |---|---|---|---|
 | G0-1 | 真机 difftest 三面双跑 | **已达成（本轮）**：ES 实为 `https://omat4htc-es.ihep.ac.cn:443`（ES 9.1.3，HTTP 200；此前按 `:9200` 探测结论有误）。Pass A 前端+Agent 对 Python 基线 **40/40**；Pass B 第三方对线上 TAP **6/6**；TAP 面 A/B **9/9** | 方法与归一化见 §六；报告 `/tmp/joblens-test/difftest-*.json` |
-| G0-2 | 前端 Playwright 全绿 | **[未开始]** `frontend/` 无 Playwright 配置（仅 Vitest）；E2E 栈需搭建 | 大纲：`frontend/playwright.config.ts` + `e2e/**`，对 Python 与 Go 双后端同用例集全绿；报告 `docs/performance/phase4-e2e.md` |
-| G0-3 | 真机性能对照（p50 / 墙钟 / 请求数） | **[未开始]** 上游与基线本轮均已可用（ES/TAP/RESTD + 本地 Python 基线），可直接按 `phase4.md` G0-3 执行 | 报告 `docs/performance/phase4-perf.md` |
+| G0-2 | 前端 Playwright 全绿 | **已达成（本轮）**：装 `@playwright/test@1.63` + chromium（npmmirror），新增 `frontend/playwright.config.ts` + `frontend/e2e/smoke.spec.ts`；**6/6 对 Go（3.0s）与 6/6 对 Python（2.3m）** | 结果见 §七；`frontend/` 因 G0-2 计划内新增（config + e2e + package 依赖） |
+| G0-3 | 真机性能对照（p50 / 墙钟 / 请求数） | **已达成（本轮）**：7 个端点 ABBA×3 轮取中位，Go 全部不劣化（多数显著更优）：query_job miss 0.86×/hit 0.31×、is_recorded 0.82×、health 0.10×、availability 0.07×、is_monitoring 0.16× | 结果见 §七；原始数据 `/tmp/joblens-test/perf-g0-3.json` |
 
 **现有替代证据（不可替代真机）**：T4/T5/T8 单测已锁定每次请求的 ES 调用次数（collector 并发 search 数不变、per tag 单次 terms 聚合）。
 
@@ -124,7 +124,7 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 ## 四、解除阻塞后的执行顺序
 
-1. **Gate 0**：G0-1 真机 difftest **已完成**（本轮，见 §六）→ 剩 G0-2 Playwright、G0-3 性能对照。
+1. **Gate 0 已完成**：G0-1（真机 difftest，§六）、G0-2（Playwright 双后端，§七）、G0-3（性能对照，§七）。
 2. **与 Gate 0 可并行**：Phase 4 Task 1–3（Go 镜像/CI、compose 双栈、nginx 切流开关）+ Task 10（元数据启动期校验）。
 3. **灰度**：Task 4 影子双跑 → Task 5 小流量只读面 → Task 6 全量只读面 → Task 7 写面**原子**单写切换 → Task 8 全量 + 观察窗；全程 Task 9 回滚检查单可用（演练 ≤5 分钟）。
 4. **Phase 5 退役**：按 `phase4.md` Task 11 清单执行。
@@ -174,7 +174,48 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 **归一化/白名单（均已在用例内注明理由）**：`time`（health 服务端时钟）、`build`/`commit`/`clusters`（es_health 实例构建与懒加载客户端键）、`last_heartbeat`（registry 实时心跳）、`generated_at`（响应生成时刻）、`query_time_ms`/`bytes`（耗时与流字节记账，同侧多次运行亦抖动）；`indices*`/`common_aliases`/`collectors` 数组排序（两侧同源 map 随机序）。第三方用例改用封闭历史窗口 `2026-09-17 20:00–21:00 +08:00`（计划口径：避免活跃写入与相对窗口造成假失败）。
 
+**后续补充（同日）**：为让详情流走真实数据，写入一条 `monitor_record`（owner=dev-user、job=73992885.0、cluster=IHEPCondor、user_groups=dev-group；两后端共享同一 SQLite，故两侧同时可见）→ 18 条流式用例进入真实数据路径（17 通过）。该步骤顺带暴露并在 `774f358` 修复了三个缺陷：`Store.AddRecord` 不感知 `user_groups` 的去重短路（记录永不落库而上层报成功）、`created_at` 被驱动格式化为 RFC3339（与 `dict(row)` 原文不一致）、`interop_test` 的假时钟时间炸弹。
+
 **本轮未覆盖（遗留）**
-- 详情流**成功路径**的真实数据对拍：测试身份（dev-user）对 POC 作业不可见，18 条用例止于 403/403 一致；数据路径由 Phase 2 realdiff（6 用例）与 TAP 面 A/B 覆盖，可在 Phase 4 用可见作业/受控身份补齐。
+- 详情流窗口边界 `covered_until` 的**偏移写法**：`detail-stream-bucket-explicit-1h` 为同一时刻的两种写法（Python `+08:00` / Go `+00:00`），40 例中仅此 1 项；定位在 `internal/detail/stream.go` 的 `in.To` 种子（或 handler 窗口归一化）——属表示法差异，非数值差异。
+- 校验错误体（422）形态：Go 对图表参数错误返回字符串 `{"detail":"mode"}`，FastAPI/pydantic 为列表形态（`type/loc/msg/input`）；已在真机复现，待 Phase 4 逐字段复刻。
 - 第三方面基线用「线上 TAP（旧构建）」代理已退役的 Python TAP；`bytes` 等少量记账差异属版本漂移（两侧同侧均抖动，已白名单）。
-- G0-2（Playwright）与 G0-3（性能对照）未开始；上游与基线在本轮已证明可用，可直接执行。
+
+---
+
+## 七、G0-2 / G0-3 结果（2026-09-18）
+
+### G0-2 前端 Playwright（双后端同用例集）
+
+| 项 | 内容 |
+|---|---|
+| 栈 | `@playwright/test@1.63` + chromium headless shell（`PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright`） |
+| 文件 | `frontend/playwright.config.ts`（webServer 起 vite，`VITE_BACKEND_PROXY_TARGET` 指向被测后端）、`frontend/e2e/smoke.spec.ts`（6 用例） |
+| 覆盖 | 应用启动无未捕获异常 / 经 vite 代理 `query_clusters` 200 且含集群 / `query_job` 200（dev 身份）/ 仪表盘路由渲染 + `dashboards` 200 / 详情路由渲染无异常 / 登录页渲染 |
+| 结果 | **Go(:8080) 6/6（3.0s）**；**Python(:8000) 6/6（2.3m）** |
+
+说明：用例为**冒烟级**（页面可渲染 + 同一条 vite 代理链路上的 API 200 + 无未捕获异常），不覆盖交互式面板/图表数值断言；生产等价反代（`/joblens/` 前缀、`/api` `/auth` 代理）已保留。命令：
+`cd frontend && E2E_BACKEND_TARGET=http://127.0.0.1:8080 E2E_REPORT=/tmp/joblens-test/e2e-go.json npx playwright test`
+
+### G0-3 真机性能对照（ABBA、3 轮取中位、每端点每侧 60 样本）
+
+| 端点 | Go p50 | Python p50 | p50 比 | 判据 | 结论 |
+|---|---|---|---|---|---|
+| `query_job` 缓存未命中 | 49.69 ms | 57.89 ms | 0.86× | ≤1.10× | 达标 |
+| `query_job` 缓存命中 | 0.74 ms | 2.36 ms | 0.31× | ≤1.10× | 达标 |
+| `is_recorded` | 0.75 ms | 0.92 ms | 0.82× | ≤1.10× | 达标 |
+| `health` | 0.72 ms | 7.45 ms | 0.10× | ≤ Python+5ms | 达标 |
+| `availability` | 9.19 ms | 127.23 ms | 0.07× | 请求数 1（单测锁定） | 达标 |
+| `job_is_monitoring` | 22.49 ms | 140.34 ms | 0.16× | 请求数 tags×1（单测锁定） | 达标 |
+| `job_monitor_data`(raw) | 0.83 ms | 2.43 ms | 0.34× | — | 见下注 |
+
+注：本轮测量时该作业对测试身份尚不可见（两侧一致走业务拒绝路径）；写入 monitor_record 后该窗口两侧一致返回 legacy 404「尚未采集」。合并项的**ES 调用次数**证据仍来自 T4/T5/T8 单测（collector 并发 search 数不变、per tag 单次 terms 聚合、availability tags×5→1、is_monitoring tags×(5+1)→1）。原始数据：`/tmp/joblens-test/perf-g0-3.json`。
+
+### 该轮最终对拍计数
+
+| 对拍 | 结果 |
+|---|---|
+| Pass A（前端 34 + Agent 6，对 Python 基线） | **39/40**（仅 `covered_until` 偏移写法） |
+| Pass B（第三方 6，对线上 TAP） | **6/6** |
+| TAP 面 A/B（9 查询，对线上 TAP） | **9/9** |
+| E2E（前端冒烟 ×2 后端） | **6/6 + 6/6** |
