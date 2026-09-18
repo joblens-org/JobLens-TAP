@@ -337,7 +337,7 @@ type RecordStream interface {
 - [x] `service.StreamRawInProc`（多分支版）；`detail.RecordStream`（多分支共享 PIT、取消释放；并发采用 channel-1 预取而非 errgroup）
 - [x] 单测：10 消息 + 中途取消；多分支页预算分配；PIT 生命周期（open 1 次/close 1 次）（`-race` 全绿：service 4 用例 + detail 5 用例）
 - [x] 提交：`feat(service): 进程内流与多分支 PIT`（实际拆分见 phase2 计划 Task 6 注记）
-- 遗留（Task 6 内、P2-1 外）：单层预算、多 tag 并行车道、真实 ES 对拍（Task 9/10/12）；多 tag 用例为 fake ES 层，生产对拍待 Task 12
+- 遗留（Task 6 内、P2-1 外）：**单层预算已接入（2026-09-18，`service.StreamBudget` + `detail.Admission` + `JOBLENS_STREAM_*` 配置，契约 §7）**；多 tag 并行车道（Task 10）、真实 ES 对拍（Task 12）待做；多 tag 用例为 fake ES 层，生产对拍待 Task 12
 
 ### P2-2 detail 管线（协议/预算/桶/稀疏/编排）
 

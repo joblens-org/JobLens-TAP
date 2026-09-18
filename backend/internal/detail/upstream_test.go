@@ -205,3 +205,93 @@ func TestMessagesOpenerErrorPropagates(t *testing.T) {
 		t.Fatalf("err=%v, want opener error", gotErr)
 	}
 }
+
+func TestMessagesAdmissionRejectedSkipsPager(t *testing.T) {
+	limited := NewAdmission(AdmissionLimits{Total: 1, Agent: 8, Subject: 8, Cluster: 8})
+	id := QueryIdentity{Subject: "u1", Cluster: "c1", Lane: LaneDetail}
+	if err := limited.Enter(id); err != nil {
+		t.Fatalf("pre-enter: %v", err)
+	}
+	defer limited.Leave(id)
+
+	opener := &fakeOpener{pager: &fakePager{}}
+	rs := NewRecordStreamWithOpener(opener, UpstreamConfig{ClusterRef: "c1", Job: "j1", Admission: limited, Identity: id})
+
+	var gotErr error
+	for _, err := range rs.Messages(context.Background(), twoBranches()) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+	}
+	var qe *service.QueryError
+	if !errors.As(gotErr, &qe) || qe.Status != service.StatusTooManyRequests || qe.Kind != "AdmissionError" {
+		t.Fatalf("err=%v, want 429 AdmissionError", gotErr)
+	}
+	if opener.calls != 0 {
+		t.Fatalf("pager opened despite admission rejection: calls=%d", opener.calls)
+	}
+}
+
+func TestMessagesAdmissionReleasedOnEarlyExit(t *testing.T) {
+	a := NewAdmission(AdmissionLimits{Total: 1, Agent: 8, Subject: 8, Cluster: 8})
+	pager := &fakePager{steps: []pagerStep{{branchID: "b1", records: []model.Record{rec("t1")}}}}
+	rs := NewRecordStreamWithOpener(&fakeOpener{pager: pager}, UpstreamConfig{
+		ClusterRef: "c1", Job: "j1", Admission: a, Identity: QueryIdentity{Subject: "u1", Cluster: "c1", Lane: LaneDetail},
+	})
+
+	for ev, err := range rs.Messages(context.Background(), twoBranches()) {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if ev.Done != nil {
+			t.Fatal("done must not be reached after early exit")
+		}
+		break
+	}
+	probe := QueryIdentity{Subject: "u1", Cluster: "c1", Lane: LaneDetail}
+	if err := a.Enter(probe); err != nil {
+		t.Fatalf("admission slot not released: %v", err)
+	}
+	a.Leave(probe)
+}
+
+func TestMessagesPassesBudgetToOpener(t *testing.T) {
+	opener := &fakeOpener{pager: &fakePager{}}
+	rs := NewRecordStreamWithOpener(opener, UpstreamConfig{
+		ClusterRef: "c1", Job: "j1",
+		Budget: service.StreamBudget{MaxRecords: 7, MaxBytes: 99},
+	})
+	for _, err := range rs.Messages(context.Background(), twoBranches()) {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if opener.gotOpts.Budget.MaxRecords != 7 || opener.gotOpts.Budget.MaxBytes != 99 {
+		t.Fatalf("budget not propagated: %+v", opener.gotOpts.Budget)
+	}
+}
+
+func TestMessagesBudgetErrorPropagates(t *testing.T) {
+	budgetErr := service.NewQueryError(service.StatusBadGateway, "logical_request_budget", "over")
+	pager := &fakePager{steps: []pagerStep{
+		{branchID: "b1", records: []model.Record{rec("t1")}},
+		{err: budgetErr},
+	}}
+	rs := NewRecordStreamWithOpener(&fakeOpener{pager: pager}, UpstreamConfig{ClusterRef: "c1", Job: "j1"})
+
+	var gotErr error
+	for _, err := range rs.Messages(context.Background(), twoBranches()) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+	}
+	var qe *service.QueryError
+	if !errors.As(gotErr, &qe) || qe.Kind != "logical_request_budget" {
+		t.Fatalf("err=%v, want logical_request_budget", gotErr)
+	}
+	if pager.closes != 1 {
+		t.Fatalf("pager not released after budget error: closes=%d", pager.closes)
+	}
+}

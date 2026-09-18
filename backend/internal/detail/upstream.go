@@ -70,6 +70,11 @@ type UpstreamConfig struct {
 	ClusterRef  string
 	Job         string
 	Concurrency int
+	// Budget 单层拉取预算（跨分支共享）；零值不限。
+	Budget service.StreamBudget
+	// Admission/Identity 并发准入（可选；Identity.Cluster 为空时按 ClusterRef 计数）。
+	Admission *Admission
+	Identity  QueryIdentity
 }
 
 // ServiceRecordStream 基于 service 共享 PIT 的 RecordStream 实现。
@@ -99,6 +104,16 @@ func (o queryServiceOpener) OpenPager(ctx context.Context, clusterRef string, sp
 
 func (s *ServiceRecordStream) Messages(ctx context.Context, branches []BranchPlan) iter.Seq2[BranchEvent, error] {
 	return func(yield func(BranchEvent, error) bool) {
+		identity := s.cfg.Identity
+		if identity.Cluster == "" {
+			identity.Cluster = s.cfg.ClusterRef
+		}
+		if err := s.cfg.Admission.Enter(identity); err != nil {
+			yield(BranchEvent{}, err)
+			return
+		}
+		defer s.cfg.Admission.Leave(identity)
+
 		specs := make([]service.BranchSpec, 0, len(branches))
 		planByID := make(map[string]BranchPlan, len(branches))
 		for _, b := range branches {
@@ -120,7 +135,10 @@ func (s *ServiceRecordStream) Messages(ctx context.Context, branches []BranchPla
 			yield(BranchEvent{Done: &StreamDone{Complete: true, StopReason: "exhausted"}}, nil)
 			return
 		}
-		pager, err := s.opener.OpenPager(ctx, s.cfg.ClusterRef, specs, service.SharedPITOptions{Concurrency: s.cfg.Concurrency})
+		pager, err := s.opener.OpenPager(ctx, s.cfg.ClusterRef, specs, service.SharedPITOptions{
+			Concurrency: s.cfg.Concurrency,
+			Budget:      s.cfg.Budget,
+		})
 		if err != nil {
 			yield(BranchEvent{}, err)
 			return

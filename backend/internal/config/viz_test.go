@@ -502,3 +502,57 @@ func TestVizConfigEmptyEnvFallsBackToDefault(t *testing.T) {
 		t.Errorf("SessionTTL=%v want 28800s", cfg.Viz.SessionTTL)
 	}
 }
+
+// TestVizConfigStreamBudgetDefaultsAndOverrides 对齐 legacy StreamSettings 默认值：
+// max_bytes=128MiB、max_records=100000、branch_concurrency=3、准入 12/8/2/10。
+func TestVizConfigStreamBudgetDefaultsAndOverrides(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := cfg.Viz
+	if v.StreamMaxBytes != 134217728 || v.StreamMaxRecords != 100000 || v.StreamBranchConcurrency != 3 {
+		t.Errorf("stream defaults: bytes=%d records=%d concurrency=%d", v.StreamMaxBytes, v.StreamMaxRecords, v.StreamBranchConcurrency)
+	}
+	if v.StreamAdmissionTotal != 12 || v.StreamAdmissionAgent != 8 || v.StreamAdmissionSubject != 2 || v.StreamAdmissionCluster != 10 {
+		t.Errorf("admission defaults: %d/%d/%d/%d", v.StreamAdmissionTotal, v.StreamAdmissionAgent, v.StreamAdmissionSubject, v.StreamAdmissionCluster)
+	}
+
+	t.Setenv("JOBLENS_STREAM_MAX_BYTES", "1024")
+	t.Setenv("JOBLENS_STREAM_MAX_RECORDS", "50")
+	t.Setenv("JOBLENS_STREAM_BRANCH_CONCURRENCY", "5")
+	t.Setenv("JOBLENS_STREAM_TOTAL", "4")
+	t.Setenv("JOBLENS_STREAM_AGENT", "3")
+	t.Setenv("JOBLENS_STREAM_SUBJECT", "1")
+	t.Setenv("JOBLENS_STREAM_CLUSTER", "2")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v = cfg.Viz
+	if v.StreamMaxBytes != 1024 || v.StreamMaxRecords != 50 || v.StreamBranchConcurrency != 5 {
+		t.Errorf("stream overrides: bytes=%d records=%d concurrency=%d", v.StreamMaxBytes, v.StreamMaxRecords, v.StreamBranchConcurrency)
+	}
+	if v.StreamAdmissionTotal != 4 || v.StreamAdmissionAgent != 3 || v.StreamAdmissionSubject != 1 || v.StreamAdmissionCluster != 2 {
+		t.Errorf("admission overrides: %d/%d/%d/%d", v.StreamAdmissionTotal, v.StreamAdmissionAgent, v.StreamAdmissionSubject, v.StreamAdmissionCluster)
+	}
+}
+
+func TestVizConfigStreamBudgetValidation(t *testing.T) {
+	t.Setenv("JOBLENS_STREAM_MAX_RECORDS", "0")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "JOBLENS_STREAM_MAX_RECORDS") {
+		t.Fatalf("want JOBLENS_STREAM_MAX_RECORDS error, got %v", err)
+	}
+
+	t.Setenv("JOBLENS_STREAM_MAX_RECORDS", "100000")
+	t.Setenv("JOBLENS_STREAM_BRANCH_CONCURRENCY", "9")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "JOBLENS_STREAM_BRANCH_CONCURRENCY") {
+		t.Fatalf("want JOBLENS_STREAM_BRANCH_CONCURRENCY error (le=8), got %v", err)
+	}
+
+	t.Setenv("JOBLENS_STREAM_BRANCH_CONCURRENCY", "3")
+	t.Setenv("JOBLENS_STREAM_MAX_BYTES", "-1")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "JOBLENS_STREAM_MAX_BYTES") {
+		t.Fatalf("want JOBLENS_STREAM_MAX_BYTES error, got %v", err)
+	}
+}

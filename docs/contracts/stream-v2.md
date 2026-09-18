@@ -154,6 +154,21 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | `aggregated_incomplete` / `aggregated_plan_incomplete` | timeseries 分支上游不完整/计划缺失 | services/detail_timeseries.py:113-114, 132-133 |
 | 上游 error kind 原样透传 | 分支 Error 是终态，触发兄弟分支取消 | services/detail_timeseries.py:108-109；services/detail_collectors.py:160 |
 
+**单层拉取预算与准入（Phase 2 Task 6/9 增补，2026-09-18）**
+
+原 viz lease 记账（每逻辑请求共享）与 TAP 流预算（每 HTTP 流独立、超限 `truncated=true`）合并为**一层**：同一逻辑流（详情流的全部 collector 分支）共享同一套记录/字节配额，超限即终止（error 帧语义），不再有部分数据形态。
+
+| 预算 | 冻结值/上限 | 超限错误码 | 引用 |
+|---|---|---|---|
+| 拉取记录 `JOBLENS_STREAM_MAX_RECORDS` | 100 000（跨分支共享） | `logical_request_budget` | backend/internal/service/budget.go；tap/stream_client.py:119-120 |
+| 拉取字节 `JOBLENS_STREAM_MAX_BYTES` | 128 MiB（跨分支共享） | `logical_request_budget` | 同上；tap/stream_config.py:16 |
+| 分支并发 `JOBLENS_STREAM_BRANCH_CONCURRENCY` | 3（1..8，不超限即不报错） | — | backend/internal/service/stream_shared_pit.go |
+| 并发流准入 `JOBLENS_STREAM_{TOTAL,AGENT,SUBJECT,CLUSTER}` | 12 / 8 / 2 / 10 | `AdmissionError`（未开始 → HTTP 429 + `Retry-After: 2`） | backend/internal/detail/admission.go；tap/stream_budget.py:21-53 |
+
+- 字节记账口径：Go 进程内路径按 ES 响应体字节（`SearchResult.RawBytes`）；Python 按编码后 NDJSON 消息字节（`len(encode(message))`）。两者为不同可观测量，阈值语义一致（difftest 白名单需覆盖该差异）。
+- 记录记账：逐页累计、页级检查；超限页不交付（与 Python 在消息处 raise 后丢弃该批一致）。
+- 准入维度：agent 车道在 subject/cluster 维度各保留 1 个交互余量（`bulk` 语义）；cluster 按原始逗号切分计数（不做空白归一化，与 legacy 一致）。
+
 ## 8. 记录切分与补丁打包
 
 | 机制 | 规则 | 引用 |

@@ -338,7 +338,7 @@ func TestSharedPITMultiTagSingleSnapshot(t *testing.T) {
 }
 ```
 
-- [x] **Step 6.2–6.5: 实现并通过**（`-race`）— **P2-1 范围完成（2026-09-18）**：每分支 goroutine 并发预取（channel-1，与 TAP `startPITPrefetch` 同模式）、取消释放（ctx/提前退出 → PIT 恰好关闭一次）、多 tag 单快照（fake ES 层）、`FullRange` 字段、`BranchSpec` 正式化、`StreamRawInProc` 多分支版、`detail.RecordStream` 骨架与适配；决策写入 `docs/contracts/stream-v2.md` §12（方案 A：按 cluster_name 单 PIT、routing 空）。**未完成项（P2-1 外）**：单层预算（归 Task 9 预算体系）、多 tag 并行车道（归 Task 10 aggregation）、真实 ES routing 对比与 ≥2 tag 生产对拍（Task 12）；并发调度未用 `errgroup`（改用 channel-1 预取模式）。提交：`perf(service): 共享 PIT 并发预取与取消释放` + `feat(detail): 进程内上游 RecordStream 骨架`
+- [x] **Step 6.2–6.5: 实现并通过**（`-race`）— **P2-1 范围完成（2026-09-18）**：每分支 goroutine 并发预取（channel-1，与 TAP `startPITPrefetch` 同模式）、取消释放（ctx/提前退出 → PIT 恰好关闭一次）、多 tag 单快照（fake ES 层）、`FullRange` 字段、`BranchSpec` 正式化、`StreamRawInProc` 多分支版、`detail.RecordStream` 骨架与适配；决策写入 `docs/contracts/stream-v2.md` §12（方案 A：按 cluster_name 单 PIT、routing 空）。**单层预算已于 2026-09-18 接入**（`service.StreamBudget` + `detail.Admission`，见 Task 9 执行注记）。**剩余未完成项**：多 tag 并行车道（归 Task 10 aggregation）、真实 ES routing 对比与 ≥2 tag 生产对拍（Task 12）；并发调度未用 `errgroup`（改用 channel-1 预取模式）。提交：`perf(service): 共享 PIT 并发预取与取消释放` + `feat(detail): 进程内上游 RecordStream 骨架`
 
 ---
 
@@ -425,6 +425,15 @@ func TestPipelineStateBudgetErrorOnHugeDetail(t *testing.T) { /* 超限 → deta
 
 - [ ] **Step 9.1: 写失败测试（done 汇总 + cluster 覆盖 + 超限错误帧）**
 - [ ] **Step 9.2–9.5: 实现并通过**，提交 `feat(detail): 详情流主编排与长窗口预算`
+
+> **执行注记（2026-09-18）**：Task 9 的**单层预算体系已先行接入共享 PIT 预取与 detail 上游流**（Task 6 遗留项闭环）——
+> `service.StreamBudget`（记录/字节跨分支共享记账，页级检查，超限页不交付，kind=`logical_request_budget`）；
+> `detail.Admission`（total/agent/subject/cluster 四维并发准入，对齐 `stream_budget.py`，拒绝 429 `AdmissionError` + 交互余量语义）；
+> `detail.UpstreamConfig` 接入 Budget/Admission/Identity（准入进出包住迭代器）；
+> `config.VizConfig` 新增 `JOBLENS_STREAM_*` 字段（默认对齐 legacy：128MiB/100000/3/12-8-2-10，含 le=8 启动校验）；
+> 契约增补 `docs/contracts/stream-v2.md` §7（记账口径差异：Go 用 ES 响应字节 vs Python 用 NDJSON 字节）。
+> 测试：service 3 用例 + detail 6 用例 + config 2 用例，`-race` 全绿。
+> **完整 Task 9 仍待执行**（主编排/图级扇出/done 汇总/OutboundBudget 错误帧/长窗口 6h 验收），依赖 Task 1–8 管线落地。
 
 ---
 

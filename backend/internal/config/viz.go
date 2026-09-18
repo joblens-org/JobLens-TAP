@@ -87,6 +87,17 @@ type VizConfig struct {
 	JobQueryCacheTTL   int `env:"JOBLENS_JOB_QUERY_CACHE_TTL" envDefault:"20"`
 	VisibilityCacheTTL int `env:"JOBLENS_VISIBILITY_CACHE_TTL" envDefault:"30"`
 
+	// ---- 详情流单层预算与准入（对应 legacy tap/stream_config.py StreamSettings，JOBLENS_STREAM_*）----
+	// 单层语义：同一逻辑流的所有分支共享记录/字节配额（原 viz lease + TAP 流预算两层合并为一层）；
+	// 超限报 logical_request_budget（error 帧）；准入拒绝报 AdmissionError（HTTP 429）。
+	StreamMaxBytes          int64 `env:"JOBLENS_STREAM_MAX_BYTES" envDefault:"134217728"`  // 拉取响应字节上限（legacy max_bytes）
+	StreamMaxRecords        int   `env:"JOBLENS_STREAM_MAX_RECORDS" envDefault:"100000"`   // 记录总数上限（legacy StreamQuery.max_records 默认）
+	StreamBranchConcurrency int   `env:"JOBLENS_STREAM_BRANCH_CONCURRENCY" envDefault:"3"` // 详情分支并发上限（legacy branch_concurrency，le=8）
+	StreamAdmissionTotal    int   `env:"JOBLENS_STREAM_TOTAL" envDefault:"12"`             // 准入：全局并发流
+	StreamAdmissionAgent    int   `env:"JOBLENS_STREAM_AGENT" envDefault:"8"`              // 准入：agent 车道并发
+	StreamAdmissionSubject  int   `env:"JOBLENS_STREAM_SUBJECT" envDefault:"2"`            // 准入：每 subject 并发
+	StreamAdmissionCluster  int   `env:"JOBLENS_STREAM_CLUSTER" envDefault:"10"`           // 准入：每 cluster 名并发
+
 	// ---- 分享 / Agent 令牌 / 对外地址 ----
 	ShareTTLHours         int    `env:"JOBLENS_SHARE_TTL_HOURS" envDefault:"168"`
 	AgentTokenTTLHours    int    `env:"JOBLENS_AGENT_TOKEN_TTL_HOURS" envDefault:"720"`
@@ -188,6 +199,28 @@ func (v *VizConfig) Validate() error {
 	}
 	if v.AgentTokenTTLHours <= 0 {
 		return fmt.Errorf("JOBLENS_AGENT_TOKEN_TTL_HOURS 必须是正整数: %d", v.AgentTokenTTLHours)
+	}
+	// legacy StreamSettings（pydantic gt=0/le=8）：预算与准入取值非法时启动即失败
+	if v.StreamMaxBytes <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_MAX_BYTES 必须是正整数: %d", v.StreamMaxBytes)
+	}
+	if v.StreamMaxRecords <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_MAX_RECORDS 必须是正整数: %d", v.StreamMaxRecords)
+	}
+	if v.StreamBranchConcurrency <= 0 || v.StreamBranchConcurrency > 8 {
+		return fmt.Errorf("JOBLENS_STREAM_BRANCH_CONCURRENCY 必须在 1..8: %d", v.StreamBranchConcurrency)
+	}
+	if v.StreamAdmissionTotal <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_TOTAL 必须是正整数: %d", v.StreamAdmissionTotal)
+	}
+	if v.StreamAdmissionAgent <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_AGENT 必须是正整数: %d", v.StreamAdmissionAgent)
+	}
+	if v.StreamAdmissionSubject <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_SUBJECT 必须是正整数: %d", v.StreamAdmissionSubject)
+	}
+	if v.StreamAdmissionCluster <= 0 {
+		return fmt.Errorf("JOBLENS_STREAM_CLUSTER 必须是正整数: %d", v.StreamAdmissionCluster)
 	}
 	return nil
 }
