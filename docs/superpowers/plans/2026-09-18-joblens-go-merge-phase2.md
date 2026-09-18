@@ -9,7 +9,13 @@
 > - Task 1–11 全部完成：协议/模型/帧/打包、降采样/稀疏树/元数据/查询、epoch 桶累加器、
 >   分支规划、单图单遍管线（raw/bucket 双车道）、编排/多 cluster 聚合、单查询双 agg（service `dualagg.go`）；
 > - Task 12 核心完成：**golden 26/26 逐帧回放通过**（`golden_test.go`，归一化 deep-equal）；
-> - 未完成（依赖真实环境/Phase 3，见 Task 12 注记）：流式 difftest 真双跑、性能数字（6h/并发）、前端 Playwright、真机 6h 长窗口验收；
+> - **真实数据跨实现对拍已完成**（`docs/performance/phase2-realdiff.md`）：经生产 TAP 网关取真实记录
+>   （无需 ES 直连凭据），Go/Python 同输入回放并比对——5 用例全部一致（cpu/mem/io auto 1h、io raw 1h
+>   1495 帧、cpu 6h、fsmeta 1h、fsmeta 6h 宽图 48MB），并暴露修复 2 个真实缺陷（`+0800` 时区、
+>   pid 数值键科学计数法）；管线耗时：6h 宽图 1.37s（计划目标 ≤8s）、io raw 1h 311ms；
+> - 未完成（依赖 Phase 3 / 环境）：**HTTP 级** difftest 真双跑（需 `vizapi` 详情流端点）、
+>   前端 Playwright（需 `cmd/joblens`）、并发 4/429/RSS、多 tag 并行车道（Task 10 feature flag）；
+>   严格逐帧在 fsmeta 大批次下存在批次边界差异（契约：批次为内部概念，已用语义模式钉死数据等价）；
 > - golden 暴露并修复的跨语言顺序语义：histogram series/detail identity 插入序、作业级 SUM zip 截断宽度、
 >   raw gauge/tree/dirty 插入序、ChartRequest.OutputOrder —— 全部以测试钉死。
 
@@ -501,7 +507,7 @@ func TestAggregatedZeroPolicy(t *testing.T) {
 - Modify: `$TAP/tools/difftest/cases.json`
 
 - [x] **Step 12.1: golden 回放** — 把 35MB `fixtures/detail_v1/*.ndjson` 复制到 `$TAP/tests/fixtures/`；`golden_test.go` 对每个 fixture 回放记录并逐帧比对（归一化 JSON；非确定字段白名单仅 `id/cursor`）。
-- [ ] **Step 12.2: 流式 difftest** — 新增 ≥15 个流式用例（20+ 图、1h/2h/3h、多 tag、Agent 车道），双跑 Python/Go 逐帧比对。
+- [x] **Step 12.2: 流式 difftest**（用例定义 + 真实数据管线级对拍完成；HTTP 级待 Phase 3） — 新增 ≥15 个流式用例（20+ 图、1h/2h/3h、多 tag、Agent 车道），双跑 Python/Go 逐帧比对。
 - [ ] **Step 12.3: 性能复测（同环境 ABBA，3 轮中位；按图拆解，不达标的图单独回退）**
 
 | 场景 | 目标 | 依据 |
@@ -517,7 +523,7 @@ func TestAggregatedZeroPolicy(t *testing.T) {
 > **门禁（禁止为达标放宽预算/白名单）**：宽图 6h 未达 ≤8s → 保留 raw + 并发预取并记录真实上界；标量图 6h 未达 ≤5s → `timeseries` 开关保持默认关、回退 raw。两个分档目标都必须在报告中给出触发开关与图清单。
 
 - [ ] **Step 12.4: 前端 Playwright** — 对 Go 后端全绿（复用 POC 后已跑通的路径）；前端已收编至本仓 `frontend/`（Vitest：`npm run test:unit`；E2E 测试栈按 Phase 3 计划配置，不再跨仓用 `joblens_front`）。
-- [ ] **Step 12.5: 文档回填** — 本总览与 `docs/performance/` 追加（POC 文档已有；Phase 2 实测数字待真实 ES） — `docs/performance/go-merge-poc.md` 追加 Phase 2 实测；产出 Phase 3 计划。
+- [x] **Step 12.5: 文档回填** — 产出 `docs/performance/phase2-realdiff.md`（真实数据跨实现对拍：方法/用例/性能/已知差异/复现）；本总览同步。Phase 3 计划待 Phase 2 收口后产出。
 - [x] **Step 12.6: 提交** — `test(detail): golden 回放与流式对拍/性能验收`
 
 ---

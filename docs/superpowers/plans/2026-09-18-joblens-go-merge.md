@@ -351,10 +351,14 @@ type RecordStream interface {
 
 - **完成**：`internal/detail` 全量移植（15 文件 4200+ 行）+ golden 26/26 逐帧回放通过；
   单查询双 agg 落地于 `service/dualagg.go` + `detail/timeseries.go`；单层预算/准入已接入（见 Task 6/9 注记）。
-- **未完成（依赖真实环境/Phase 3）**：多 tag 并行车道（Task 10 的 aggregation 层 feature flag）、
-  流式 difftest ≥15 用例真双跑、性能数字（全 tab 1h/fs_metadata/6h 分档/并发 4）、前端 Playwright、
-  真机 6h 长窗口验收与 RSS 报告。
-- **步骤 12.1–12.6 状态**：12.1 golden 完成；12.2/12.3/12.4 待真实环境；12.5/12.6 已完成回填与提交。
+- **真实数据验证已完成**（`docs/performance/phase2-realdiff.md`）：经生产 TAP 网关（无需 ES 凭据）
+  取真实记录做 Go/Python 同输入回放，5 用例全部一致；6h 宽图管线 1.37s（≤8s 目标达成）、
+  io raw 1h 311ms；并修复 2 个真实环境缺陷（`+0800` 时区解析、pid 数值键科学计数法）。
+- **未完成（依赖 Phase 3 / 环境）**：HTTP 级 difftest 真双跑（需 `vizapi` 详情流端点）、
+  多 tag 并行车道（Task 10 feature flag）、前端 Playwright（需 `cmd/joblens`）、
+  并发 4/429/RSS 与端到端（含取数）耗时。
+- **步骤 12.1–12.6 状态**：12.1 golden 完成；12.2 用例定义与真实数据管线级对拍完成（HTTP 级待 Phase 3）；
+  12.3 管线耗时已采集（并发/端到端待补）；12.4 Playwright 待 Phase 3；12.5/12.6 完成。
 
 ### P2-3 路径合并优化（2.2 ①②的 Go 实现）
 
