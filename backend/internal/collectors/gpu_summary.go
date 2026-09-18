@@ -105,9 +105,11 @@ func lockOnce(acc, summary map[string]any, key string, def any) {
 func registerGpu() {
 	register(CollectorDef{
 		ID:      "gpu",
+		Trigger: "gpu_collector",
+		Metric:  "gpu",
 		Section: "gpu",
 		Outputs: []OutputDef{
-			{Key: "job_gpu", Fields: []string{
+			{Key: "job_gpu", Name: "GPU Monitoring", Unit: "percent", Chart: "line", Fields: []string{
 				"summary.gpu_count", "summary.total_gpu_mem_bytes", "summary.avg_gpu_util",
 				"summary.avg_sm_util", "summary.avg_mem_bw_util", "summary.avg_gpu_mem_bw_util",
 				"summary.total_mem_used_bytes",

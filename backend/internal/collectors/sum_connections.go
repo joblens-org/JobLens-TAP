@@ -41,9 +41,11 @@ func (tr SumConnectionsTransform) Finalize(acc map[string]any) map[string]any {
 func registerNet() {
 	register(CollectorDef{
 		ID:      "net",
+		Trigger: "net_collector",
+		Metric:  "net",
 		Section: "network",
 		Outputs: []OutputDef{
-			{Key: "job_net", Fields: []string{
+			{Key: "job_net", Name: "Network Speed", Unit: "bytes_per_sec", Chart: "line", Fields: []string{
 				"summary.connections.send_rate", "summary.connections.recv_rate",
 			}},
 		},

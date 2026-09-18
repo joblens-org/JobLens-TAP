@@ -54,17 +54,26 @@ type Transform interface {
 	Finalize(acc map[string]any) map[string]any
 }
 
-// OutputDef 定义单个输出的 key 及其依赖的 raw 字段
-// （Fields 对齐 services/detail_fields.py 的 FIELDS 表）。
+// OutputDef 定义单个输出的元数据、key 及其依赖的 raw 字段。
+//
+// Name/Unit/Chart 逐字对齐 legacy 插件 outputs = [...] 条目的 name/unit/chart
+// （cpumem.py/net.py/gpu.py/new_io_usage.py/fsmetadata.py），供 /collectors
+// 元数据端点投影使用；Fields 对齐 services/detail_fields.py 的 FIELDS 表。
 type OutputDef struct {
 	Key    string
+	Name   string
+	Unit   string
+	Chart  string
 	Fields []string
 }
 
-// CollectorDef 是单个采集器定义；Section 对齐 collectors/*.py 的 section，
-// Transforms 以 output key 索引（对齐 CollectorPlugin.transforms）。
+// CollectorDef 是单个采集器定义；Trigger/Metric/Section 逐字对齐 legacy
+// CollectorPlugin 的 trigger/metric/section；Transforms 以 output key 索引
+// （对齐 CollectorPlugin.transforms）。
 type CollectorDef struct {
 	ID         string
+	Trigger    string
+	Metric     string
 	Section    string
 	Outputs    []OutputDef
 	Transforms map[string]Transform

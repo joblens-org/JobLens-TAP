@@ -47,10 +47,12 @@ func (tr DirectTransform) Finalize(acc map[string]any) map[string]any {
 func registerCpumem() {
 	register(CollectorDef{
 		ID:      "cpumem",
+		Trigger: "cpumem_collector",
+		Metric:  "cpu,mem",
 		Section: "resources",
 		Outputs: []OutputDef{
-			{Key: "job_cpu", Fields: []string{"summary.cpuPercent"}},
-			{Key: "job_mem", Fields: []string{"summary.mem_rss_kb"}},
+			{Key: "job_cpu", Name: "CPU Usage", Unit: "percent", Chart: "line", Fields: []string{"summary.cpuPercent"}},
+			{Key: "job_mem", Name: "Memory Usage", Unit: "bytes", Chart: "line", Fields: []string{"summary.mem_rss_kb"}},
 		},
 		Transforms: map[string]Transform{
 			"job_cpu": DirectTransform{Source: "summary.cpuPercent", Scale: 1},

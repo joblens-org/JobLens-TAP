@@ -214,9 +214,11 @@ func parseISOTimestamp(ts string) time.Time {
 func registerNewIO() {
 	register(CollectorDef{
 		ID:      "new_io_usage",
+		Trigger: "new_io_usage_collector",
+		Metric:  "io_read_speed,io_write_speed",
 		Section: "fileio",
 		Outputs: []OutputDef{
-			{Key: "job_io", Fields: []string{
+			{Key: "job_io", Name: "File IO", Unit: "bytes_per_sec", Chart: "line", Fields: []string{
 				"job_total.rchar", "job_total.wchar", "job_total.syscr", "job_total.syscw",
 				"job_total.rchar_speed", "job_total.wchar_speed",
 				"files.path", "files.mount_point", "files.fs_type", "files.pos",
@@ -227,7 +229,7 @@ func registerNewIO() {
 				"processes.pid", "processes.source", "processes.alive",
 				"processes.rchar", "processes.wchar", "processes.rchar_speed", "processes.wchar_speed",
 			}},
-			{Key: "job_io_latency", Fields: []string{
+			{Key: "job_io_latency", Name: "IO Latency Distribution", Unit: "count", Chart: "line", Fields: []string{
 				"job_latency.read_hist", "job_latency.write_hist",
 			}},
 		},

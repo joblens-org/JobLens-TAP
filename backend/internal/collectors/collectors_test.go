@@ -554,3 +554,75 @@ func TestRegistry(t *testing.T) {
 		t.Fatal("job_fsmeta 应为 FsMetaTransform")
 	}
 }
+
+// TestRegistryMetadataMatchesLegacy 校验各采集器 trigger/metric 与 output 的
+// name/unit/chart 逐字等于 legacy 插件类声明（基准：legacy/backend/collectors/
+// {cpumem,net,gpu,new_io_usage,fsmetadata}.py 的 outputs = [...] 条目）。
+func TestRegistryMetadataMatchesLegacy(t *testing.T) {
+	type outputMeta struct {
+		key, name, unit, chart string
+	}
+	want := []struct {
+		id, trigger, metric string
+		outputs             []outputMeta
+	}{
+		{
+			id: "cpumem", trigger: "cpumem_collector", metric: "cpu,mem",
+			outputs: []outputMeta{
+				{"job_cpu", "CPU Usage", "percent", "line"},
+				{"job_mem", "Memory Usage", "bytes", "line"},
+			},
+		},
+		{
+			id: "net", trigger: "net_collector", metric: "net",
+			outputs: []outputMeta{
+				{"job_net", "Network Speed", "bytes_per_sec", "line"},
+			},
+		},
+		{
+			id: "gpu", trigger: "gpu_collector", metric: "gpu",
+			outputs: []outputMeta{
+				{"job_gpu", "GPU Monitoring", "percent", "line"},
+			},
+		},
+		{
+			id: "new_io_usage", trigger: "new_io_usage_collector", metric: "io_read_speed,io_write_speed",
+			outputs: []outputMeta{
+				{"job_io", "File IO", "bytes_per_sec", "line"},
+				{"job_io_latency", "IO Latency Distribution", "count", "line"},
+			},
+		},
+		{
+			id: "fs_metadata", trigger: "fs_metadata_collector", metric: "fsmeta_ops_rate",
+			outputs: []outputMeta{
+				{"job_fsmeta", "Filesystem Metadata Operations", "count", "line"},
+			},
+		},
+	}
+	if len(want) != len(PluginOrder) {
+		t.Fatalf("用例数=%d 与 PluginOrder=%d 不一致", len(want), len(PluginOrder))
+	}
+	for i, w := range want {
+		if PluginOrder[i] != w.id {
+			t.Fatalf("PluginOrder[%d]=%s 期望 %s", i, PluginOrder[i], w.id)
+		}
+		def, ok := Registry[w.id]
+		if !ok {
+			t.Fatalf("缺 collector %s", w.id)
+		}
+		if def.Trigger != w.trigger || def.Metric != w.metric {
+			t.Fatalf("%s trigger/metric=%q/%q 期望 %q/%q",
+				w.id, def.Trigger, def.Metric, w.trigger, w.metric)
+		}
+		if len(def.Outputs) != len(w.outputs) {
+			t.Fatalf("%s outputs 数=%d 期望 %d", w.id, len(def.Outputs), len(w.outputs))
+		}
+		for j, wo := range w.outputs {
+			got := def.Outputs[j]
+			if got.Key != wo.key || got.Name != wo.name || got.Unit != wo.unit || got.Chart != wo.chart {
+				t.Fatalf("%s output[%d]=%#v 期望 %#v", w.id, j,
+					outputMeta{got.Key, got.Name, got.Unit, got.Chart}, wo)
+			}
+		}
+	}
+}

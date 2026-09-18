@@ -125,9 +125,11 @@ func (FsMetaTransform) Finalize(acc map[string]any) map[string]any {
 func registerFsMeta() {
 	register(CollectorDef{
 		ID:      "fs_metadata",
+		Trigger: "fs_metadata_collector",
+		Metric:  "fsmeta_ops_rate",
 		Section: "fsmetadata",
 		Outputs: []OutputDef{
-			{Key: "job_fsmeta", Fields: []string{
+			{Key: "job_fsmeta", Name: "Filesystem Metadata Operations", Unit: "count", Chart: "line", Fields: []string{
 				"job_metadata_ops_total", "job_metadata_ops_rate",
 				"job_ops.op_name", "job_ops.calls", "job_ops.calls_rate", "job_ops.errors",
 				"job_ops.success", "job_ops.last_errno", "job_ops.total_latency_ns",
