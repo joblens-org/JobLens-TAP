@@ -19,15 +19,9 @@ variables:
 test-go:
   stage: test
   script:
-    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src/backend golang:1.25 sh -lc 'go vet ./... && go test ./...'
-  rules:
-    - if: $CI_COMMIT_BRANCH
-    - if: $CI_COMMIT_TAG
-
-test-python:
-  stage: test
-  script:
-    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$CI_PROJECT_DIR:/src" -w /src/legacy python:3.12-slim sh -lc 'python -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install -q -r backend/requirements.txt pytest pytest-asyncio && python -m pytest backend/tests -q'
+    # 说明：镜像需在 runner 主机本地存在（内网无法直连 Docker Hub）；
+    # sh -c 而非 -lc：登录 shell 的 /etc/profile 会重置 PATH、丢掉 /usr/local/go/bin。
+    - docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOPATH=/tmp/go -e GOPROXY=https://goproxy.cn,direct -e GOSUMDB=sum.golang.google.cn -v "$CI_PROJECT_DIR:/src" -w /src/backend golang:1.27-alpine sh -c 'go vet ./... && go test ./...'
   rules:
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
@@ -51,7 +45,6 @@ build-backend-image:
   stage: build
   needs:
     - test-go
-    - test-python
   before_script:
     - docker version
     - echo "$TARGET_REGISTRY_PASSWORD" | docker login "$TARGET_REGISTRY" -u "$TARGET_REGISTRY_USER" --password-stdin

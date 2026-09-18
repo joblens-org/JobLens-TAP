@@ -1,8 +1,8 @@
 # JobLensSpectra 单体（TAP 数据面 + 前端面 + Agent 面）镜像。
-# 与 deployments/Dockerfile（cmd/server）同构：golang:1.25-alpine 构建 + almalinux:9 运行。
+# 与 deployments/Dockerfile（cmd/server）同构：golang:1.27-alpine 构建 + almalinux:9 运行。
 # 构建（上下文为 backend/）：
 #   docker build -f deployments/Dockerfile.joblens -t joblens-spectra:dev-go .
-FROM golang:1.25-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 WORKDIR /app
 ENV GOPROXY="https://goproxy.cn,direct"
