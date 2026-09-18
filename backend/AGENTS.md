@@ -47,21 +47,25 @@ go test -v -short ./...
 | `TAP_COLLECTOR_REGISTRY_PATH` | **推荐**，采集器注册文件路径（JSON 格式）。设置后 `TAP_DEFAULT_COLLECTORS` 被忽略。支持 SIGHUP 热重载。 |
 | `TAP_DEFAULT_COLLECTORS` | 默认采集器列表（已废弃，建议用 `TAP_COLLECTOR_REGISTRY_PATH`）。仅在未设置注册文件时生效，默认 `cpumem,io,net` |
 
-> **注意**: README 中提到的 `TAP_CLUSTERS` 环境变量已废弃。集群元数据现在通过管理 API 动态拉取（`internal/cluster/manager.go`）。
+> **注意**: `deployments/docker-compose.yml`（历史文件）中的 `TAP_CLUSTERS` 环境变量已废弃。集群元数据现在通过管理 API 动态拉取（`internal/cluster/manager.go`）。
 
 ### 包结构约定
 
 ```
 cmd/server/main.go        # 唯一入口
 internal/
-  config/                 # 环境变量配置加载
-  cluster/                # 集群元数据管理器（从管理 API 拉取 + 缓存）
+  config/                 # 环境变量配置加载（含 VizConfig 嵌套）
+  cluster/                # 集群元数据管理器（管理 API 拉取 + 缓存；YAML mappings/tag 解析）
   handler/                # Gin HTTP 处理器
   service/                # 业务逻辑（查询、索引、解析、扁平化、采集触发）
   repository/             # ES 客户端管理（惰性创建，双检锁）
   model/                  # 请求/响应模型、采集器注册中心、ES 字段别名
   middleware/              # Gin 中间件（Logger、Error、Recovery）
-tests/                    # 所有测试（仅外部测试包）
+  collectors/             # viz Transform 插件（cpumem/net/gpu/new_io/fs_metadata 等）
+  store/                  # SQLite 元数据层（10 表，与 Python 双向互操作）
+  scheduler/              # Condor/Slurm Provider（RESTD + CLI 开关）
+  auth/                   # session/OIDC/passwd/CSRF（scrypt 与 Python 互认）
+tests/                    # 黑盒集成测试 + fixtures（package tests）
 pkg/utils/                # 预留，当前为空
 ```
 
@@ -81,22 +85,22 @@ pkg/utils/                # 预留，当前为空
 
 ## 测试注意事项
 
-- **测试目录**: 所有测试在 `tests/` 下，使用 `package tests`（外部测试包）。
+- **测试目录**: 单元测试在各 `internal/*` 包内（`_test.go`）；黑盒集成测试在 `tests/`（`package tests`，外部测试包）。
 - **集成测试依赖真实 ES**: 需要设置环境变量 `TEST_ES_URL`、`TEST_CLUSTER_ID`、`TEST_JOB_ID`、`TEST_ES_USERNAME`、`TEST_ES_PASSWORD`。ES 不可达时 `TestMain` 会静默退出（code 0）。
 - **短测试模式**: `-short` 会跳过所有需要 ES 连接的测试。
 - **测试入口**: `TestMain` 在 `tests/integration_test.go` 中初始化全局 `esManager`、`appCfg`、`querySvc`。
 
 ## CI / CD
 
-- CI 配置在 `.gitlab-ci.yml`，两阶段流水线: `build` → `docker`
+- CI 配置在**仓库根** `.gitlab-ci.yml`（JobLensSpectra monorepo）：test-go（在 `backend/` 下执行）/ test-python（`legacy/`）/ test-frontend（`frontend/`）+ 双镜像 + 部署触发
 - 构建命令: `CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o bin/server ./cmd/server`
-- Docker 镜像推送到 `dockerhub.ihep.ac.cn/joblens-management/joblens-tap`
+- 后端镜像推送到 `dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend`（过渡期镜像源为 `legacy/backend/Dockerfile`）
 - 代理: 国内使用 `GOPROXY=https://goproxy.cn,direct`
-- Docker 构建上下文为项目根目录，Dockerfile 路径为 `deployments/Dockerfile`
+- TAP 镜像：`deployments/Dockerfile`（构建上下文为 `backend/`，见 `.github/workflows/docker-publish.yml`）；本地栈 `deployments/docker-compose.yml`
 
 ## 旧文档与代码不一致点
 
-- `README.md` 中 `TAP_CLUSTERS` 配置方式已废弃，实际使用 `TAP_MANAGEMENT_API_URL`
+- `deployments/docker-compose.yml` 中 `TAP_CLUSTERS` 配置方式已废弃，实际使用 `TAP_MANAGEMENT_API_URL`
 - `design.md` 中采集器名称为 `process`，实际代码用 `cpumem`
 - `design.md` 中索引格式为 `obs_{cluster}_{collector}_{date}`，实际为 `{collector}_collector_{date}`
-- 以代码和 `API.md` 为准，`design.md`/`implementation_checklist.md` 仅供参考设计意图
+- 以代码和 `doc/API.md` 为准，`doc/design.md`/`doc/implementation_checklist.md` 仅供参考设计意图
