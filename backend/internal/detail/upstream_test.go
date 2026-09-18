@@ -295,3 +295,26 @@ func TestMessagesBudgetErrorPropagates(t *testing.T) {
 		t.Fatalf("pager not released after budget error: closes=%d", pager.closes)
 	}
 }
+
+func TestMessagesProjectsBranchFieldsUnderDataRoot(t *testing.T) {
+	// 分支字段是相对 data 的路径；ES 投影必须带 data. 根，否则记录失去 data 包裹。
+	plan := BranchPlan{BranchID: "cpumem@t1/t2", Collector: "cpumem", Fields: []string{"summary.cpuPercent"}, ChartIDs: []string{"c1"}}
+	pager := &fakePager{steps: []pagerStep{{
+		branchID: plan.BranchID,
+		records: []model.Record{{
+			Collector: "cpumem", Time: "2026-09-16T10:00:00+0800",
+			Data: map[string]any{"summary": map[string]any{"cpuPercent": 1.0}},
+		}},
+	}}}
+	opener := &fakeOpener{pager: pager}
+	rs := NewRecordStreamWithOpener(opener, UpstreamConfig{ClusterRef: "c1", Job: "j1"})
+	for range rs.Messages(context.Background(), []BranchPlan{plan}) {
+	}
+	if len(opener.gotSpecs) != 1 {
+		t.Fatalf("specs=%d, want 1", len(opener.gotSpecs))
+	}
+	got := opener.gotSpecs[0].Fields
+	if len(got) != 1 || got[0] != "data.summary.cpuPercent" {
+		t.Fatalf("fields=%v, want [data.summary.cpuPercent]", got)
+	}
+}

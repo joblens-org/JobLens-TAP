@@ -46,3 +46,16 @@ type SelectionError struct {
 }
 
 func (e *SelectionError) Error() string { return "unsupported_or_empty_selection" }
+
+// dataRootFields 把管线字段（相对 data 的路径，见 Fields）转成 ES _source 投影路径。
+// 缺 data. 根会投影到不存在的顶层字段，记录失去 data 包裹 → invalid_raw_record。
+func dataRootFields(fields []string) []string {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]string, len(fields))
+	for i, field := range fields {
+		out[i] = "data." + field
+	}
+	return out
+}

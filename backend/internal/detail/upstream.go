@@ -138,7 +138,7 @@ func (s *ServiceRecordStream) Messages(ctx context.Context, branches []BranchPla
 				BranchID:  b.BranchID,
 				Collector: b.Collector,
 				Job:       s.cfg.Job,
-				Fields:    b.Fields,
+				Fields:    dataRootFields(b.Fields),
 				From:      b.FromTime,
 				To:        b.ToTime,
 				FullRange: b.FullRange,
