@@ -44,17 +44,19 @@ func DetailStream(ctx context.Context, up RecordStream, in DetailStreamInput, em
 		pipelines[chart.ChartID] = p
 		pipelineOrder = append(pipelineOrder, p)
 	}
-	meta := DetailMetadata(MetadataInput{
-		Cluster: in.Cluster,
-		Params:  map[string]string{"from": in.From, "to": in.To},
-		Selection: DetailSelection{
-			Outputs:   in.Outputs,
-			MaxPoints: in.MaxPoints,
-			Since:     in.Since,
-			Charts:    chartList,
-		},
-		ScalarSource: in.ScalarSource,
-	})
+	// 内层 meta（detail_stream 形态）：聚合层会过滤它并重发完整 detail_metadata。
+	metaFrom := in.From
+	if in.Since != "" {
+		metaFrom = in.Since
+	}
+	meta := map[string]any{
+		"protocol_version": ProtocolVersion,
+		"from":             metaFrom,
+		"to":               in.To,
+		"histogram_mode":   "cumulative",
+		"identity_schema":  []any{"collector", "cluster", "host"},
+		"query_from":       in.From,
+	}
 	if err := emit(line("meta", meta)); err != nil {
 		return err
 	}
@@ -159,11 +161,16 @@ func finishDetailStream(pipelines map[string]*ChartPipeline, order []*ChartPipel
 			outputs[output] = true
 		}
 	}
+	failed := done.FailedClusters
+	if failed == nil {
+		failed = []string{}
+	}
 	doneData := map[string]any{
-		"returned":    done.Returned,
-		"complete":    done.Complete,
-		"truncated":   done.Truncated,
-		"stop_reason": done.StopReason,
+		"returned":        done.Returned,
+		"complete":        done.Complete,
+		"truncated":       done.Truncated,
+		"stop_reason":     done.StopReason,
+		"failed_clusters": failed,
 		"resolution": map[string]any{
 			"method":           "time_bucket_minmax",
 			"max_points":       intOrNil(in.MaxPoints),
@@ -172,9 +179,6 @@ func finishDetailStream(pipelines map[string]*ChartPipeline, order []*ChartPipel
 			MetaBucketWidthMS:  sharedValueInt(widths),
 			MetaTargetPoints:   sharedValueInt(pointBudgets),
 		},
-	}
-	if len(done.FailedClusters) > 0 {
-		doneData["failed_clusters"] = done.FailedClusters
 	}
 	if done.Complete && !done.Truncated {
 		coveredUntil := in.To

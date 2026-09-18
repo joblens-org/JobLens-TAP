@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,22 @@ type ChartRequest struct {
 	BucketWidthMS *int
 	TargetPoints  *int
 	Mode          string
+	// OutputOrder outputs 的键序（对齐 Python dict 插入序，json 解码时填充）；
+	// 为空时按字典序兜底。帧的 output/series 顺序依赖它。
+	OutputOrder []string
+}
+
+// OrderedOutputs 返回 outputs 的键序（OutputOrder 优先，空则字典序）。
+func (c *ChartRequest) OrderedOutputs() []string {
+	if len(c.OutputOrder) > 0 {
+		return c.OutputOrder
+	}
+	keys := make([]string, 0, len(c.Outputs))
+	for key := range c.Outputs {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // DetailSelection 详情请求的选中集（对齐 detail_models.DetailSelection）。

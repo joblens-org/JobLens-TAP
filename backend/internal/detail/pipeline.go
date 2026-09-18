@@ -97,9 +97,9 @@ func specsFor(outputs map[string]string) []MetricSpec {
 }
 
 // bucketMetricOrder 组帧时每 output 的指标顺序（与 specsFor 的指标全集一致）。
-func bucketMetricOrder(outputs map[string]string) map[string][]string {
+func bucketMetricOrder(outputs map[string]string, order []string) map[string][]string {
 	table := map[string][]string{}
-	for _, output := range sortedKeysStrMap(outputs) {
+	for _, output := range order {
 		var names []string
 		names = append(names, scalarMetrics[output]...)
 		names = append(names, counterMetrics[output]...)
@@ -159,9 +159,12 @@ type prefixEntry struct {
 type rawLane struct {
 	count      int
 	gauges     map[[4]string]*GaugeSeries
+	gaugeOrder []string
 	trees      map[[3]string]*SparseDetailTree
+	treeOrder  []string
 	opened     map[[4]string]bool
 	dirty      map[[3]string]map[int]bool
+	dirtyOrder []string
 	timestamps []string
 }
 
@@ -457,7 +460,7 @@ func (p *ChartPipeline) bufferPrefix(point *RawPoint, payloads map[string]map[st
 
 func (p *ChartPipeline) recordPredecessors(payloads map[string]map[string]any, stamp float64, host string) error {
 	tsMS := int(stamp * 1000)
-	for _, output := range sortedKeysStrMap(p.chart.Outputs) {
+	for _, output := range p.chart.OrderedOutputs() {
 		payload := payloads[output]
 		if len(payload) == 0 {
 			continue
@@ -520,7 +523,7 @@ func (p *ChartPipeline) feedStage(payloads map[string]map[string]any, stamp floa
 	tsMS := int(stamp * 1000)
 	bucketID := p.axis.BucketID(tsMS)
 	entries := p.stage[bucketID]
-	for _, output := range sortedKeysStrMap(p.chart.Outputs) {
+	for _, output := range p.chart.OrderedOutputs() {
 		payload := payloads[output]
 		if len(payload) == 0 || !pythonTruthy(payload["timestamp"]) {
 			continue
@@ -763,8 +766,8 @@ func (p *ChartPipeline) emitBucketFrames(summaries []map[string]any) ([]byte, er
 		bucketStarts[i] = start
 		stamps[i] = isoFormatUTC(float64(start) / 1000)
 	}
-	order := bucketMetricOrder(p.chart.Outputs)
-	outputs := sortedKeysStrMap(p.chart.Outputs)
+	outputs := p.chart.OrderedOutputs()
+	order := bucketMetricOrder(p.chart.Outputs, outputs)
 	for _, output := range outputs {
 		metrics := order[output]
 		columns := map[string][]any{}
@@ -950,7 +953,7 @@ func (p *ChartPipeline) stripGauges(output string, payload map[string]any) map[s
 
 func (p *ChartPipeline) feedRaw(point *RawPoint, payloads map[string]map[string]any, stamp float64) error {
 	lane := p.rawLane
-	for _, output := range sortedKeysStrMap(p.chart.Outputs) {
+	for _, output := range p.chart.OrderedOutputs() {
 		payload := payloads[output]
 		if len(payload) == 0 || !pythonTruthy(payload["timestamp"]) {
 			continue
@@ -972,12 +975,20 @@ func (p *ChartPipeline) feedRaw(point *RawPoint, payloads map[string]map[string]
 				}
 				series = NewGaugeSeries(p.start, p.end, lane.count)
 				lane.gauges[key] = series
+				entityKey := strings.Join(entity[:], "\x1f")
+				if !containsStr(lane.gaugeOrder, entityKey) {
+					lane.gaugeOrder = append(lane.gaugeOrder, entityKey)
+				}
 			}
 			value := gaugeValue
 			series.Add(stamp, &value)
 			index := BucketIndex(stamp, p.start, p.end, lane.count)
 			if lane.dirty[entity] == nil {
 				lane.dirty[entity] = map[int]bool{}
+				entityKey := strings.Join(entity[:], "\x1f")
+				if !containsStr(lane.dirtyOrder, entityKey) {
+					lane.dirtyOrder = append(lane.dirtyOrder, entityKey)
+				}
 			}
 			lane.dirty[entity][index] = true
 		}
@@ -987,6 +998,10 @@ func (p *ChartPipeline) feedRaw(point *RawPoint, payloads map[string]map[string]
 			if tree == nil {
 				tree = NewSparseDetailTree(p.start, p.end, lane.count, p.budget)
 				lane.trees[entity] = tree
+				entityKey := strings.Join(entity[:], "\x1f")
+				if !containsStr(lane.treeOrder, entityKey) {
+					lane.treeOrder = append(lane.treeOrder, entityKey)
+				}
 			}
 			if err := tree.Add(stamp, nonGauge); err != nil {
 				return err
@@ -1005,16 +1020,21 @@ func (p *ChartPipeline) emitRaw(final bool) ([]byte, error) {
 	timestamps := lane.timestamps
 	groups := map[[3]string]map[string]*GaugeSeries{}
 	groupKeys := []string{}
-	for key, series := range lane.gauges {
-		entity := [3]string{key[0], key[1], key[2]}
-		entityKey := strings.Join(entity[:], "\x1f")
-		if groups[entity] == nil {
+	appendGroup := func(entityKey string) {
+		parts := strings.Split(entityKey, "\x1f")
+		entity := [3]string{parts[0], parts[1], parts[2]}
+		if _, ok := groups[entity]; !ok {
 			groups[entity] = map[string]*GaugeSeries{}
 			groupKeys = append(groupKeys, entityKey)
 		}
-		groups[entity][key[3]] = series
 	}
-	sort.Strings(groupKeys)
+	for key, series := range lane.gauges {
+		appendGroup(strings.Join([]string{key[0], key[1], key[2]}, "\x1f"))
+		groups[[3]string{key[0], key[1], key[2]}][key[3]] = series
+	}
+	if len(lane.gaugeOrder) > 0 {
+		groupKeys = append([]string{}, lane.gaugeOrder...)
+	}
 	indicesByEntity := map[[3]string][]int{}
 	if final {
 		for entity := range groups {
@@ -1027,15 +1047,15 @@ func (p *ChartPipeline) emitRaw(final bool) ([]byte, error) {
 	} else {
 		dirtyKeys := []string{}
 		dirtyEntities := map[string][3]string{}
-		for entity, indices := range lane.dirty {
-			if len(indices) == 0 || groups[entity] == nil {
+		for _, key := range lane.dirtyOrder {
+			parts := strings.Split(key, "\x1f")
+			entity := [3]string{parts[0], parts[1], parts[2]}
+			if len(lane.dirty[entity]) == 0 || groups[entity] == nil {
 				continue
 			}
-			key := strings.Join(entity[:], "\x1f")
 			dirtyKeys = append(dirtyKeys, key)
 			dirtyEntities[key] = entity
 		}
-		sort.Strings(dirtyKeys)
 		for _, key := range dirtyKeys {
 			entity := dirtyEntities[key]
 			indices := make([]int, 0, len(lane.dirty[entity]))
@@ -1047,6 +1067,7 @@ func (p *ChartPipeline) emitRaw(final bool) ([]byte, error) {
 		}
 	}
 	lane.dirty = map[[3]string]map[int]bool{}
+	lane.dirtyOrder = nil
 	for _, key := range groupKeys {
 		parts := strings.Split(key, "\x1f")
 		entity := [3]string{parts[0], parts[1], parts[2]}
@@ -1119,14 +1140,12 @@ func (p *ChartPipeline) emitRaw(final bool) ([]byte, error) {
 			}
 		}
 	}
-	treeKeys := make([]string, 0, len(lane.trees))
+	treeKeys := append([]string{}, lane.treeOrder...)
 	treeByKey := map[string][3]string{}
-	for entity := range lane.trees {
-		key := strings.Join(entity[:], "\x1f")
-		treeKeys = append(treeKeys, key)
-		treeByKey[key] = entity
+	for _, key := range treeKeys {
+		parts := strings.Split(key, "\x1f")
+		treeByKey[key] = [3]string{parts[0], parts[1], parts[2]}
 	}
-	sort.Strings(treeKeys)
 	for _, key := range treeKeys {
 		entity := treeByKey[key]
 		tree := lane.trees[entity]

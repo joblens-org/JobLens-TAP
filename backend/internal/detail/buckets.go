@@ -104,10 +104,12 @@ type detailEntry struct {
 }
 
 type openBucket struct {
-	bucketID int
-	scalars  map[string][2]float64
-	hists    map[string]map[string]*histCell
-	details  map[string]map[string]detailEntry
+	bucketID    int
+	scalars     map[string][2]float64
+	hists       map[string]map[string]*histCell
+	histOrder   map[string][]string
+	details     map[string]map[string]detailEntry
+	detailOrder map[string][]string
 }
 
 type seriesKey struct {
@@ -220,6 +222,7 @@ func (a *ChartBucketAccumulator) AddHistogram(tsMS int, metric string, row []flo
 			cell.seenTS = map[int]bool{tsMS: true}
 		}
 		bySeries[series] = cell
+		bucket.histOrder[metric] = append(bucket.histOrder[metric], series)
 	} else {
 		if tsMS < cell.firstTS {
 			cell.firstTS, cell.firstRow = tsMS, cells
@@ -294,6 +297,9 @@ func (a *ChartBucketAccumulator) AddDetail(tsMS int, metric, identity string, va
 		bucket.details[metric] = entries
 	}
 	current, ok := entries[identity]
+	if !ok {
+		bucket.detailOrder[metric] = append(bucket.detailOrder[metric], identity)
+	}
 	if !ok || tsMS > current.ts {
 		entries[identity] = detailEntry{ts: tsMS, value: value, size: size}
 	}
@@ -410,10 +416,12 @@ func (a *ChartBucketAccumulator) route(tsMS int) ([]map[string]any, *openBucket,
 	}
 	if a.open == nil {
 		a.open = &openBucket{
-			bucketID: bucketID,
-			scalars:  map[string][2]float64{},
-			hists:    map[string]map[string]*histCell{},
-			details:  map[string]map[string]detailEntry{},
+			bucketID:    bucketID,
+			scalars:     map[string][2]float64{},
+			hists:       map[string]map[string]*histCell{},
+			histOrder:   map[string][]string{},
+			details:     map[string]map[string]detailEntry{},
+			detailOrder: map[string][]string{},
 		}
 	}
 	if a.maxSeen == nil || bucketID > *a.maxSeen {
@@ -453,8 +461,8 @@ func (a *ChartBucketAccumulator) emit(bucket *openBucket, incomplete bool) map[s
 				metrics[name] = nil
 			} else {
 				out := map[string]any{}
-				for identity, entry := range entries {
-					out[identity] = entry.value
+				for _, identity := range bucket.detailOrder[name] {
+					out[identity] = entries[identity].value
 				}
 				metrics[name] = out
 			}
@@ -475,8 +483,14 @@ func (a *ChartBucketAccumulator) emitHistogram(name string, spec MetricSpec, buc
 	}
 	seriesOut := map[string]any{}
 	var total []float64
-	// Python 按 series 插入序输出；Go 按字典序（确定性，归一化对拍不受影响）。
-	for _, series := range sortedHistKeys(cells) {
+	order := bucket.histOrder[name]
+	if len(order) == 0 {
+		order = sortedHistKeys(cells)
+	}
+	for _, series := range order {
+		if _, ok := cells[series]; !ok {
+			continue
+		}
 		cell := cells[series]
 		var row []float64
 		if spec.normalizedMode() == ModeSum {
@@ -512,13 +526,16 @@ func (a *ChartBucketAccumulator) emitHistogram(name string, spec MetricSpec, buc
 			if total == nil {
 				total = append([]float64{}, row...)
 			} else {
+				// 对齐 Python zip 语义：结果宽度取两者较短（跨流行宽不同时截断）
 				width := len(total)
 				if len(row) < width {
 					width = len(row)
 				}
+				merged := make([]float64, width)
 				for i := 0; i < width; i++ {
-					total[i] += row[i]
+					merged[i] = total[i] + row[i]
 				}
+				total = merged
 			}
 		}
 	}
