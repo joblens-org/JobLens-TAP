@@ -127,7 +127,7 @@ go run ./cmd/difftest \
 ## Task 1: Go 单体镜像与 CI job（新增，不动 legacy Python 镜像）
 
 **Files:**
-- Create: `$TAP/deployments/Dockerfile.joblens`（构建上下文为 `backend/`；**文件名待确认**，不得覆盖 `$TAP/deployments/Dockerfile`）
+- Create: `$TAP/deployments/Dockerfile.joblens`（构建上下文为 `backend/`；不得覆盖 `$TAP/deployments/Dockerfile`）——**已于 2026-09-18 落地（`167bec6`，`golang:1.27-alpine` + `almalinux:9`）**；CI 镜像 job 仍待新增
 - Modify: `.gitlab-ci.yml`（新增镜像 job；**job 名待确认**，建议 `build-joblens-image`；不得改动既有 `build-backend-image` / `build-frontend-image` / `trigger-deploy-pipeline` 语义）
 - Test: 本地 `docker build` + 容器冒烟 `$TAP/scripts/smoke-joblens.sh`
 

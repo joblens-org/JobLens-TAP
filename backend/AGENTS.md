@@ -92,8 +92,9 @@ pkg/utils/                # 预留，当前为空
 
 ## CI / CD
 
-- CI 配置在**仓库根** `.gitlab-ci.yml`（JobLensSpectra monorepo）：test-go（在 `backend/` 下执行）/ test-python（`legacy/`）/ test-frontend（`frontend/`）+ 双镜像 + 部署触发
-- 构建命令: `CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o bin/server ./cmd/server`
+- CI 配置在**仓库根** `.gitlab-ci.yml`（JobLensSpectra monorepo）：test-go（`golang:1.27-alpine`，在 `backend/` 下执行）/ test-frontend（`node:20-alpine`）+ 双镜像 + 部署触发；legacy Python 测试已移出 CI（仅本地对拍用）
+- CI 在 runner 主机（htcondor01/82.24）以 `docker run` 执行，内网不通 Docker Hub → 所需镜像须预先 `docker save | ssh … docker load` 到该机；test-go 用 `sh -c`（登录 shell 会重置 PATH 丢掉 `/usr/local/go/bin`）并显式 `GOPATH=/tmp/go`、`GOPROXY=https://goproxy.cn,direct`
+- 构建命令: `CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o bin/server ./cmd/server`；单体镜像见 `deployments/Dockerfile.joblens`（构建 `./cmd/joblens`，`golang:1.27-alpine` + `almalinux:9`）
 - 后端镜像推送到 `dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend`（过渡期镜像源为 `legacy/backend/Dockerfile`）
 - 代理: 国内使用 `GOPROXY=https://goproxy.cn,direct`
 - TAP 镜像：`deployments/Dockerfile`（构建上下文为 `backend/`，见 `.github/workflows/docker-publish.yml`）；本地栈 `deployments/docker-compose.yml`

@@ -309,4 +309,4 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 - [x] 元数据收口评估有结论：**本阶段不合并**，理由与漂移风险见 `backend/internal/viz/jobs/service.go` 头注（含 Phase 4 建议：启动期 `registry 采集器名 ⊆ collectors.Registry` 一致性校验）
 - [x] 第三方端点（timeseries/raw/schema）行为不变（TAP 注册块零改动 + 冻结面测试钉死）；Grafana 适配层默认关且不影响原始端点
 - [x] `cmd/joblens` 单进程可启动（装配测试 + 冒烟脚本）；TAP 数据面行为零改动；日志 token 脱敏由 T1 测试与 grep 验证
-- [x] 前端代码未改动（提交仅涉 `backend/` 与 `docs/`；`frontend/` 仅待 E2E 验证）；提交按 Task 粒度、可回滚
+- [x] 前端改动仅限 Phase 4 G0-2 计划内（`frontend/e2e/**` 冒烟与真实负载抓取用例、`playwright.config.ts`、vite dev 代理补 `/joblens/{auth,api}` 前缀改写）；业务代码未改；提交按 Task 粒度、可回滚

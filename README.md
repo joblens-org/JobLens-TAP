@@ -24,10 +24,11 @@ JobLens 统一仓库：前端（Vue 3 + Vite）+ 后端（Go 单体，自 JobLen
 ## 构建与运行
 
 ```bash
-# 后端（Go 1.25+；Go 代码与测试均在 backend/ 下执行）
+# 后端（Go 1.27；Go 代码与测试均在 backend/ 下执行）
 cd backend && go test ./...
 
 # Python 参考实现（difftest 基线；在 legacy/ 下运行以保持 `import backend.*`）
+# 注意：legacy 测试仅作本地对拍基线保留，CI 已不再运行（见下文 CI 一节）
 cd legacy && python -m pytest backend/tests -q
 
 # 前端
@@ -39,14 +40,15 @@ docker compose build && docker compose up -d
 
 ## CI（GitLab）
 
-`.gitlab-ci.yml` 三条测试线 + 两个镜像 + 部署触发：
+`.gitlab-ci.yml` 两条测试线 + 两个镜像 + 部署触发：
 
-- `test-go`：`backend/` 下 `go vet ./... && go test ./...`
-- `test-python`：`legacy/` 下 pytest（保持对拍基线绿）
-- `test-frontend`：`npm ci && npm run test:unit && npm run build`
-- `build-backend-image`：`legacy/backend/Dockerfile` → `dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend`
+- `test-go`：`golang:1.27-alpine` 容器内 `go vet ./... && go test ./...`（`GOPATH=/tmp/go`、`GOPROXY=https://goproxy.cn,direct`；用 `sh -c` 而非 `sh -lc`——登录 shell 的 `/etc/profile` 会重置 PATH、丢掉 `/usr/local/go/bin`）
+- `test-frontend`：`node:20-alpine` 容器内 `npm ci && npm run test:unit && npm run build`
+- `build-backend-image`：`legacy/backend/Dockerfile` → `dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend`（过渡期 Python 镜像/回滚用）
 - `build-frontend-image`：`frontend/Dockerfile` → `.../joblens-visualisation-frontend`
 - `trigger-deploy-pipeline`：main 分支触发部署项目（需配置 `TARGET_REGISTRY_USER/PASSWORD`、`GITLAB_URL/GITLAB_PROJECT_ID/GITLAB_TOKEN`）
+- **runner 前置**：CI 在 `htcondor01`（82.24）用 `docker run` 执行，且内网无法直连 Docker Hub → 所需镜像必须已在 runner 本地存在，否则镜像拉取超时失败。当前已具备：`golang:1.27-alpine`、`node:20-alpine`、`nginx:1.27-alpine`、`almalinux:9.8`。新增镜像用 `docker save <img> | ssh <runner> docker load` 同步。
+- **单体镜像**：`backend/deployments/Dockerfile.joblens`（`golang:1.27-alpine` 构建 `./cmd/joblens` + `almalinux:9` 运行），构建：`cd backend && docker build -f deployments/Dockerfile.joblens -t joblens-spectra:dev-go .`
 
 ## 合并与重写进度
 
@@ -54,8 +56,11 @@ docker compose build && docker compose up -d
 - **Phase 1 完成**：viz 基础层 Go 化——config / cluster / collectors / store / scheduler / auth（与 legacy 逐条对齐，`go test -race` 全绿）
 - **仓库结构收敛**：Go 后端（cmd/internal/pkg/tests/tools/doc/deployments/scripts）迁入 `backend/` 子目录；`legacy/` 保留根位至 Phase 5 退役；CI / compose / Dockerfile / 脚本路径同步更新
 - **Phase 2 完成**：detail 管线 Go 化——golden 26/26 逐帧回放通过、真实数据跨实现对拍 6 用例通过（`docs/performance/phase2-realdiff.md`）
-- **Phase 3 完成**：业务端点（前端面 46 + Agent 面 + auth 13 路由）与路径合并落地、`cmd/joblens` 单进程可运行；本地 `go test -race -short ./...` 22 包全绿。真机验收（difftest 双跑 / Playwright / 性能对照）因 ES 不可达**阻塞**（见状态记录）
-- 后续：Phase 4 生产灰度与回滚（计划已产出 `phase4.md`，需先过 Gate 0）→ Phase 5 legacy 退役
+- **Phase 3 完成**：业务端点（前端面 46 + Agent 面 + auth 13 路由）与路径合并落地、`cmd/joblens` 单进程可运行；`go test -race -short ./...` 23 包全绿
+- **真机验收完成（Gate 0 三项）**：真机 difftest（TAP 面 A/B 9/9、前端+Agent 40/40、第三方 6/6）、Playwright 双后端 6/6、真机性能对照 7 端点全部不劣化（`docs/status/2026-09-18-go-merge-status.md` §六一/§七）
+- **真实前端负载压测**：以 82.26 dev 库中的真实仪表盘 + 浏览器抓取的真实请求体跑压测，暴露并修复「出站预算按整块 blob 计量」等缺陷；Resources tab c=1 吞吐 2.1×、p50 快 2.2×（Python 基线同机对照）
+- **单体镜像与 82.26 手动栈**：`deployments/Dockerfile.joblens`（`joblens-spectra:dev-go`）；82.26 上 `spectra-backend`:8092 + `spectra-frontend`:8091 与既有 dev 栈并存（详见状态记录）
+- 后续：Phase 4 生产灰度与回滚（计划已产出 `phase4.md`）→ Phase 5 legacy 退役
 
 工作状态记录（已完成/未完成清单）：`docs/status/2026-09-18-go-merge-status.md`。
 计划详情：`docs/superpowers/plans/2026-09-18-joblens-go-merge.md`（总体 v3.2）与 `phase1/2/3/4`（分阶段）；POC 结论：`docs/performance/go-merge-poc.md`。

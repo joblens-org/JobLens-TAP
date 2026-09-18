@@ -174,7 +174,9 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 **归一化/白名单（均已在用例内注明理由）**：`time`（health 服务端时钟）、`build`/`commit`/`clusters`（es_health 实例构建与懒加载客户端键）、`last_heartbeat`（registry 实时心跳）、`generated_at`（响应生成时刻）、`query_time_ms`/`bytes`（耗时与流字节记账，同侧多次运行亦抖动）；`indices*`/`common_aliases`/`collectors` 数组排序（两侧同源 map 随机序）。第三方用例改用封闭历史窗口 `2026-09-17 20:00–21:00 +08:00`（计划口径：避免活跃写入与相对窗口造成假失败）。
 
-**后续补充（同日）**：为让详情流走真实数据，写入一条 `monitor_record`（owner=dev-user、job=73992885.0、cluster=IHEPCondor、user_groups=dev-group；两后端共享同一 SQLite，故两侧同时可见）→ 18 条流式用例进入真实数据路径（17 通过）。该步骤顺带暴露并在 `774f358` 修复了三个缺陷：`Store.AddRecord` 不感知 `user_groups` 的去重短路（记录永不落库而上层报成功）、`created_at` 被驱动格式化为 RFC3339（与 `dict(row)` 原文不一致）、`interop_test` 的假时钟时间炸弹。
+**后续补充（同日）**：为让详情流走真实数据，写入一条 `monitor_record`（owner=dev-user、job=73992885.0、cluster=IHEPCondor、user_groups=dev-group；两后端共享同一 SQLite，故两侧同时可见）。该步骤暴露并在 `774f358` 修复了三个缺陷：`Store.AddRecord` 不感知 `user_groups` 的去重短路（记录永不落库而上层报成功）、`created_at` 被驱动格式化为 RFC3339（与 `dict(row)` 原文不一致）、`interop_test` 的假时钟时间炸弹。
+
+> **更正（重要）**：该记录使作业对 dev-user「可见」，但 dev-group 的 Condor 路由落 fallback `schedd06`，而这些用例窗口（09-17）在该路由下**没有数据** → 那 18 条流式用例实际是**空结果比对**（仅 meta+done 两帧），并未覆盖真实数据路径。真实数据覆盖在 §8.1 改用 physics 路由（schedd10）后完成，并立刻暴露了两处新缺陷。
 
 **已修复（本轮收尾）**
 - `covered_until` 偏移写法（`3407c9e`）：根因不是格式器，而是**平局取向**——legacy 的
@@ -227,7 +229,53 @@ git diff --name-only b8a81de..HEAD -- frontend/ legacy/   # 空（零改动）
 
 | 对拍 | 结果 |
 |---|---|
-| Pass A（前端 34 + Agent 6，对 Python 基线） | **40/40**（`covered_until` 平局取向修复后） |
+| Pass A（前端 34 + Agent 6，对 Python 基线） | **40/40**（`covered_until` 平局取向修复后）；注意：其中 18 条流式用例走 dev-group 路由且该窗口无数据 → 空结果比对，真实数据路径见 §8.1 |
 | Pass B（第三方 6，对线上 TAP） | **6/6** |
 | TAP 面 A/B（9 查询，对线上 TAP） | **9/9** |
 | E2E（前端冒烟 ×2 后端） | **6/6 + 6/6** |
+
+---
+
+## 八、真实前端负载压测、CI 修复与 82.26 手动栈（2026-09-18 续）
+
+### 8.1 真实负载压测（暴露并修复两处关键缺陷）
+
+**方法**：从 82.26 dev 库导出真实仪表盘 `job-detail-default`（v20）导入本机库，用 Playwright 驱动真实详情页**抓取前端实际发出的 `charts[]` 请求体**（Resources 4 图 tp=599/bw=7000；GPU/File IO/IO Latency/FS Metadata 各 1 图 tp=1280/bw=3000），窗口平移到有数据的小时并显式带 `user_groups:["physics"]`（模拟 physics 会话路由），对单体与 Python 基线（同机同 ES）双跑。
+
+**修复前**：三个数据量大的 tab 全部以 `detail_frame_budget` error 帧结束（Resources 73KB / 0-3 complete；File IO 643B；IO Latency 651B），Python 同请求正常（2.52MB / 888KB / 426KB）。
+
+**修复后**（`745ceb5` 分支字段补 `data.` 根 + `826604c` 出站预算逐帧计量）：
+
+| tab | 单体 | Python | 结构核对 |
+|---|---|---|---|
+| Resources(4 图) | 0.332s / 2,512,645B / 3-3 | 0.595s / 2,523,337B / 3-3 | 15/15 帧，逐 output 点数一致 |
+| File IO | 0.259s / 887,441B / 3-3 | 0.722s / 887,935B / 3-3 | 8/8 |
+| IO Latency | 0.146s / 425,656B / 3-3 | 0.184s / 425,656B / 3-3 | 4/4 |
+| GPU / FS Metadata | 0.025s / 0.020s / 3-3 | 0.018s / 0.024s / 3-3 | 2/2 |
+
+**并发（Resources tab，c=1/2/4 × 20s）**：单体 3.62 rps / p50 0.260s、c=2 7.42 rps 零拒绝、c=4 命中准入；Python 1.69 rps / p50 0.566s 且 c=2 起大量拒绝（单体吞吐 2.1×、p50 快 2.2×）。
+
+**附带修复**（`7ce625d`）：vite dev 代理缺 `/joblens/{auth,api}` 前缀改写 → 本地详情页一直 `Authentication initialization failed` 503（前端 SITE_BASE 带前缀落到 SPA fallback）；已按生产 nginx 语义补齐，并新增真实负载抓取用例 `frontend/e2e/capture.spec.ts`。
+
+### 8.2 CI 修复与镜像（runner: htcondor01 / 82.24）
+
+- `test-go` 改用 **`golang:1.27-alpine`**；runner 内网无法直连 Docker Hub → 镜像须预先同步到该机（已 `docker save | ssh docker load` 同步 `golang:1.27-alpine`；`node:20-alpine`、`nginx:1.27-alpine`、`almalinux:9.8` 原已具备）。
+- 命令改用 `sh -c`（登录 shell 的 `/etc/profile` 会重置 PATH、丢掉 `/usr/local/go/bin`），并显式 `GOPATH=/tmp/go`、`GOPROXY=https://goproxy.cn,direct`、`GOSUMDB=sum.golang.google.cn`；本地与 82.24 均以该命令验证 `go vet ./... && go test ./...`。
+- **移除 `test-python`**（legacy Python 测试移出 CI，仅本地对拍保留）；`build-backend-image` 的 `needs` 同步调整。
+- 新增单体镜像 `backend/deployments/Dockerfile.joblens`（`golang:1.27-alpine` 构建 `./cmd/joblens` + `almalinux:9` 运行，`167bec6`）；已推送至 `origin`（`code.ihep.ac.cn:wangzhenyuan/JobLensSpectra`）。
+
+### 8.3 82.26 手动栈（与既有 dev 栈并存）
+
+| 入口 | 内容 |
+|---|---|
+| `http://192.168.82.26:8091/joblens/` | 前端（真实前端镜像 + nginx，`BACKEND_UPSTREAM=spectra-backend:8000`） |
+| `http://192.168.82.26:8092` | 单体直连（`/health` `/schema` `/api/v2/*` `/data/*`） |
+
+容器 `spectra-backend`/`spectra-frontend`（网络 `visualization_default`）；数据目录 `/data/visualization-data-go/joblens.db`（dev 库副本，含真实仪表盘与记录）；auth=dev；管理 API 在 82.26 白名单内可直连 `192.168.83.20`。既有 dev 栈（8090/Python）未改动。已知限制：dev 模式用户固定 `dev-user` 且宿主机无该账号 → 组回退 `dev-group` → Condor 路由落 fallback schedd06，页面级真实数据需建一个属于目标组的 `dev-user`，或经 API 显式传 `user_groups`。
+
+### 8.4 仍遗留
+
+- 校验错误体（422）形态与 pydantic 逐字段复刻（本仓前端仅读状态码、不解析该结构，列为契约保真度项）。
+- 第三方面基线用线上旧构建 TAP 代理已退役的 Python TAP（`bytes` 等记账差异属版本漂移）。
+- difftest 建议增补「非空路由」用例——空结果比对会漏检真实缺陷（本轮两次印证）。
+- 长窗口/压测后 RSS 峰值 ~9.3GiB（一次 6 天请求触发 GC 后回落 311MiB）→ 生产设 `GOMEMLIMIT` 并做分配剖析。
