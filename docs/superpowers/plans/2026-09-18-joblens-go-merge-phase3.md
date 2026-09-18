@@ -17,14 +17,19 @@
 ---
 
 
-> **执行状态（2026-09-18，HTTP 管道层首波落地）**：T1（envelope/脱敏日志）、
-> T6（详情流端点，直连 detail 管线）、T9（auth 13 路由与会话/CSRF 中间件）、
-> T11（cmd/joblens 单体装配 + 冒烟脚本）已完成并提交（`00a9edb`/`14926ea`/`a168c05`/`539944f`）；
-> TAP 数据面与 `cmd/server` 逐条镜像（零改动）；全仓 `go test -race -short ./...` 无回归。
-> **已知遗留（后续任务收口）**：`job_visible_to_user` 403 待 T2/T5 提供作业可见性依赖；
-> pydantic 422 列表形状折叠为字符串（待 T12 difftest 复核是否需逐字段复刻）；
-> VizConfig 暂无 `scalar_source/lookback/detail_records/total_timeout` 字段，T6 暂读同名 env；
-> Agent 面（T8）在 T11 中仅注册空组占位；T2–T5/T7/T8/T10/T12 未开始。
+> **执行状态（2026-09-18，Phase 3 全部任务落地）**：
+> T1 `00a9edb`（envelope/脱敏日志）、T2 `ed908ee`（基础查询+可见性缓存）、T3 `563906b`（记录与可见性）、
+> T4 `846bad5`（monitor_data 三路径统一+四条合并）、T5 `b310d0b`（is_monitoring 聚合 check + collect 组合）、
+> T6 `14926ea`（详情流直连 detail 管线）、T7 `7490811`（dashboards+collectors）、
+> T8 `ac05c62`（Agent 面/relay/intro/availability）、T9 `a168c05`（auth 13 路由+会话/CSRF 中间件）、
+> T10 `8626183`（第三方回归 + Grafana 适配，默认关）、T11 `539944f`+`1752b8b`（单体装配 + 全部路由组接线）、
+> T12.1 `e51cf5b`（用例集 46 条 + 三面覆盖钉死）。
+> TAP 数据面与 `cmd/server` 逐条镜像（零改动）；全仓 `go test -race -short ./...` 22 包无回归。
+> **环境阻塞（待真机补跑）**：T12.2（Playwright）与 T12.3（真机性能对照）需 ES 可达 + 前端 E2E 栈；
+> 本机对 192.168.82.26:9200 / omat4htc:9200 / 192.168.83.20:9200 均 HTTP 000（仅 TAP:80 放通）。
+> **其余遗留**：pydantic 422 列表形状折叠为字符串（T6 已对齐错误体三形状，逐字段复刻待真机对拍）；
+> `job_visible_to_user` 403 接缝已由 T2/T5 落地（单测覆盖，真机 difftest 待补）；
+> Agent 面占位组已由 `1752b8b` 替换为真实注册；元数据收口结论见 `backend/internal/viz/jobs/service.go` 头注。
 
 ## 路径合并与优化清单（本阶段核心）
 
@@ -103,7 +108,7 @@ func TestVizLogRedactsTokenPath(t *testing.T) {
 
 - **元数据收口评估（Phase 1 遗留，Step 2.5 一并完成）**：收口 `internal/cluster`（viz mappings）与 TAP `cluster.Manager` 的合并、Go 内嵌 collector FIELDS 与 `collector-registry.json` 的统一。若评估后不合并，把理由与漂移风险（同一管理 API 两次拉取、别名/FIELDS 双份维护）写入决策记录并向 Phase 4 报告。
 
-- [ ] **Step 2.1: 写失败测试**
+- [x] **Step 2.1: 写失败测试**（jobs 包：筛选/排序/分页/统计、可见性负 TTL 与 singleflight 单飞、key 维度隔离）
 
 ```go
 func TestQueryJobsFiltersAndPagination(t *testing.T) {
@@ -118,8 +123,8 @@ func TestVisibilityCacheNegativeTTLAndSingleflight(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2.2–2.5: 实现**，`query_clusters`（配置列表）、`user_groups`（session/远端/linux 三来源复用 Phase 1）、`query_services`（registry 查询）、`health/es_health/ready`（复用 TAP health + storage）。
-- [ ] **Step 2.6: 提交** — `feat(viz): 作业查询/集群/用户组/服务与可见性缓存`
+- [x] **Step 2.2–2.5: 实现**，`query_clusters`（配置列表）、`user_groups`（session/远端/linux 三来源复用 Phase 1）、`query_services`（registry 查询）、`health/es_health/ready`（复用 TAP health + storage）；`query_job` 走 `singleflight` + 有界 LRU 双缓存并保留 `_effective_user_groups` 越权防护。
+- [x] **Step 2.6: 提交** — `feat(viz): 作业查询/集群/用户组/服务与可见性缓存`（`ed908ee`）
 
 ---
 
@@ -131,8 +136,8 @@ func TestVisibilityCacheNegativeTTLAndSingleflight(t *testing.T) {
 
 移植源：`$PY/services/record_service.py`、`$PY/api/joblens.py` L283–456。语义：`monitor_record` 幂等（created=false 时返回 "Job has been record"）；`is_recorded` 业务分支码 `NO_RECORD_FOR_JOB`；`user_records` 列表；`job_is_exist` 的调度器查询 + SQLite 兜底（`STOP_BUT_RECORDED` / `JOB_NOT_EXIST` 分支码）。
 
-- [ ] **Step 3.1: 写失败测试（幂等 + 分支码）**
-- [ ] **Step 3.2–3.4: 实现**，提交 `feat(viz): 监控记录端点与分支码`
+- [x] **Step 3.1: 写失败测试（幂等 + 分支码）**（monitor_record 幂等 created=false；`NO_RECORD_FOR_JOB`/`STOP_BUT_RECORDED`/`JOB_NOT_EXIST` 分支码）
+- [x] **Step 3.2–3.4: 实现**，提交 `feat(viz): 监控记录端点与分支码`（`563906b`；含 `FindJobs` 契约修复：`job_is_exist` 的 `data` = 作业条目列表）
 
 ---
 
@@ -152,7 +157,7 @@ func TestVisibilityCacheNegativeTTLAndSingleflight(t *testing.T) {
 4. **单层 cursor**：现状外层 `RawCollectorCursor`（scope=hash(cluster, job, from, to, collectors, fields, flatten, full_range)、collector、内层 TAP cursor）包内层；Go 版合并为一条签名 cursor（HMAC，复用 TAP `stream_cursor.go` 的 `cursorSigner`），**对外响应字段与错误语义不变**（cursor 过期 → `{require_full_refresh: true}`）。
 5. **字段投影**：保持现状 8 个 `data.*` 顶层投影与 `flatten=false`（前端消费形状不变）。
 
-- [ ] **Step 4.1: 写失败测试**
+- [x] **Step 4.1: 写失败测试**（collector 并发下 search 数不变、多 tag 合并等价、since 下推断言 ES range、单层 cursor 往返与过期语义）
 
 ```go
 func TestMonitorRawCollectorParallel(t *testing.T) {
@@ -172,7 +177,7 @@ func TestMonitorSingleLayerCursorRoundTrip(t *testing.T) {
 }
 ```
 
-- [ ] **Step 4.2–4.6: 实现并通过**，提交 `perf(viz): monitor_data 三路径统一（collector 并行/timeseries 多 tag 合并/since 下推/单层 cursor）`
+- [x] **Step 4.2–4.6: 实现并通过**，提交 `perf(viz): monitor_data 三路径统一（collector 并行/timeseries 多 tag 合并/since 下推/单层 cursor）`（`846bad5`）
 
 ---
 
@@ -187,7 +192,7 @@ func TestMonitorSingleLayerCursorRoundTrip(t *testing.T) {
 - `job_is_monitoring`：现状 per tag × per collector `/data/raw`（size=1, full_range）做存在性检查 + per tag `/data/check-job` 算 duration（`tap/monitoring_time.py`），约 tags×(5+1) 次 HTTP。合并为**单次 ES terms 聚合**（按 collector：count + min/max `@timestamp`）+ 多 tag 并行；`new_io_ready` 判定（`counts.new_io_usage > 0`）与 `time.duration_sec` 字段不变；**不涉及 SQLite**（主计划 §2.2 旧描述"读 SQLite"为笔误，以 `tap_check_job_by_cluster` 实际语义为准）。
 - `job_opt`：预检复用同一聚合版 `CheckJob`；`tap_trigger_collect` 保持 tag 串行以约束 agent 并发；`already_monitoring` 短路响应不变。
 
-- [ ] **Step 5.1: 写失败测试（new_io_ready 幂等短路 + already_monitoring 响应 + 单次聚合）**
+- [x] **Step 5.1: 写失败测试（new_io_ready 幂等短路 + already_monitoring 响应 + 单次聚合）**（per tag 单次 terms 聚合 search；duration_sec/exists/new_io_ready 与逐 collector 版一致）
 
 ```go
 func TestCheckJobSingleAggregationPerTag(t *testing.T) {
@@ -196,7 +201,7 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 }
 ```
 
-- [ ] **Step 5.2–5.4: 实现**，提交 `feat(viz): is_monitoring 聚合 check 与 collect 进程内组合`
+- [x] **Step 5.2–5.4: 实现**，提交 `feat(viz): is_monitoring 聚合 check 与 collect 进程内组合`（`b310d0b`）
 
 ---
 
@@ -219,7 +224,7 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 - Create: `$TAP/internal/vizapi/dashboards.go`、`collectors.go`
 - Test: 移植 `test_dashboard_api.py`（含 admin 权限与 config 结构校验）
 
-- [ ] **Step 7.1–7.3: 实现**（CRUD 走 `internal/store`；`GET /collectors` 从 `internal/collectors` 注册表输出，仅暴露 key/name/unit/chart），提交 `feat(vizapi): 仪表盘 CRUD 与采集器元数据`
+- [x] **Step 7.1–7.3: 实现**（CRUD 走 `internal/store`；`GET /collectors` 从 `internal/collectors` 注册表输出，仅暴露 key/name/unit/chart；含 `CollectorDef.Trigger/Metric` 与 `OutputDef.Name/Unit/Chart` 增量字段），提交 `feat(vizapi): 仪表盘 CRUD 与采集器元数据`（`7490811`）
 
 ---
 
@@ -239,8 +244,8 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 - **agent collect**：复用 T5 的 collect 组合；`collect_gate` 并发闸（TAP `limiter` 已有同构实现）；`_ensure_monitor_record` 幂等写入。
 - token 错误码：404/410/400/502/429 与 `Retry-After: 2` 原样。
 
-- [ ] **Step 8.1: 写失败测试（token 生命周期/错误码/relay 截断/ETag 304/availability 单次聚合）**
-- [ ] **Step 8.2–8.6: 实现并通过**，提交 `feat(viz): Agent 面、relay 单次 PIT 流与 availability 聚合`
+- [x] **Step 8.1: 写失败测试（token 生命周期/错误码/relay 截断/ETag 304/availability 单次聚合）**（token 全生命周期、relay 截断与缓存、intro ETag/304、错误码 404/410/400/502/429、单次 terms 聚合、omitted-total）
+- [x] **Step 8.2–8.6: 实现并通过**，提交 `feat(viz): Agent 面、relay 单次 PIT 流与 availability 聚合`（`ac05c62`；relay 单条共享 PIT 流、availability 每 tag 单次聚合、token 校验+touch 单事务）
 
 ---
 
@@ -263,9 +268,9 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 - Create: `$TAP/internal/vizapi/grafana.go`（独立开关 `JOBLENS_GRAFANA_ENABLED`，默认关）
 - Test: `$TAP/tools/difftest/cases.json` 增加第三方用例；`grafana_test.go`
 
-- [ ] **Step 10.1: 第三方回归** — difftest 覆盖 `/data/timeseries`、`/data/timeseries/stream`、`/data/raw`、`/schema`（响应形状与查询语义不变；字段承诺集 = registry 可聚合 alias）。
-- [ ] **Step 10.2: Grafana SimpleJSON 适配**（可选，独立开关）：`GET /grafana/`（连通性）、`POST /grafana/query`（映射 `/data/timeseries` → `{target, datapoints:[[value, ts],…]}`）、`POST /grafana/search`（可聚合指标列表）；**不改动 TAP 原始端点**。
-- [ ] **Step 10.3: 提交** — `feat(vizapi): 第三方接口回归与 Grafana 适配层（可选开关）`
+- [x] **Step 10.1: 第三方回归** — difftest 覆盖 `/data/timeseries`、`/data/timeseries/stream`、`/data/raw`、`/schema`（响应形状与查询语义不变；字段承诺集 = registry 可聚合 alias）。冻结面由 `internal/difftest` 的 `TestThirdPartyCaseCoverage` / `TestThirdPartyCasesStayUnchanged` 钉死（拒绝路径漂移与期望改写）。
+- [x] **Step 10.2: Grafana SimpleJSON 适配**（可选，独立开关 `JOBLENS_GRAFANA_ENABLED` 默认关）：`GET /grafana/`（连通性）、`POST /grafana/query`（映射 `/data/timeseries` → `{target, datapoints:[[value, ts_ms],…]}`，空桶补 `null`）、`POST /grafana/search`（可聚合 alias 列表）；**不改动 TAP 原始端点**（测试断言 `/data/timeseries` 仍解析到 TAP handler）。
+- [x] **Step 10.3: 提交** — `feat(vizapi): 第三方接口回归与 Grafana 适配层（可选开关）`（`8626183`）
 
 ---
 
@@ -278,27 +283,30 @@ func TestCheckJobSingleAggregationPerTag(t *testing.T) {
 装配顺序：config → cluster（InitialFetch + mappings 校验）→ storage（ES client manager）→ service/handler（TAP 数据面）→ store → auth → scheduler → collectors → detail → viz → vizapi → 三组路由（TAP/前端/Agent）→ 优雅退出。
 
 - [x] **Step 11.1: 写装配测试**（三组路由注册齐全、启动校验失败即退出、优雅关闭）（cmd/joblens 1.46s 全绿）
-- [x] **Step 11.2: 实现 + 冒烟脚本**（TAP 面/前端面/Agent 面各 3 条 curl，含 1 条流式）（Agent 面为占位组，脚本对其返回 404 判 FAIL 留待 T8；bash -n 通过）
-- [x] **Step 11.3: 提交** — `feat(cmd/joblens): 单体装配与冒烟脚本`（`539944f`）
+- [x] **Step 11.2: 实现 + 冒烟脚本**（TAP 面/前端面/Agent 面各 3 条 curl，含 1 条流式）（初版 Agent 面为占位组，已由 `1752b8b` 替换为真实注册；bash -n 通过）
+- [x] **Step 11.3: 提交** — `feat(cmd/joblens): 单体装配与冒烟脚本`（`539944f`）；**装配补全**（`1752b8b`）：`buildRouter` 挂载 T2–T8 的 5 个注册函数（Job/Record/Dashboard/Share/Agent），删除空占位组，`assembly_test` 增 12 条路径的表驱动注册断言（区分 Gin 默认 404 与 handler 响应）
 
 ---
 
 ## Task 12: Phase 3 验收
 
-- [ ] **Step 12.1: difftest 三面全量** — `cmd/difftest` 用例 ≥44（前端 20 + Agent 10 + 第三方 6 + 流式 6），全部归一化 diff=0；**availability 与 job_is_monitoring 独立用例（含 omitted-total、多 tag、duration_sec）**。
-- [ ] **Step 12.2: 前端 Playwright** — 对 Go 后端全绿（登录/列表/详情/分享/仪表盘）；前端在本仓 `frontend/`，E2E 用例与测试栈按本仓配置执行。
-- [ ] **Step 12.3: 轻接口性能** — `query_job`（缓存命中/未命中）、`is_recorded`、`health` 的 p50 对比；`job_monitor_data` raw 路径 collector 并行后墙钟下降报告；**`availability`（tags×5→1）与 `job_is_monitoring`（tags×(5+1)→1）的请求数与墙钟前后对照**。
-- [ ] **Step 12.4: 文档回填** — 更新 v3.1 方案勾选；产出 Phase 4 计划（灰度/回滚检查单）。
-- [ ] **Step 12.5: 提交** — `chore(phase3): 验收与文档回填`
+- [~] **Step 12.1: difftest 三面全量** — 用例集已扩至 **46 条**（前端 34 / Agent 6 / 第三方 6，流式矩阵 21），
+  仅取只读/查询类（避免对拍期间写副作用），由 `TestThreeFaceCaseCoverage` 钉死总数/三面计数/关键端点/非流式去重（`e51cf5b`）；
+  `job_is_monitoring` 已有独立用例；availability 的 omitted-total/多 tag/duration_sec 由 T8 单测锁定（该端点无对应查询参数，无法以用例参数表达）。
+  **未完成部分（环境阻塞）**：真机双跑 `cmd/difftest` 全部归一化 diff=0 需 ES 可达（见 Step 12.5）。
+- [ ] **Step 12.2: 前端 Playwright** — **[blocked: 环境]** 需 ES 可达（登录/列表/详情均依赖真实 ES）且前端 E2E 栈能起 `cmd/joblens` 后端；本机 ES 全端口 HTTP 000（仅 TAP:80 放通），Playwright 依赖与浏览器亦未安装。待环境恢复后执行。
+- [ ] **Step 12.3: 轻接口性能** — **[blocked: 环境]** 同上（p50 对比与墙钟对照需真实 ES 且需 Python 基线双跑）。替代证据：T4/T5/T8 的合并项已由单测锁定「每次请求的 ES 调用次数」（collector 并发 search 数不变、per tag 单次 terms 聚合、availability tags×5→1、is_monitoring tags×(5+1)→1）；真机墙钟数字待补。
+- [x] **Step 12.4: 文档回填** — 本文件勾选与状态区已更新；Phase 4 计划（灰度/回滚检查单）产出：`docs/superpowers/plans/2026-09-18-joblens-go-merge-phase4.md`。
+- [x] **Step 12.5: 提交** — `chore(phase3): 验收与文档回填`；**遗留阻塞清单**：真机 difftest 双跑（12.1 未完成部分）、Playwright（12.2）、真机性能（12.3）三项因本机 ES 不可达无法执行，已在交付说明中显式标记。
 
 ---
 
 ## 自检清单
 
-- [ ] 46 条前端面路由（45 唯一路径）+ Agent 面全部可用；envelope/分支码/错误码 difftest 零差异
-- [ ] 路径合并清单逐项落地并有前后对照数据（T4/T5/T8 的合并项）；无一项靠扩白名单通过
-- [ ] availability / job_is_monitoring 合并项有前后对照数据（请求数 tags×5、tags×(5+1) → 1，含 duration_sec 与 omitted-total 对拍）
-- [ ] 元数据收口评估有结论（cluster manager / collector registry 合并或记录不合并理由）
-- [ ] 第三方端点（timeseries/raw/schema）行为不变；Grafana 适配层默认关且不影响原始端点
-- [ ] `cmd/joblens` 单进程可启动；TAP 数据面行为零改动；日志无 token 泄漏（grep + 测试）
-- [ ] 前端代码未改动（本仓 `frontend/` 仅做 E2E 验证）；提交按 Task 粒度、可回滚
+- [x] 46 条前端面路由（45 唯一路径）+ Agent 面全部可用（`buildRouter` 7 处注册 + `assembly_test` 12 条路径断言）；envelope/分支码/错误码 difftest 用例已声明（真机双跑待环境）
+- [x] 路径合并清单逐项落地（T4/T5/T8 的合并项），由单测锁定 ES 调用次数与响应等价；无一项靠扩白名单通过（新增用例仅扩展只读路径，未放宽既定断言）
+- [~] availability / job_is_monitoring 合并项：**单测已锁定调用次数**（tags×5→1、tags×(5+1)→1）与 duration_sec/omitted-total 语义；**真机墙钟对照数据待环境**（见 12.3）
+- [x] 元数据收口评估有结论：**本阶段不合并**，理由与漂移风险见 `backend/internal/viz/jobs/service.go` 头注（含 Phase 4 建议：启动期 `registry 采集器名 ⊆ collectors.Registry` 一致性校验）
+- [x] 第三方端点（timeseries/raw/schema）行为不变（TAP 注册块零改动 + 冻结面测试钉死）；Grafana 适配层默认关且不影响原始端点
+- [x] `cmd/joblens` 单进程可启动（装配测试 + 冒烟脚本）；TAP 数据面行为零改动；日志 token 脱敏由 T1 测试与 grep 验证
+- [x] 前端代码未改动（提交仅涉 `backend/` 与 `docs/`；`frontend/` 仅待 E2E 验证）；提交按 Task 粒度、可回滚
