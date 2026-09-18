@@ -5,6 +5,7 @@ import "fmt"
 // HTTP 状态码常量，避免 service 层直接依赖 net/http
 const (
 	StatusBadRequest      = 400
+	StatusBadGateway      = 502
 	StatusTooManyRequests = 429
 	StatusGatewayTimeout  = 504
 )

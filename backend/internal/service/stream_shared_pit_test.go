@@ -262,3 +262,111 @@ func TestSharedPITPerBranchPageSize(t *testing.T) {
 		t.Fatalf("counts searches=%d opens=%d closes=%d, want 4/1/1", searches, opens, closes)
 	}
 }
+
+func drainPagerWithErr(pager *SharedPITPager, ctx context.Context) (int, error) {
+	total := 0
+	for {
+		_, recs, err := pager.Next(ctx)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return total, nil
+			}
+			return total, err
+		}
+		total += len(recs)
+	}
+}
+
+// 记录预算跨分支共享：两分支合计超限即终止（kind=logical_request_budget），PIT 释放。
+func TestSharedPITRecordBudgetSharedAcrossBranches(t *testing.T) {
+	f := newPocFakeES()
+	for i := 1; i <= 3; i++ {
+		pocCpuHit(f, fmt.Sprintf("2026-09-17T10:00:%02d+08:00", i), fmt.Sprintf("c%d", i), "t1", float64(i))
+		pocIoHit(f, fmt.Sprintf("2026-09-17T10:00:%02d+08:00", i+10), fmt.Sprintf("io%d", i), "t1", float64(i))
+	}
+	srv := f.server(t)
+	defer srv.Close()
+
+	qsvc, _ := newQueryServiceForTest(t, srv.URL)
+	ctx := context.Background()
+	pager, err := qsvc.OpenSharedPITWithOptions(ctx, "c1", []BranchSpec{
+		{BranchID: "job_cpu", Collector: "cpumem", Job: "73992885.0", Fields: []string{"data.summary.cpuPercent"},
+			From: "2026-09-17T10:00:00+08:00", To: "2026-09-17T11:00:00+08:00", PageSize: 3},
+		{BranchID: "job_io", Collector: "new_io_usage", Job: "73992885.0", Fields: []string{"data.job_total.rchar"},
+			From: "2026-09-17T10:00:00+08:00", To: "2026-09-17T11:00:00+08:00", PageSize: 3},
+	}, SharedPITOptions{Budget: StreamBudget{MaxRecords: 4}})
+	if err != nil {
+		t.Fatalf("OpenSharedPITWithOptions: %v", err)
+	}
+
+	got, gotErr := drainPagerWithErr(pager, ctx)
+	if got != 3 {
+		t.Fatalf("delivered=%d, want 3 (页级记账，超限页不交付)", got)
+	}
+	var qe *QueryError
+	if !errors.As(gotErr, &qe) || qe.Kind != "logical_request_budget" {
+		t.Fatalf("err=%v, want logical_request_budget", gotErr)
+	}
+	opens, closes, _ := f.counts()
+	if opens != 1 || closes != 1 {
+		t.Fatalf("pit lifecycle opens=%d closes=%d, want 1/1", opens, closes)
+	}
+}
+
+// 字节预算：首响应即超限 → 不交付任何记录，错误终止。
+func TestSharedPITByteBudget(t *testing.T) {
+	f := newPocFakeES()
+	pocCpuHit(f, "2026-09-17T10:00:01+08:00", "c1", "t1", 1)
+	srv := f.server(t)
+	defer srv.Close()
+
+	qsvc, _ := newQueryServiceForTest(t, srv.URL)
+	ctx := context.Background()
+	pager, err := qsvc.OpenSharedPITWithOptions(ctx, "c1", []BranchSpec{{
+		BranchID: "job_cpu", Collector: "cpumem", Job: "73992885.0", Fields: []string{"data.summary.cpuPercent"},
+		From: "2026-09-17T10:00:00+08:00", To: "2026-09-17T11:00:00+08:00", PageSize: 3,
+	}}, SharedPITOptions{Budget: StreamBudget{MaxBytes: 1}})
+	if err != nil {
+		t.Fatalf("OpenSharedPITWithOptions: %v", err)
+	}
+
+	got, gotErr := drainPagerWithErr(pager, ctx)
+	if got != 0 {
+		t.Fatalf("delivered=%d, want 0", got)
+	}
+	var qe *QueryError
+	if !errors.As(gotErr, &qe) || qe.Kind != "logical_request_budget" {
+		t.Fatalf("err=%v, want logical_request_budget", gotErr)
+	}
+}
+
+// 预算内正常交付（边界 == 上限不触发）。
+func TestSharedPITBudgetWithinLimit(t *testing.T) {
+	f := newPocFakeES()
+	for i := 1; i <= 3; i++ {
+		pocCpuHit(f, fmt.Sprintf("2026-09-17T10:00:%02d+08:00", i), fmt.Sprintf("c%d", i), "t1", float64(i))
+		pocIoHit(f, fmt.Sprintf("2026-09-17T10:00:%02d+08:00", i+10), fmt.Sprintf("io%d", i), "t1", float64(i))
+	}
+	srv := f.server(t)
+	defer srv.Close()
+
+	qsvc, _ := newQueryServiceForTest(t, srv.URL)
+	ctx := context.Background()
+	pager, err := qsvc.OpenSharedPITWithOptions(ctx, "c1", []BranchSpec{
+		{BranchID: "job_cpu", Collector: "cpumem", Job: "73992885.0", Fields: []string{"data.summary.cpuPercent"},
+			From: "2026-09-17T10:00:00+08:00", To: "2026-09-17T11:00:00+08:00", PageSize: 3},
+		{BranchID: "job_io", Collector: "new_io_usage", Job: "73992885.0", Fields: []string{"data.job_total.rchar"},
+			From: "2026-09-17T10:00:00+08:00", To: "2026-09-17T11:00:00+08:00", PageSize: 3},
+	}, SharedPITOptions{Budget: StreamBudget{MaxRecords: 6}})
+	if err != nil {
+		t.Fatalf("OpenSharedPITWithOptions: %v", err)
+	}
+
+	got, gotErr := drainPagerWithErr(pager, ctx)
+	if gotErr != nil {
+		t.Fatalf("unexpected error: %v", gotErr)
+	}
+	if got != 6 {
+		t.Fatalf("delivered=%d, want 6", got)
+	}
+}

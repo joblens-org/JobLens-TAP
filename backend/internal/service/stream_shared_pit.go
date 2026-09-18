@@ -32,6 +32,8 @@ type SharedPITOptions struct {
 	// Routing PIT routing 键。"" = 方案 A（按 cluster_name 共享单 PIT，空 routing）；
 	// 非空时沿用 TAP routing 语义（方案 B 的 per-tag 形态由调用方逐 tag 打开）。
 	Routing string
+	// Budget 单层拉取预算（记录/字节），跨分支共享；零值不限。
+	Budget StreamBudget
 }
 
 type sharedPITBranch struct {
@@ -64,6 +66,7 @@ type SharedPITPager struct {
 	branches []*sharedPITBranch
 	out      chan branchPageItem
 	sem      chan struct{}
+	budget   *budgetTracker
 
 	pctx      context.Context
 	cancel    context.CancelFunc
@@ -97,7 +100,12 @@ func (s *QueryService) OpenSharedPITWithOptions(ctx context.Context, clusterRef 
 	if concurrency <= 0 {
 		concurrency = defaultBranchConcurrency
 	}
-	p := &SharedPITPager{q: s, mode: "single-pit", out: make(chan branchPageItem, 1), sem: make(chan struct{}, concurrency)}
+	p := &SharedPITPager{
+		q: s, mode: "single-pit",
+		out:    make(chan branchPageItem, 1),
+		sem:    make(chan struct{}, concurrency),
+		budget: newBudgetTracker(opts.Budget),
+	}
 	var allIndices []string
 	for i := range specs {
 		spec := specs[i]
@@ -218,6 +226,9 @@ func (p *SharedPITPager) fetchPage(pctx context.Context, b *sharedPITBranch) ([]
 	p.mu.Lock()
 	p.pages++
 	p.mu.Unlock()
+	if err := p.budget.Add(len(result.Hits), result.RawBytes); err != nil {
+		return nil, false, err
+	}
 	if len(result.Hits) == 0 {
 		return nil, true, nil
 	}
