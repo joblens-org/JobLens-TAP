@@ -310,7 +310,7 @@ POC 现状 → 正式版要求：
    - 验收：≥2 个都有数据的 tag 的作业对拍（POC 未覆盖多 tag，见 go-merge §7 P2-0 口径修正）。
 6. **`FullRange` 支持**：正式版 `BranchSpec`/上游接口需支持 `FullRange`（relay/share stream 依赖时间范围发现；无数据按空结果成功返回，对齐 TAP `NoDataError` 语义）。
 
-- [ ] **Step 6.1: 写失败测试（预取重叠 + 并发度 + 取消释放 + 多 tag 单快照）**
+- [x] **Step 6.1: 写失败测试（预取重叠 + 并发度 + 取消释放 + 多 tag 单快照）** — 2026-09-18 落地：`TestSharedPITPrefetchOverlap`/`TestSharedPITCancelReleasesAllBranches`/`TestSharedPITMultiTagSingleSnapshot`/`TestSharedPITPerBranchPageSize`（`internal/service/stream_shared_pit_test.go`）
 
 ```go
 func TestSharedPITPrefetchOverlap(t *testing.T) {
@@ -338,7 +338,7 @@ func TestSharedPITMultiTagSingleSnapshot(t *testing.T) {
 }
 ```
 
-- [ ] **Step 6.2–6.5: 实现并通过**（`-race`），提交 `perf(detail): 上游并发分页/预取与单层预算`
+- [x] **Step 6.2–6.5: 实现并通过**（`-race`）— **P2-1 范围完成（2026-09-18）**：每分支 goroutine 并发预取（channel-1，与 TAP `startPITPrefetch` 同模式）、取消释放（ctx/提前退出 → PIT 恰好关闭一次）、多 tag 单快照（fake ES 层）、`FullRange` 字段、`BranchSpec` 正式化、`StreamRawInProc` 多分支版、`detail.RecordStream` 骨架与适配；决策写入 `docs/contracts/stream-v2.md` §12（方案 A：按 cluster_name 单 PIT、routing 空）。**未完成项（P2-1 外）**：单层预算（归 Task 9 预算体系）、多 tag 并行车道（归 Task 10 aggregation）、真实 ES routing 对比与 ≥2 tag 生产对拍（Task 12）；并发调度未用 `errgroup`（改用 channel-1 预取模式）。提交：`perf(service): 共享 PIT 并发预取与取消释放` + `feat(detail): 进程内上游 RecordStream 骨架`
 
 ---
 

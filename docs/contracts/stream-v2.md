@@ -198,3 +198,22 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | v1 基线 fixtures（additive 注入源） | v1 兼容回归 | backend/tests/fixtures/detail_v1/*.ndjson |
 
 运行：`cd legacy && python3 -m pytest backend/tests/test_detail_protocol_v2.py -q`（本次执行 8 passed，2026-09-18）。
+
+## 12. 上游快照粒度决策（Phase 2 Task 6 增补，2026-09-18）
+
+本节记录 Go 合并后上游共享 PIT 的粒度决策（additive，不改动 §1–§11 既有契约条目）。
+
+**决策：方案 A —— 按 `cluster_name` 共享单 PIT，PIT/查询 routing 传空。**
+
+| 项 | 结论 | 证据 |
+|---|---|---|
+| PIT 粒度 | 同 `cluster_name` 下全部采集器分支与全部 tag 共享一个 PIT 快照；分支区分经 `_index` terms 过滤，不依赖 tag routing | `backend/internal/service/stream_shared_pit.go`；POC 前置验证 `docs/performance/poc-pit-index-filter.md` |
+| routing | 空（`OpenPIT(..., routing="", ...)`）；原 TAP 的 per-tag routing 语义不再用于详情流 | 同上 |
+| `snapshot_scope` 表述 | 同 PIT 范围内（同 cluster_name、含其全部 tag）的分支看到同一时间点视图；跨 PIT（跨 cluster_name）不承诺 | 与 §6 `snapshot_atomic=false` 兼容，本节细化范围 |
+| 多 tag 正确性 | ≥2 个有数据的 tag：单 PIT（opens=1/closes=1）、两 tag 数据完整、时间倒序 | `TestSharedPITMultiTagSingleSnapshot`（fake ES 层） |
+| 并发预取/取消 | 每分支并发预取（channel-1 重叠）；ctx 取消/提前退出 → 全部分支释放、PIT 恰好关闭一次 | `TestSharedPITPrefetchOverlap`、`TestSharedPITCancelReleasesAllBranches`、`TestMessagesEarlyExitReleasesPager` |
+| 回退路径（方案 B） | 按 tag 各建 PIT、沿用 tag routing；**尚未实现**，仅当 Task 12 生产对拍证明方案 A 异常时启用（约定开关 `JOBLENS_DETAIL_SHARED_PIT_TAGS`） | go-merge §7 Task 6 |
+| 待补验证 | 真实 ES 的 routing 空/单值性能对比（分片裁剪影响）与 ≥2 tag 生产作业对拍 → Phase 2 Task 12 | — |
+
+**对外行为不变**：本节仅约束上游数据获取方式；NDJSON 帧、`done` 汇总（returned 求和/complete 取与/failed_clusters 并集）、错误码与白名单均不变。
+

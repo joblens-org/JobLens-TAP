@@ -332,11 +332,12 @@ type RecordStream interface {
 - **口径修正**：POC 的 cluster 参数经 `buildRawPlan`/`ParseClusterFilter` 解析为单 name+单 tag，**未验证多 tag 共享/并行 PIT**（对拍通过表明该作业数据仅落在一个 tag）；多 tag 用例是 Phase 2 Task 6 的必做验证项
 - Phase 2 增量结论：页大小必须按 registry 推荐值协商（new_io=256，500 会触发 8MiB 413）；**并发分页/预取为必做项**（fs_metadata 181/1081 页时顺序轮询收益归零；page_size=64 时 1h −57%）；长窗口需替代 TAP 的 64MiB 字节预算（6h 基线 `byte_limit` 截断 2016/4320 条，POC 完整返回）
 
-### P2-1 进程内流与上游适配（2.3）
+### P2-1 进程内流与上游适配（2.3）（2026-09-18 完成；Task 6 部分项见下）
 
-- [ ] `service.StreamRawInProc`；`detail.RecordStream`（多分支共享 PIT、errgroup、取消释放）
-- [ ] 单测：10 消息 + 中途取消；多分支页预算分配；PIT 生命周期（open 1 次/close 1 次）
-- [ ] 提交：`feat(service): 进程内流与多分支 PIT`
+- [x] `service.StreamRawInProc`（多分支版）；`detail.RecordStream`（多分支共享 PIT、取消释放；并发采用 channel-1 预取而非 errgroup）
+- [x] 单测：10 消息 + 中途取消；多分支页预算分配；PIT 生命周期（open 1 次/close 1 次）（`-race` 全绿：service 4 用例 + detail 5 用例）
+- [x] 提交：`feat(service): 进程内流与多分支 PIT`（实际拆分见 phase2 计划 Task 6 注记）
+- 遗留（Task 6 内、P2-1 外）：单层预算、多 tag 并行车道、真实 ES 对拍（Task 9/10/12）；多 tag 用例为 fake ES 层，生产对拍待 Task 12
 
 ### P2-2 detail 管线（协议/预算/桶/稀疏/编排）
 
