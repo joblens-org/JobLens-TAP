@@ -74,8 +74,42 @@ GOTOOLCHAIN=auto go run ./cmd/difftest \
 | `sort_arrays` | | 路径级数组排序：点分对象路径（如 `"data.collectors"`），仅对声明路径上的数组按规范化 JSON 排序后比较；**默认关闭、其余数组严格保序** |
 
 **占位符缺失时该用例自动标 `skip` 并继续**，报告中给出缺失的占位符名。
-默认清单覆盖三面共 13 条用例（含 3 条流式）：前端面 4、Agent 面 3、第三方
-TAP 数据面 6。
+默认清单覆盖三面共 31 条用例（含 21 条流式）：前端面 22（其中 18 条详情流）、
+Agent 面 3、第三方 TAP 数据面 6。
+
+### 详情流用例（Task 12.2，18 条）
+
+全部指向 `POST /api/v2/joblens/job_monitor_data/stream`（`expect: ndjson`，逐帧比对），
+覆盖矩阵：
+
+| 维度 | 覆盖 |
+| --- | --- |
+| 图数 | 单图（cpu/mem/net/io/io_latency/fsmeta/gpu）、多图同分支、6 图全采集器、**20 图**（`detail-stream-20-charts-1h`） |
+| 窗口 | 1h、2h、3h、**6h**（`detail-stream-fsmeta-6h`，长窗口预算接受度） |
+| 表示形态 | `auto`（流式判定）、`raw`（显式）、`bucket`（显式桶宽） |
+| 集群形态 | 单集群 `{cluster}`、**多 tag** `{cluster_tags}`（`detail-stream-multi-tag-1h`） |
+| 请求形态 | charts 图级契约、legacy 平铺 `outputs`、`sections` + `outputs`、`since` lookback |
+
+**执行条件（当前为声明式交付，尚未真机执行）**：需要 baseline（Python
+`legacy/backend`）与 target（Go）两侧同时可达同一真实 ES，且 dev 环境
+`JOBLENS_AUTH_MODE=disabled`（与既有 frontend 面用例同前提——差异工具不带会话
+cookie）。凭据只经环境变量注入：
+
+```bash
+# 详情流对拍（Task 12.2；需真实 ES 与两侧服务）
+GOTOOLCHAIN=auto go run ./cmd/difftest \
+  -cases tools/difftest/cases.json \
+  -baseline http://127.0.0.1:8000 -target http://127.0.0.1:8080 \
+  -job "$TEST_JOB_ID" \
+  -cluster "$TEST_CLUSTER_ID" \
+  -var cluster_tags="$TEST_CLUSTER_TAGS" \
+  -out report-detail.json -timeout 300s
+```
+
+未提供 `{job}`/`{cluster}`/`{cluster_tags}` 时，详情流用例自动 `skip`（不误报）。
+用例形状与覆盖度由 `internal/difftest/cases_coverage_test.go` 在单测中断言
+（≥15 条详情流用例、20 图/6h/多 tag 场景齐备、charts 窗口落在请求窗口内、
+mode 组合矩阵合法），无需真实环境即可回归。
 
 ## 归一化与比对规则
 
@@ -101,7 +135,7 @@ TAP 数据面 6。
   "generated_at": "2026-09-18T02:00:00Z",
   "baseline": "http://127.0.0.1:8000",
   "target":   "http://127.0.0.1:8080",
-  "summary":  { "total": 13, "pass": 11, "fail": 0, "skip": 2, "error": 0 },
+  "summary":  { "total": 31, "pass": 29, "fail": 0, "skip": 2, "error": 0 },
   "cases": [
     {
       "name": "tap-data-raw",
