@@ -6,6 +6,25 @@ import { buildPanelLineSeries, splitPairedBand, type PanelSeriesLeaf } from '../
 const start = Date.parse('2026-09-17T10:00:00Z')
 const times = [0, 30, 60, 90].map(seconds => new Date(start + seconds * 1000).toISOString())
 
+it('raw 响应的相同 min/max 合为采样折线，稀疏空槽经时间轴对齐后可以连线', () => {
+  const leaf = bandLeaf('CPU', 'cpu', [{ min: 0, max: 0 }, null, { min: 98, max: 98 }, null])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_cpu', representation: 'raw' })
+  expect(series).toHaveLength(1)
+  expect(series[0].data).toEqual([0, null, 98, null])
+  expect(series[0].stack).toBeUndefined()
+  expect(series[0].areaStyle).toBeUndefined()
+  const aligned = alignedTimeAxis({ xAxis: { type: 'category', data: times }, series }, [start, start + 90000])
+  expect(Array.isArray(aligned.series) && aligned.series[0].data).toEqual([[start, 0], [start + 60000, 98]])
+})
+
+it('raw 响应仍含不同极值时保留两条折线，不伪造单一原始值', () => {
+  const leaf = bandLeaf('CPU', 'cpu', [{ min: 95, max: 99 }, null, { min: 96, max: 98 }, null])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_cpu', representation: 'raw' })
+  expect(series).toHaveLength(2)
+  expect(series.map(item => item.data)).toEqual([[95, null, 96, null], [99, null, 98, null]])
+  expect(series.every(item => item.stack === undefined && item.areaStyle === undefined)).toBe(true)
+})
+
 /** 与 LinePanel.collectLeaves 对 band 叶子的处理一致：splitPairedBand 解包后按叶子缩放传入。 */
 function bandLeaf(name: string, key: string, paired: readonly unknown[], negative = false): PanelSeriesLeaf {
   const { min, max } = splitPairedBand(paired)
@@ -41,6 +60,27 @@ it('band：桶缺样本 → 该位置两序列同步 null（断点，填充不�
   // 映射后的数据点逐位断言：位置 1 与位置 3 为 null（不是 0，不被插值）
   expect(lower.data).toEqual([1, null, 3, null])
   expect(upper.data).toEqual([1, null, 4, null])
+})
+
+it('band：细粒度下孤立样本和零值仍显示标记，不跨空桶连线', () => {
+  // 真实细粒度响应中，采样周期大于桶宽，所有有效点都可能被 null 隔开。
+  const leaf = bandLeaf('CPU', 'cpu', [{ min: 0, max: 0 }, null, { min: 98, max: 99 }, null])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_cpu' })
+  for (const item of series) {
+    expect(item.symbol).toBe('circle')
+    expect(item.showSymbol).toBe(true)
+    expect(item.showAllSymbol).toBe(true)
+    expect(item.symbolSize).toBe(4)
+    expect(item.connectNulls).toBe(false)
+  }
+  expect(series[0].data).toEqual([0, null, 98, null])
+  expect(series[1].data).toEqual([0, null, 1, null])
+})
+
+it('band：连续样本保持隐藏标记，避免粗粒度图表增加视觉噪声', () => {
+  const leaf = bandLeaf('CPU', 'cpu', [{ min: 98, max: 99 }, { min: 97, max: 98 }])
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'job_cpu' })
+  expect(series.every(item => item.showSymbol === false || item.symbol === 'none')).toBe(true)
 })
 
 it('band：多指标各成一带，stack 键互不冲突', () => {

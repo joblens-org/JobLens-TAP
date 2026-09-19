@@ -28,7 +28,7 @@ const props = defineProps<{
 }>()
 
 type SeriesValue = (number | null)[]
-interface MonitorSectionData { timestamp: string[]; value: unknown }
+interface MonitorSectionData { timestamp: string[]; value: unknown; representation?: 'raw' | 'bucket' }
 interface Leaf { name: string; key: string; max: SeriesValue; min?: SeriesValue; negative: boolean }
 
 type PanelUnit = MetricUnit
@@ -198,7 +198,7 @@ const chartOption = computed<EChartsOption>(() => {
       ...(leaf.min ? { band: scaleNullable(leaf.min, { power: log, negative: leaf.negative }) } : {}),
       negative: leaf.negative,
     })),
-    { outputId: props.panel.metric.output },
+    { outputId: props.panel.metric.output, representation: section?.representation },
   )
 
   return {

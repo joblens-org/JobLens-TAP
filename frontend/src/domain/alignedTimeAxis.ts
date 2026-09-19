@@ -45,7 +45,7 @@ export function alignedTimeAxis(option: EChartsOption, range: DetailTimeRange): 
       // 必须原位保留——gapAwareLine 会把观测间隔中位数 2×以内的 null 当 v1 稀疏轴的
       // 正常空桶删除，使 min/max 边界与 areaStyle 填充跨缺口桥接。非 stack 序列
       // 沿用 gapAwareLine 的既有语义（短空槽跳过、长缺口补断线标记）。
-      data: item.stack ? mapped : gapAwareLine(mapped),
+      data: item.connectNulls ? mapped.filter(point => point[1] !== null) : item.stack ? mapped : gapAwareLine(mapped),
     }
   })
   const tooltip = Array.isArray(option.tooltip) ? undefined : option.tooltip

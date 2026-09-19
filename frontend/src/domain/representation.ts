@@ -211,7 +211,7 @@ export interface PanelSeriesResult {
  */
 export function buildPanelLineSeries(
   leaves: readonly PanelSeriesLeaf[],
-  options: { readonly outputId: string; readonly smooth?: boolean },
+  options: { readonly outputId: string; readonly smooth?: boolean; readonly representation?: 'raw' | 'bucket' },
 ): PanelSeriesResult {
   const series: LineSeriesOption[] = []
   const legendData: string[] = []
@@ -226,6 +226,27 @@ export function buildPanelLineSeries(
       : { showSymbol: false }
     // smooth 仅在调用方显式开启时写入键：LinePanel raw 序列须与既有选项形状逐字段一致
     const smooth = options.smooth === true ? { smooth: true as const } : {}
+    if (options.representation === 'raw') {
+      const distinctBounds = leaf.band && leaf.band.some((value, index) => value !== leaf.values[index])
+      const values = distinctBounds && leaf.band ? [leaf.band, leaf.values] : [leaf.values]
+      for (const [index, data] of values.entries()) {
+        const name = distinctBounds ? `${leaf.name} (${index === 0 ? 'min' : 'max'})` : leaf.name
+        series.push({
+          id: `${options.outputId}:${leaf.key}:raw:${index}`,
+          name,
+          type: 'line',
+          data: [...data],
+          connectNulls: true,
+          symbol: 'circle',
+          symbolSize: 4,
+          showSymbol: data.filter(value => value !== null).length <= 1,
+          itemStyle: { color: base },
+          lineStyle: { color: base, width: 2, type: distinctBounds && index === 0 ? 'dashed' : 'solid' },
+        })
+        legendData.push(name)
+      }
+      continue
+    }
     if (leaf.band) {
       const stackKey = `band:${options.outputId}:${leaf.key}`
       const lower: (number | null)[] = []
@@ -240,6 +261,15 @@ export function buildPanelLineSeries(
           delta.push(value - low)
         }
       })
+      const hasIsolatedPoint = lower.some((value, index) =>
+        value !== null && lower[index - 1] == null && lower[index + 1] == null,
+      )
+      const bandSymbol = {
+        symbol: 'circle',
+        symbolSize: 4,
+        showSymbol: hasIsolatedPoint,
+        showAllSymbol: true,
+      } as const
       series.push({
         id: `${options.outputId}:${leaf.key}:min`,
         name: leaf.name,
@@ -249,7 +279,7 @@ export function buildPanelLineSeries(
         connectNulls: false,
         itemStyle: { color: base },
         lineStyle: { color: base, width: 1, opacity: 0.9 },
-        symbol: 'none',
+        ...bandSymbol,
       })
       series.push({
         id: `${options.outputId}:${leaf.key}:band`,
@@ -261,7 +291,7 @@ export function buildPanelLineSeries(
         itemStyle: { color: base },
         lineStyle: { color: base, width: 2 },
         areaStyle: { color: base, opacity: 0.18 },
-        symbol: 'none',
+        ...bandSymbol,
       })
     } else {
       series.push({
