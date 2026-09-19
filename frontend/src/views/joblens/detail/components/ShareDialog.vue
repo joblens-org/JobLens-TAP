@@ -1,9 +1,8 @@
 <template>
   <!--
     ShareDialog - Job 数据分享弹窗
-    打开时向后端创建（幂等）该 Job 的分享链接，展示可复制的 AI 指令文本。
-    文本只含稳定骨架（任务一句 + 文档/数据链接 + 凭证提示）；
-    字段口径等会演进的细节由链接指向的文档实时承载，避免前端硬编码过期。
+    统一令牌模型：分享文本直接内嵌用户访问令牌 + 作业路径构造链接（无服务端创建步骤）。
+    令牌权限全集（查询/触发采集），弹窗须给出显著安全警告。
   -->
   <el-dialog
     v-model="visible"
@@ -12,11 +11,19 @@
     :close-on-click-modal="false"
   >
     <div v-loading="loading" class="share-dialog-body">
-      <template v-if="shareUrl">
+      <template v-if="shareText">
         <p class="share-hint">
           将这段文本复制给对方 AI Agent：它只含任务与链接，字段口径等说明
           Agent 会通过链接自行拉取最新版。
         </p>
+        <el-alert
+          type="warning"
+          :closable="false"
+          show-icon
+          class="share-warning"
+          title="链接内嵌你的访问令牌"
+          description="任何拿到它的人都能以你的身份查询数据并触发采集。请勿公开转发；如需撤回，请在 Agent API 中撤销或轮换令牌。"
+        />
         <el-input
           v-model="shareText"
           type="textarea"
@@ -29,6 +36,7 @@
           <el-button
             type="primary"
             data-testid="copy-share-btn"
+            :disabled="loading || rotating"
             @click="handleCopy"
           >
             Copy
@@ -38,17 +46,26 @@
       </template>
       <el-empty
         v-else-if="!loading"
-        description="Failed to create share link"
+        :description="emptyHint"
       />
+      <div v-if="!loading" class="share-actions">
+        <el-button
+          :data-testid="tokenExists ? 'rotate-share-token-btn' : 'create-share-token-btn'"
+          :loading="rotating"
+          @click="handleTokenUpdate"
+        >
+          {{ tokenExists ? 'Rotate access token' : 'Create access token' }}
+        </el-button>
+      </div>
     </div>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { createJobShare } from '@/api/share'
+import { getAgentToken, upsertAgentToken, type AgentTokenData } from '@/api/share'
 import { showError } from '@/utils/errors'
 
 const props = withDefaults(
@@ -59,7 +76,7 @@ const props = withDefaults(
     clusterName?: string
     /** 作业 ID */
     jobId?: string | number | null
-    /** 用户组（作为分享 token 的快照） */
+    /** 已废弃：令牌快照由服务端维护，保留 prop 以兼容既有调用方 */
     userGroups?: string[]
   }>(),
   {
@@ -78,6 +95,10 @@ const shareUrl = ref('')
 const introUrl = ref('')
 const expiresAt = ref('')
 const copied = ref(false)
+const rotating = ref(false)
+const tokenExists = ref(false)
+let requestVersion = 0
+const emptyHint = ref('Failed to build share link')
 
 /**
  * API 公网前缀由前端渲染：后端经 nginx 剥掉 /joblens 前缀反代，无法可靠还原
@@ -103,31 +124,79 @@ const shareText = computed(() => {
     `Stream: ${shareUrl.value}/stream\n` +
     `Availability: ${shareUrl.value}/availability\n` +
     `Legacy JSON (compatibility only): ${shareUrl.value}\n` +
-    (expiresAt.value ? `Data link expires at ${expiresAt.value}. ` : '') +
+    (expiresAt.value ? `Access token expires at ${expiresAt.value}. ` : '') +
     `Keep the links private.`
   )
 })
 
 async function loadShare(): Promise<void> {
   if (!props.jobId) return
+  const version = ++requestVersion
   loading.value = true
   copied.value = false
+  emptyHint.value = 'Failed to build share link'
   try {
-    const data = await createJobShare({
-      cluster_name: props.clusterName,
-      job_id: String(props.jobId),
-      user_groups: props.userGroups,
-    })
-    // URL 前端渲染（后端拼的 url 在反代后不可靠），token 才是后端权威输出
-    shareUrl.value = `${apiBase.value}/share/${data.token}`
-    introUrl.value = `${apiBase.value}/docs/data-intro`
-    expiresAt.value = data.expires_at || ''
+    const data = await getAgentToken()
+    if (version === requestVersion) applyToken(data)
   } catch (err) {
+    if (version !== requestVersion) return
     shareUrl.value = ''
+    introUrl.value = ''
     expiresAt.value = ''
-    showError(err, 'Failed to create share link')
+    showError(err, 'Failed to build share link')
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
+  }
+}
+
+function applyToken(data: AgentTokenData | null): void {
+  tokenExists.value = Boolean(data?.token)
+  copied.value = false
+  shareUrl.value = ''
+  introUrl.value = ''
+  expiresAt.value = ''
+  if (!data?.token) {
+    emptyHint.value = 'No access token yet. Create one to share this job.'
+    return
+  }
+  if (data.revoked) {
+    emptyHint.value = 'Access token revoked. Rotate it to generate working links.'
+    return
+  }
+  const expiry = Date.parse(data.expires_at)
+  if (!Number.isFinite(expiry) || expiry <= Date.now()) {
+    emptyHint.value = 'Access token expired or invalid. Rotate it to generate working links.'
+    return
+  }
+  const cluster = encodeURIComponent(props.clusterName)
+  const job = encodeURIComponent(String(props.jobId))
+  shareUrl.value = `${apiBase.value}/agent/${data.token}/jobs/${cluster}/${job}`
+  introUrl.value = `${apiBase.value}/agent/${data.token}/data-intro`
+  expiresAt.value = data.expires_at
+}
+
+async function handleTokenUpdate(): Promise<void> {
+  if (rotating.value || loading.value) return
+  rotating.value = true
+  const version = ++requestVersion
+  try {
+    if (tokenExists.value) {
+      await ElMessageBox.confirm(
+        'Rotating invalidates ALL previously shared links and agents using this token immediately.',
+        'Rotate access token',
+        { type: 'warning', confirmButtonText: 'Rotate', cancelButtonText: 'Cancel' },
+      )
+    }
+    const data = await upsertAgentToken()
+    if (version !== requestVersion) return
+    applyToken(data)
+    ElMessage.success('Access token updated')
+  } catch (err) {
+    if (err !== 'cancel' && err !== 'close' && version === requestVersion) {
+      showError(err, 'Failed to update access token')
+    }
+  } finally {
+    rotating.value = false
   }
 }
 
@@ -165,6 +234,10 @@ async function handleCopy(): Promise<void> {
   margin: 0 0 var(--spacing-sm);
   color: var(--text-color-secondary);
   font-size: var(--font-size-sm);
+}
+
+.share-warning {
+  margin-bottom: var(--spacing-sm);
 }
 
 .share-text :deep(textarea) {
