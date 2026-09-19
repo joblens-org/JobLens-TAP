@@ -1,0 +1,127 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/joblens/tap/internal/cluster"
+	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/model"
+	"github.com/joblens/tap/internal/scheduler"
+)
+
+func authorizationFixture(t *testing.T) (*Service, JobAccessRequest, map[string]*scheduler.Job) {
+	t.Helper()
+	svc := NewService(nil, nil, openTestStore(t))
+	svc.now = func() time.Time { return time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC) }
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) {
+		return &ResolvedCluster{Name: "canonical", Type: "condor", Tags: []string{"a", "b"}, Meta: &model.ClusterMeta{Name: "canonical", Type: "condor", Tags: []string{"a", "b"}}, Entry: cluster.MappingEntry{GroupScheddMap: map[string]string{"ga": "a", "gb": "b"}}}, nil
+	}
+	live := map[string]*scheduler.Job{"a": {JobID: "1.0", Owner: "alice", QueueTime: "2026-09-20T10:00:00Z", Raw: map[string]any{"jobId": "1.0"}}}
+	svc.LookupJobFunc = func(_ context.Context, _ *ResolvedCluster, tag, id string) (*scheduler.Job, error) {
+		return live[tag], nil
+	}
+	return svc, JobAccessRequest{ClusterName: "alias", Username: "alice", JobID: "1.0", Groups: []string{"ga", "gb"}}, live
+}
+
+func TestAuthorizeJobTrustedHistory(t *testing.T) {
+	// 给定：唯一可信来源是一次权威所有权查询。
+	svc, req, live := authorizationFixture(t)
+	first, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Historical() || first.ClusterName() != "canonical" || !reflect.DeepEqual(first.Tags(), []string{"a"}) {
+		t.Fatalf("scope=%+v", first)
+	}
+	delete(live, "a")
+	svc.now = func() time.Time { return time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC) }
+	req.Groups = []string{"gb", "ga", "ga"}
+	req.ClusterName = "canonical"
+	// 当：再次查询已确认不存在的作业。
+	history, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 则：历史权限不延长到不存在的观测时间。
+	from, to, err := history.ClampWindow("", "")
+	if err != nil || !history.Historical() || from != "2026-09-20T10:00:00Z" || to != "2026-09-20T12:00:00Z" {
+		t.Fatalf("window=%s %s historical=%v err=%v", from, to, history.Historical(), err)
+	}
+	req.LiveOnly = true
+	if _, err = svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("write err=%v", err)
+	}
+}
+
+func TestAuthorizeJobForeignOwnerRevokesSavedGrant(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	live["a"] = &scheduler.Job{JobID: "1.0", Owner: "bob", QueueTime: "2026-09-20T11:00:00Z"}
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("foreign err=%v", err)
+	}
+	delete(live, "a")
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("stale err=%v", err)
+	}
+}
+
+func TestAuthorizeJobFailsClosed(t *testing.T) {
+	svc, req, _ := authorizationFixture(t)
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	upstream := errors.New("scheduler offline")
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) { return nil, upstream }
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, upstream) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAuthorizeJobRecordsNeverGrant(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	delete(live, "a")
+	addRecord(t, svc.store, "alice", "1.0", "canonical")
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestAuthorizeJobTagCollisionAndCopies(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	live["b"] = &scheduler.Job{JobID: "1.0", Owner: "bob", QueueTime: "2026-09-20T11:00:00Z"}
+	scope, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope.Tags()[0] = "b"
+	rc := scope.ResolvedCluster()
+	if rc.Meta != nil {
+		t.Fatal("元数据不可重新拓宽 tag")
+	}
+	rc.Tags[0] = "b"
+	if !reflect.DeepEqual(scope.Tags(), []string{"a"}) || !reflect.DeepEqual(scope.ClusterRefs(), []string{"canonical:a"}) {
+		t.Fatalf("tags=%v refs=%v", scope.Tags(), scope.ClusterRefs())
+	}
+	req.Groups = []string{"gb"}
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("group err=%v", err)
+	}
+}
+
+func TestAuthorizeJobSlurmRESTDAmbiguity(t *testing.T) {
+	svc, req, _ := authorizationFixture(t)
+	svc.cfg = &config.Config{Viz: config.VizConfig{SlurmBackend: "restd"}}
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) {
+		return &ResolvedCluster{Name: "slurm", Type: "slurm", Tags: []string{"a", "b"}}, nil
+	}
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("err=%v", err)
+	}
+}

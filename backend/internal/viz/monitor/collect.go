@@ -36,6 +36,8 @@ const (
 
 // CollectParams 是 TriggerCollect 的输入（对齐 trigger_collect 的位置参数）。
 type CollectParams struct {
+	From string
+	To   string
 	// ClusterName 为请求原始集群名（对齐 collect_service 的 cluster_name，未替换 alias）。
 	ClusterName string
 	// JobID 为作业原生 ID 字符串（Python 内部 str(jobid)）。
@@ -67,7 +69,7 @@ func (s *Service) SetCollectTrigger(fn CollectTriggerFunc) {
 // 预检失败不阻断采集（best-effort 幂等，非严格幂等）；预检成功且新 IO 已就绪时短路。
 func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, p CollectParams) CollectResult {
 	// 预检：复用聚合版 CheckJob；失败/异常一律回退到触发（对齐 Python except 分支）。
-	check := s.CheckJob(ctx, rc, CheckParams{JobID: p.JobID, Groups: p.Groups})
+	check := s.CheckJob(ctx, rc, CheckParams{JobID: p.JobID, Groups: p.Groups, From: p.From, To: p.To})
 	if check.Code == 0 && check.Data != nil && check.Data.NewIOReady {
 		var timeDiff any
 		if check.Data.Time != nil {

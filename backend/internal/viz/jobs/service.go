@@ -31,9 +31,11 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
@@ -101,11 +103,13 @@ type Service struct {
 	store      *store.Store
 	jobCache   *JobQueryCache
 	visibility *VisibilityCache
+	now        func() time.Time
 
 	// 可替换接缝（生产由 NewService 设定默认实现；测试可替换以隔离上游）。
 	QueryUserJobs UserJobsFunc
 	JobExistsFunc JobExistsFunc
 	FindJobsFunc  FindJobsFunc
+	LookupJobFunc LookupJobFunc
 	ResolveFunc   func(name string) (*ResolvedCluster, error)
 }
 
@@ -125,6 +129,7 @@ func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) 
 		store:      st,
 		jobCache:   NewJobQueryCache(jobTTL),
 		visibility: NewVisibilityCache(visTTL),
+		now:        time.Now,
 	}
 	svc.QueryUserJobs = func(ctx context.Context, rc *ResolvedCluster, username string, groups []string) ([]map[string]any, bool, error) {
 		return queryUserJobsAcrossTags(ctx, svc.vizConfig(), rc, username, groups)
@@ -135,6 +140,7 @@ func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) 
 	svc.FindJobsFunc = func(ctx context.Context, rc *ResolvedCluster, username, jobid string, groups []string) ([]map[string]any, error) {
 		return findJobsAcrossTags(ctx, svc.vizConfig(), rc, username, jobid, groups)
 	}
+	svc.LookupJobFunc = svc.lookupJob
 	return svc
 }
 
@@ -282,33 +288,13 @@ func (s *Service) QueryJobs(ctx context.Context, p QueryParams) (QueryResult, er
 	return QueryResult{JobList: page, Total: total, Stats: stats, Partial: partial}, nil
 }
 
-// JobVisibleToUser 对齐 job_visible_to_user：作业可见 = 调度器中存在 或 有历史
-// 监控记录。先查本地记录并短路（命中即 true，免一次 RESTD 往返）；仅当本地无记录
-// 时才询问调度器，并对该支路做短 TTL 正/负缓存 + 单飞（VisibilityCache）。
-//
-// clusterName 为请求原始集群名（可为 alias），用于记录过滤与缓存 key；
-// groupsStr 为逗号拼接的用户组（空则 nil，不过滤），对齐 legacy user_groups_str。
+// JobVisibleToUser 保留旧签名，只委托可信授权，不缓存所有权判定。
 func (s *Service) JobVisibleToUser(ctx context.Context, clusterName, username, jobid string, groups []string, groupsStr *string) (bool, error) {
-	rc, err := s.ResolveCluster(clusterName)
-	if err != nil {
-		return false, err
+	_, err := s.AuthorizeJob(ctx, JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobid, Groups: groups})
+	if errors.Is(err, ErrJobNotVisible) {
+		return false, nil
 	}
-	if s.store != nil {
-		q := store.RecordQuery{Owner: username, ClusterName: &clusterName, UserGroups: groupsStr}
-		record, err := s.store.GetRecordByJobID(ctx, jobid, q)
-		if err != nil {
-			return false, err
-		}
-		if record != nil {
-			return true, nil
-		}
-	}
-	sorted := append([]string(nil), groups...)
-	sort.Strings(sorted)
-	key := fmt.Sprintf("%s|%s|%s|%s", clusterName, username, jobid, strings.Join(sorted, ","))
-	return s.visibility.Lookup(ctx, key, func(ctx context.Context) (bool, error) {
-		return s.JobExistsFunc(ctx, rc, username, jobid, groups)
-	})
+	return err == nil, err
 }
 
 // JobExists 对齐 job_service.job_exists：委托跨 tag 判定。

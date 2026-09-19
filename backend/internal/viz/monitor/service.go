@@ -70,14 +70,17 @@ const monitorRawFields = "data.summary,data.job_total,data.job_latency," +
 
 // Params 是 GetMonitorData 的输入（对齐 get_monitor_data 的关键字参数）。
 type Params struct {
-	JobID       string
-	ClusterName string
-	StartTime   string
-	EndTime     string
-	Sections    []string
-	Interval    string
-	Since       string
-	Cursor      string
+	Authorization  *jobs.AuthorizedJobScope
+	RequestedStart string
+	RequestedEnd   string
+	JobID          string
+	ClusterName    string
+	StartTime      string
+	EndTime        string
+	Sections       []string
+	Interval       string
+	Since          string
+	Cursor         string
 	// CursorProvided 区分「cursor 键缺省/为 null」与「显式传入空串」：
 	// Python `cursor is not None` 对显式空串为真，会开启分页封装。
 	CursorProvided bool
@@ -174,6 +177,13 @@ func (s *Service) GetMonitorData(ctx context.Context, rc *jobs.ResolvedCluster, 
 		}
 		decoded = cursor
 	}
+	if p.Authorization != nil {
+		bounded, err := authorizedCursorParams(p, decoded)
+		if err != nil {
+			return requireFullRefresh()
+		}
+		p = bounded
+	}
 
 	tags := s.effectiveTags(rc, p.Groups)
 	realName := realClusterName(rc)
@@ -204,7 +214,7 @@ func (s *Service) timeseriesPath(ctx context.Context, rc *jobs.ResolvedCluster, 
 
 	// Slurm 只查一次且 cluster_name 不带 tag（对齐 router.tap_query_timeseries_by_cluster）。
 	queryTags := tags
-	if rc.Type == "slurm" {
+	if rc.Type == "slurm" && rc.Meta != nil {
 		if len(tags) > 0 {
 			queryTags = tags[:1]
 		} else {
@@ -219,7 +229,7 @@ func (s *Service) timeseriesPath(ctx context.Context, rc *jobs.ResolvedCluster, 
 		go func(index int, tag string) {
 			defer wg.Done()
 			clusterRef := realName
-			if rc.Type != "slurm" && tag != "" {
+			if (rc.Type != "slurm" || rc.Meta == nil) && tag != "" {
 				clusterRef = realName + ":" + tag
 			}
 			req := &model.TimeSeriesRequest{
@@ -313,6 +323,9 @@ func (s *Service) rawPath(
 				SearchAfter: nextSearchAfter,
 				Expires:     s.now().Add(s.cursorTTL).Unix(),
 			}
+			if p.Authorization != nil {
+				cursor.Window = &monitorCursorWindow{From: fromISO, To: toISO, Authorization: authorizationFingerprint(p.Authorization), Request: requestFingerprint(p)}
+			}
 			encoded, encodeErr := s.signer.encode(cursor)
 			if encodeErr != nil {
 				return Result{Status: "500", Msg: encodeErr.Error(), Data: nil}
@@ -404,7 +417,7 @@ func (s *Service) buildRawQueryForCollector(
 	req := &model.RawQueryRequest{Job: job, Size: size, Flatten: false}
 	query := s.query.BuildRawQuery(req, fromTime, toTime, searchAfter, parser.ParseFields(monitorRawFields), realClusterName(rc), "", jobFilters)
 	// condor：一次 `terms` 覆盖全部已授权 tag，等价于逐 tag 查询后归并且不越权。
-	if rc.Type != "slurm" {
+	if rc.Type != "slurm" || rc.Meta == nil {
 		query = appendTagTermsFilter(query, tags)
 	}
 	return indices, query, nil
@@ -488,12 +501,16 @@ func (s *Service) effectiveTags(rc *jobs.ResolvedCluster, groups []string) []str
 // clusterParam 对齐 Python 的 cluster_param：slurm 无 tag 后缀，condor 逗号拼接。
 func (s *Service) clusterParam(rc *jobs.ResolvedCluster, tags []string) string {
 	realName := realClusterName(rc)
-	if rc.Type == "slurm" {
+	if rc.Type == "slurm" && rc.Meta != nil {
 		return realName
 	}
 	parts := make([]string, 0, len(tags))
 	for _, tag := range tags {
-		parts = append(parts, realName+":"+tag)
+		ref := realName
+		if tag != "" {
+			ref += ":" + tag
+		}
+		parts = append(parts, ref)
 	}
 	return strings.Join(parts, ",")
 }
@@ -648,11 +665,12 @@ type collectorPage struct {
 
 // monitorCursor 是单层签名 cursor 负载（替代 Python 的双层 cursor）。
 type monitorCursor struct {
-	Version     int    `json:"v"`
-	Scope       string `json:"scope"`
-	Collector   string `json:"collector"`
-	SearchAfter []any  `json:"sa,omitempty"`
-	Expires     int64  `json:"exp"`
+	Window      *monitorCursorWindow `json:"window,omitempty"`
+	Version     int                  `json:"v"`
+	Scope       string               `json:"scope"`
+	Collector   string               `json:"collector"`
+	SearchAfter []any                `json:"sa,omitempty"`
+	Expires     int64                `json:"exp"`
 }
 
 // monitorSigner HMAC-SHA256 签名器（镜像 internal/service/cursorSigner 的编码语义）。

@@ -119,6 +119,7 @@ func (s *Service) AddRecord(ctx context.Context, p AddParams) (AddResult, error)
 	// store.AddRecord 自带 owner+jobId+cluster_name 级幂等（T1 设计），作为
 	// 服务级判定之外的兜底；user_groups 不同时服务级判定会放行，而 store 不会
 	// 重复插入（放弃 Python「同 owner/job/cluster 不同组会再插一行」的边缘行为）。
+	record.Owner = owner
 	recordID, err := s.store.AddRecord(ctx, record)
 	if err != nil {
 		return AddResult{}, err

@@ -23,6 +23,17 @@ CREATE INDEX IF NOT EXISTS idx_username ON job_monitor_records(owner);
 
 CREATE INDEX IF NOT EXISTS idx_owner_jobid_cluster ON job_monitor_records(owner, jobId, cluster_name);
 
+-- 仅权威调度器观测写入，不从普通监控记录回填授权。
+CREATE TABLE IF NOT EXISTS job_ownership_grants (
+    cluster_name TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    submitted_at TEXT NOT NULL,
+    verified_until TEXT NOT NULL,
+    PRIMARY KEY (cluster_name, tag, job_id)
+);
+
 CREATE TABLE IF NOT EXISTS joblens_dashboards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     uid TEXT NOT NULL UNIQUE,

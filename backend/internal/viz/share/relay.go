@@ -178,6 +178,8 @@ type RelaySource interface {
 
 // RelayInput 是单次聚合的输入（集群路由已由调用方解析为 tags）。
 type RelayInput struct {
+	// AuthorizedRefs 非 nil 时是授权服务给出的精确引用，禁止重新展开 tag；空切片表示无查询范围。
+	AuthorizedRefs []string
 	// ClusterName 为真实集群名（Manager 元数据 Name）。
 	ClusterName string
 	// ClusterType 为 slurm / condor（决定是否拼 tag 后缀）。
@@ -235,6 +237,9 @@ func (s *QueryRelaySource) Consume(ctx context.Context, clusterRef string, specs
 // slurm 直接用集群名；condor 逐 tag 拼 `name:tag`（每个 tag 一条 PIT 流）。
 // 导出供 vizapi 分享流构造 meta.clusters（与 relay 聚合口径一致）。
 func ClusterRefs(in RelayInput) []string {
+	if in.AuthorizedRefs != nil {
+		return append([]string{}, in.AuthorizedRefs...)
+	}
 	if in.ClusterType == "slurm" || len(in.Tags) == 0 {
 		return []string{in.ClusterName}
 	}

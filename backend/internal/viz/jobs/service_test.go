@@ -9,11 +9,10 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 )
 
@@ -23,7 +22,7 @@ func newTestService(t *testing.T) *Service {
 	svc := NewService(nil, nil, nil)
 	svc.jobCache = NewJobQueryCache(100) // nil 配置默认禁用缓存；测试显式启用
 	svc.ResolveFunc = func(name string) (*ResolvedCluster, error) {
-		return &ResolvedCluster{Name: name, DisplayName: name, Type: "condor"}, nil
+		return &ResolvedCluster{Name: name, DisplayName: name, Type: "condor", Tags: []string{"a"}}, nil
 	}
 	return svc
 }
@@ -141,31 +140,31 @@ func addRecord(t *testing.T, st *store.Store, owner, jobID, clusterName string) 
 	}
 }
 
-func TestJobVisibleShortCircuitsOnLocalRecordWithoutSchedulerCall(t *testing.T) {
+func TestJobVisibleLocalRecordCannotShortCircuitOwnership(t *testing.T) {
 	st := openTestStore(t)
 	addRecord(t, st, "alice", "1.0", "c")
 	svc := newTestService(t)
 	svc.store = st
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return false, nil
+		return nil, nil
 	}
 	visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil)
-	if err != nil || !visible {
+	if err != nil || visible {
 		t.Fatalf("visible=%v err=%v", visible, err)
 	}
-	if got := atomic.LoadInt32(&calls); got != 0 {
-		t.Fatalf("有记录时不得打调度器：calls=%d", got)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("普通记录不能跳过权威查询：calls=%d", got)
 	}
 }
 
 func TestJobVisibleQueriesSchedulerWhenNoLocalRecord(t *testing.T) {
 	svc := newTestService(t)
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return true, nil
+		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: "2026-01-01T00:00:00Z"}, nil
 	}
 	visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil)
 	if err != nil || !visible {
@@ -179,9 +178,9 @@ func TestJobVisibleQueriesSchedulerWhenNoLocalRecord(t *testing.T) {
 func TestJobVisibleFalseWhenNeitherRecordNorScheduler(t *testing.T) {
 	svc := newTestService(t)
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return false, nil
+		return nil, nil
 	}
 	visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil)
 	if err != nil || visible {
@@ -192,21 +191,24 @@ func TestJobVisibleFalseWhenNeitherRecordNorScheduler(t *testing.T) {
 	}
 }
 
-func TestJobVisiblePositiveResultCachedWithinTTL(t *testing.T) {
+func TestJobVisiblePositiveResultCannotBecomeStaleGrant(t *testing.T) {
 	svc := newTestService(t)
 	svc.visibility = NewVisibilityCache(100)
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return true, nil
+		if calls > 1 {
+			return &scheduler.Job{JobID: "1.0", Owner: "bob"}, nil
+		}
+		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: "2026-01-01T00:00:00Z"}, nil
 	}
 	for i := 0; i < 2; i++ {
-		if visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil); err != nil || !visible {
+		if visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil); err != nil || visible != (i == 0) {
 			t.Fatalf("visible=%v err=%v", visible, err)
 		}
 	}
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("calls=%d want 1", got)
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("calls=%d want 2", got)
 	}
 }
 
@@ -214,9 +216,9 @@ func TestJobVisibleNegativeResultNotCachedBeyondShortTTL(t *testing.T) {
 	svc := newTestService(t)
 	svc.visibility = NewVisibilityCacheWithOptions(30, 0, 1024)
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return false, nil
+		return nil, nil
 	}
 	for i := 0; i < 2; i++ {
 		if visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil); err != nil || visible {
@@ -228,13 +230,13 @@ func TestJobVisibleNegativeResultNotCachedBeyondShortTTL(t *testing.T) {
 	}
 }
 
-func TestJobVisibleCacheKeyIncludesGroups(t *testing.T) {
+func TestJobVisibleGroupChangeRechecksOwnership(t *testing.T) {
 	svc := newTestService(t)
 	svc.visibility = NewVisibilityCache(100)
 	var calls int32
-	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
-		return true, nil
+		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: "2026-01-01T00:00:00Z"}, nil
 	}
 	if _, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", []string{"g1"}, strPtr("g1")); err != nil {
 		t.Fatal(err)
@@ -247,50 +249,15 @@ func TestJobVisibleCacheKeyIncludesGroups(t *testing.T) {
 	}
 }
 
-func TestJobVisibleSingleFlightCoalescesConcurrentMisses(t *testing.T) {
+func TestJobVisibleBooleanSeamCannotAuthorize(t *testing.T) {
 	svc := newTestService(t)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var calls int32
 	svc.JobExistsFunc = func(context.Context, *ResolvedCluster, string, string, []string) (bool, error) {
-		atomic.AddInt32(&calls, 1)
-		close(started)
-		<-release
 		return true, nil
 	}
-
-	const n = 5
-	var (
-		ready  sync.WaitGroup
-		done   sync.WaitGroup
-		start  = make(chan struct{})
-		result = make([]bool, n)
-		errs   = make([]error, n)
-	)
-	ready.Add(n)
-	done.Add(n)
-	for i := 0; i < n; i++ {
-		go func(i int) {
-			defer done.Done()
-			ready.Done()
-			<-start
-			result[i], errs[i] = svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil)
-		}(i)
-	}
-	ready.Wait()
-	close(start)
-	<-started
-	time.Sleep(50 * time.Millisecond) // 让其余 goroutine 落入单飞等待
-	close(release)
-	done.Wait()
-
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("单飞应只调用 1 次：calls=%d", got)
-	}
-	for i := 0; i < n; i++ {
-		if errs[i] != nil || !result[i] {
-			t.Fatalf("i=%d ok=%v err=%v", i, result[i], errs[i])
-		}
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) { return nil, nil }
+	visible, err := svc.JobVisibleToUser(context.Background(), "c", "alice", "1.0", nil, nil)
+	if err != nil || visible {
+		t.Fatalf("visible=%v err=%v", visible, err)
 	}
 }
 

@@ -75,6 +75,8 @@ const (
 
 // CheckParams 是 CheckJob 的输入（对齐 tap_check_job_by_cluster 的关键字参数）。
 type CheckParams struct {
+	From string
+	To   string
 	// JobID 为作业原生 ID（Python 已 str(jobid)）。
 	JobID string
 	// Groups 为用户组列表（用于 resolve_tags；nil 对齐 Python None）。
@@ -116,6 +118,10 @@ func (s *Service) CheckJob(ctx context.Context, rc *jobs.ResolvedCluster, p Chec
 	}
 	tags := s.effectiveTags(rc, p.Groups)
 	queries := checkTagQueries(rc, tags)
+	for i := range queries {
+		queries[i].from = p.From
+		queries[i].to = p.To
+	}
 
 	outcomes := make([]checkTagOutcome, len(queries))
 	var wg sync.WaitGroup
@@ -192,13 +198,15 @@ func (s *Service) CheckJob(ctx context.Context, rc *jobs.ResolvedCluster, p Chec
 // 对齐 Python：condor 逐 tag 过滤；slurm 只查一次且不带 clusterTag（cluster 参数
 // 即集群真实名），因而 slurm 的存在性与时间范围都覆盖全部 tag。
 type checkTagQuery struct {
+	from      string
+	to        string
 	tag       string
 	filterTag bool
 }
 
 // checkTagQueries 依据集群类型与已解析 tag 生成待查 tag 列表（保序去重）。
 func checkTagQueries(rc *jobs.ResolvedCluster, tags []string) []checkTagQuery {
-	if rc.Type == "slurm" {
+	if rc.Type == "slurm" && rc.Meta != nil {
 		if len(tags) == 0 {
 			return nil
 		}
@@ -259,6 +267,9 @@ func buildCheckQuery(realName string, jobFilters []map[string]any, q checkTagQue
 		{"term": map[string]any{"job_info.cluster_name.keyword": realName}},
 	}
 	filters = append(filters, jobFilters...)
+	if q.from != "" && q.to != "" {
+		filters = append(filters, map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": q.from, "lte": q.to}}})
+	}
 	if q.filterTag && q.tag != "" {
 		filters = append(filters, map[string]any{
 			"term": map[string]any{"job_info.clusterTag.keyword": q.tag},

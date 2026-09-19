@@ -1,0 +1,124 @@
+package jobs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/joblens/tap/internal/cluster"
+	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/store"
+)
+
+// LookupJobFunc 的 tag 必须绑定实际数据源，不能使用按用户过滤的存在性查询。
+type LookupJobFunc func(ctx context.Context, rc *ResolvedCluster, tag, jobID string) (*scheduler.Job, error)
+
+func (s *Service) lookupJob(ctx context.Context, rc *ResolvedCluster, tag, jobID string) (*scheduler.Job, error) {
+	if err := requirePool(s.vizConfig(), rc, "authorization"); err != nil {
+		return nil, err
+	}
+	provider, err := providerForTag(s.vizConfig(), rc.Type, tag, rc.Entry)
+	if err != nil {
+		return nil, err
+	}
+	lookup, ok := provider.(scheduler.JobLookup)
+	if !ok {
+		return nil, fmt.Errorf("scheduler does not support authoritative lookup")
+	}
+	return lookup.LookupJob(ctx, scheduler.Query{JobID: jobID})
+}
+
+func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*AuthorizedJobScope, error) {
+	if req.Username == "" || req.JobID == "" {
+		return nil, ErrJobNotVisible
+	}
+	rc, err := s.ResolveCluster(req.ClusterName)
+	if err != nil {
+		return nil, err
+	}
+	tags := slices.Clone(rc.Tags)
+	name := rc.Name
+	if rc.Meta != nil {
+		tags = cluster.ResolveTags(rc.Meta, rc.Entry, req.Groups)
+		if rc.Meta.Name != "" {
+			name = rc.Meta.Name
+		}
+	}
+	slices.Sort(tags)
+	tags = slices.Compact(tags)
+	if rc.Type == "slurm" && s.vizConfig().SlurmBackend == "restd" && !s.slurmSourceBound(name, tags) {
+		return nil, ErrJobNotVisible
+	}
+	scope := &AuthorizedJobScope{username: req.Username, jobID: req.JobID, cluster: ResolvedCluster{Name: name, DisplayName: rc.DisplayName, Type: rc.Type}, bounds: make(map[string]JobTimeBounds), historical: true}
+	for _, tag := range tags {
+		key := store.JobGrantKey{ClusterName: name, Tag: tag, JobID: req.JobID}
+		observed := s.now().UTC()
+		job, err := s.LookupJobFunc(ctx, rc, tag, req.JobID)
+		if err != nil {
+			return nil, fmt.Errorf("authorize job tag %q: %w", tag, err)
+		}
+		var grant *store.JobOwnershipGrant
+		if job != nil {
+			if job.JobID != req.JobID || job.Owner == "" {
+				continue
+			}
+			submitted, err := parseJobTime(job.QueueTime)
+			if err != nil || submitted.After(observed) {
+				return nil, ErrJobNotVisible
+			}
+			grant = &store.JobOwnershipGrant{JobGrantKey: key, Owner: job.Owner, SubmittedAt: submitted, VerifiedUntil: observed}
+			if s.store != nil {
+				if err := s.store.SaveJobOwnershipGrant(ctx, *grant); err != nil {
+					if errors.Is(err, store.ErrStaleJobObservation) {
+						return nil, ErrJobNotVisible
+					}
+					return nil, err
+				}
+			}
+			if job.Owner != req.Username {
+				continue
+			}
+			scope.jobs = append(scope.jobs, job.Raw)
+			scope.historical = false
+		} else {
+			if req.LiveOnly || s.store == nil {
+				continue
+			}
+			grant, err = s.store.GetJobOwnershipGrant(ctx, key)
+			if err != nil {
+				return nil, err
+			}
+			if grant == nil || grant.Owner != req.Username {
+				continue
+			}
+		}
+		scope.tags = append(scope.tags, tag)
+		scope.bounds[tag] = JobTimeBounds{SubmittedAt: grant.SubmittedAt, VerifiedUntil: grant.VerifiedUntil}
+	}
+	if len(scope.tags) == 0 {
+		return nil, ErrJobNotVisible
+	}
+	return scope, nil
+}
+
+// 全局 RESTD 只能绑定唯一启用的 Slurm 集群和 tag；隐藏集群仍共享该源。
+func (s *Service) slurmSourceBound(name string, tags []string) bool {
+	if len(tags) != 1 || tags[0] == "" {
+		return false
+	}
+	if s.clusters == nil {
+		return false
+	}
+	count := 0
+	for _, meta := range s.clusters.EnabledMetas() {
+		if meta.Type != "slurm" {
+			continue
+		}
+		count++
+		if meta.Name != name || len(meta.Tags) != 1 || meta.Tags[0] != tags[0] {
+			return false
+		}
+	}
+	return count == 1
+}
