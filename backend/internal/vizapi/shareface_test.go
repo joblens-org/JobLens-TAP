@@ -21,7 +21,9 @@ import (
 	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/share"
 )
 
@@ -69,11 +71,25 @@ func newShareFaceEnv(t *testing.T, mode string, clusters []map[string]any) *shar
 	cfg := &config.Config{}
 	cfg.Viz.AuthMode = mode
 	cfg.Viz.PublicBaseURL = "https://public.example"
-	cfg.Viz.ShareTTLHours = 168
 	cfg.Viz.AgentTokenTTLHours = 720
 
 	sh := newShareHandler(ShareDeps{Config: cfg, Store: st, Auth: authStore, Cluster: mgr})
 	ag := newAgentHandler(AgentDeps{Config: cfg, Store: st, Cluster: mgr})
+	// 数据协议测试默认由调度器确认可见；授权回归用例单独覆盖该接缝。
+	ag.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		owner := "alice"
+		if len(clusters) == 0 {
+			owner = "dev-user"
+		}
+		return &scheduler.Job{JobID: id, Owner: owner, QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": owner}}, nil
+	}
+	if len(clusters) == 0 {
+		ag.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{Name: name, Type: "condor", Tags: []string{"tag"}}, nil
+		}
+	}
+	// 访问令牌面复用同一 shareHandler：数据消费接缝（relay/availability）注入一处即生效。
+	ag.share = sh
 	share.RelayCache().Clear()
 	t.Cleanup(share.RelayCache().Clear)
 	engine := gin.New()
@@ -105,12 +121,12 @@ func (e *shareFaceEnv) do(method, path string, body any, headers map[string]stri
 	return rec
 }
 
-// createShareToken 直接经 store 建 token（测试用），返回 token 串。
-func (e *shareFaceEnv) createShareToken(clusterName, jobID string, groups []string, ttlHours int) string {
+// createAgentToken 建访问令牌（测试用），返回 token 串。
+func (e *shareFaceEnv) createAgentToken(groups []string, ttlHours int) string {
 	e.t.Helper()
-	row, err := e.st.CreateShareToken(context.Background(), clusterName, jobID, groups, "alice", ttlHours)
+	row, err := e.st.UpsertAgentToken(context.Background(), "alice", groups, ttlHours)
 	if err != nil {
-		e.t.Fatalf("CreateShareToken: %v", err)
+		e.t.Fatalf("UpsertAgentToken: %v", err)
 	}
 	return row.Token
 }

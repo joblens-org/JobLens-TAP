@@ -19,6 +19,7 @@ import (
 	"github.com/joblens/tap/internal/middleware"
 	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/service"
+	"github.com/joblens/tap/internal/store"
 )
 
 // 版本信息（Version 由人为维护，GitCommit 和 BuildTime 编译时通过 -ldflags 注入）
@@ -119,20 +120,27 @@ func main() {
 
 	// 初始化服务
 	querySvc := service.NewQueryService(cfg, esManager, clusterMgr)
-	collectionSvc := service.NewCollectionService(cfg, clusterMgr)
-	streamSvc := service.NewStreamService(querySvc)
-	streamLimiter := service.NewLimiter(cfg.MaxConcurrentStreams)
-
-	// 初始化处理器
 	healthHandler := handler.NewHealthHandler(esManager, Version, GitCommit, BuildTime)
-	rawHandler := handler.NewRawHandler(esManager, querySvc)
 	timeseriesHandler := handler.NewTimeSeriesHandler(esManager, querySvc)
-	summaryHandler := handler.NewSummaryHandler(esManager, querySvc)
-	schemaHandler := handler.NewSchemaHandler(clusterMgr, cfg)
-	collectionHandler := handler.NewCollectionHandler(collectionSvc)
-	checkJobHandler := handler.NewCheckJobHandler(querySvc)
-	skillHandler := handler.NewSkillHandler(cfg.SkillAPIBaseURL)
-	streamHandler := handler.NewStreamHandler(streamSvc, querySvc, streamLimiter, cfg)
+
+	// 访问令牌认证依赖：元数据存储（/data/timeseries 公网收敛后不再裸奔）
+	st, err := store.Open(cfg.Viz.DBPath)
+	if err != nil {
+		slog.Error("failed to open store", "error", err)
+		os.Exit(1)
+	}
+	defer func() { _ = st.Close() }()
+
+	allowedCIDRs, err := middleware.ParseCIDRs(cfg.TimeseriesAllowedCIDRs)
+	if err != nil {
+		slog.Error("invalid TAP_TIMESERIES_ALLOWED_CIDRS", "error", err)
+		os.Exit(1)
+	}
+	trustedProxies, err := middleware.ParseCIDRs(cfg.TrustedProxies)
+	if err != nil {
+		slog.Error("invalid TAP_TRUSTED_PROXIES", "error", err)
+		os.Exit(1)
+	}
 
 	// 设置 Gin 模式
 	if os.Getenv("GIN_MODE") == "" {
@@ -145,31 +153,17 @@ func main() {
 	r.Use(middleware.Logger())
 	r.Use(middleware.ErrorHandler())
 
-	// 健康检查
+	// 健康检查（统一实现，响应不含 ES/版本信息）
 	r.GET("/health", healthHandler.Health)
-	r.GET("/ready", healthHandler.Ready)
 
-	// API 路由组
+	// TAP 数据面：公网收敛后仅保留 timeseries（Bearer 访问令牌 + IP 白名单）
 	api := r.Group("/data")
-	{
-		api.GET("/raw", rawHandler.Query)
-		api.GET("/raw/stream", streamHandler.Raw)
-		api.POST("/raw/stream", streamHandler.Raw)
-		api.GET("/timeseries", timeseriesHandler.Query)
-		api.GET("/timeseries/stream", streamHandler.TimeSeries)
-		api.GET("/summary", summaryHandler.Query)
-		api.GET("/check-job", checkJobHandler.Check)
-	}
-
-	// 采集接口
-	r.POST("/collect", collectionHandler.Trigger)
-	r.POST("/collect/direct", collectionHandler.TriggerDirect)
-
-	// Schema 接口
-	r.GET("/schema", schemaHandler.Get)
-
-	// Skill 接口（返回 joblens-tap-api 使用说明）
-	r.GET("/skill", skillHandler.Get)
+	api.Use(middleware.TAPAuth(middleware.TAPAuthDeps{
+		Store:          st,
+		AllowedCIDRs:   allowedCIDRs,
+		TrustedProxies: trustedProxies,
+	}))
+	api.GET("/timeseries", timeseriesHandler.Query)
 
 	// 创建 HTTP 服务器
 	srv := &http.Server{

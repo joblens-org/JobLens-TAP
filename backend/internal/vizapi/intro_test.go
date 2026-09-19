@@ -8,14 +8,16 @@ import (
 	"github.com/joblens/tap/internal/viz/share"
 )
 
-// TestDataIntroEndpoint 对齐 test_data_intro_endpoint_returns_public_static_contract。
+// TestDataIntroEndpoint 对齐 test_data_intro_endpoint_returns_public_static_contract
+// （公网收敛后迁入访问令牌面，静态契约内容不变，缓存改为私有）。
 func TestDataIntroEndpoint(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", nil)
-	rec := env.do(http.MethodGet, "/api/v2/docs/data-intro", nil, nil)
+	token := env.createAgentToken([]string{"grp"}, 168)
+	rec := env.do(http.MethodGet, "/api/v2/agent/"+token+"/data-intro", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
 	}
-	if rec.Header().Get("Cache-Control") != "public, max-age=3600" {
+	if rec.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("cache-control=%q", rec.Header().Get("Cache-Control"))
 	}
 	body := decodeJSONBody(t, rec)
@@ -45,7 +47,9 @@ func TestDataIntroEndpoint(t *testing.T) {
 // TestDataIntroETagRevalidation 对齐 test_data_intro_supports_etag_revalidation。
 func TestDataIntroETagRevalidation(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", nil)
-	first := env.do(http.MethodGet, "/api/v2/docs/data-intro", nil, nil)
+	token := env.createAgentToken([]string{"grp"}, 168)
+	path := "/api/v2/agent/" + token + "/data-intro"
+	first := env.do(http.MethodGet, path, nil, nil)
 	if first.Code != http.StatusOK {
 		t.Fatalf("status=%d", first.Code)
 	}
@@ -53,11 +57,11 @@ func TestDataIntroETagRevalidation(t *testing.T) {
 	if etag != `"`+share.DataIntroVersion+`"` {
 		t.Fatalf("etag=%q", etag)
 	}
-	revalidated := env.do(http.MethodGet, "/api/v2/docs/data-intro", nil, map[string]string{"If-None-Match": etag})
+	revalidated := env.do(http.MethodGet, path, nil, map[string]string{"If-None-Match": etag})
 	if revalidated.Code != http.StatusNotModified {
 		t.Fatalf("304 status=%d", revalidated.Code)
 	}
-	mismatched := env.do(http.MethodGet, "/api/v2/docs/data-intro", nil, map[string]string{"If-None-Match": `"stale"`})
+	mismatched := env.do(http.MethodGet, path, nil, map[string]string{"If-None-Match": `"stale"`})
 	if mismatched.Code != http.StatusOK {
 		t.Fatalf("mismatch status=%d", mismatched.Code)
 	}
@@ -66,7 +70,9 @@ func TestDataIntroETagRevalidation(t *testing.T) {
 // TestVersionEndpoint 对齐 test_version_endpoint_returns_content_hash_probe。
 func TestVersionEndpoint(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", nil)
-	rec := env.do(http.MethodGet, "/api/v2/docs/data-intro/version", nil, nil)
+	token := env.createAgentToken([]string{"grp"}, 168)
+	path := "/api/v2/agent/" + token + "/data-intro/version"
+	rec := env.do(http.MethodGet, path, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
 	}
@@ -80,7 +86,7 @@ func TestVersionEndpoint(t *testing.T) {
 	if rec.Header().Get("ETag") != `"`+share.DataIntroVersion+`"` {
 		t.Fatalf("etag=%q", rec.Header().Get("ETag"))
 	}
-	revalidated := env.do(http.MethodGet, "/api/v2/docs/data-intro/version", nil,
+	revalidated := env.do(http.MethodGet, path, nil,
 		map[string]string{"If-None-Match": rec.Header().Get("ETag")})
 	if revalidated.Code != http.StatusNotModified {
 		t.Fatalf("304 status=%d", revalidated.Code)

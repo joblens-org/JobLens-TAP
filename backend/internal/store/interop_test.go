@@ -109,10 +109,6 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 	})
 
 	// 多元素 + 中文组名：覆盖 canonical 编码的跨端契约（Python 侧复用验证见报告）
-	share, err := s.CreateShareToken(ctx, "c9", "555.0", []string{"g1", "g0", "中文组"}, "bob", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
 	agent, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -164,10 +160,6 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 	rec, err := s2.GetRecordByID(ctx, recID)
 	if err != nil || rec == nil || rec.Owner != "bob" || rec.JobID != "555.0" {
 		t.Fatalf("record: %v %+v", err, rec)
-	}
-	st, err := s2.GetShareTokenByToken(ctx, share.Token)
-	if err != nil || st == nil || st.ClusterName != "c9" || st.ExpiresAt != share.ExpiresAt {
-		t.Fatalf("share: %v %+v", err, st)
 	}
 	at, err := s2.GetAgentTokenByToken(ctx, agent.Token)
 	if err != nil || at == nil || at.Username != "bob" {
@@ -236,7 +228,7 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 		if err := os.WriteFile(out, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("interop DB exported: %s (share_token=%s session_id=%s login_state=%s oidc_state=%s verifier=%s nonce=%s)",
-			out, share.Token, sid, loginState, oidcState, verifier, nonce)
+		t.Logf("interop DB exported: %s (session_id=%s login_state=%s oidc_state=%s verifier=%s nonce=%s)",
+			out, sid, loginState, oidcState, verifier, nonce)
 	}
 }

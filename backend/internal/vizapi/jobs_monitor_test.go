@@ -13,8 +13,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/model"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/monitor"
@@ -47,6 +49,13 @@ func newMonitorRouter(t *testing.T, user *store.SessionUser, configure func(*job
 			Tags: []string{"tag"},
 			Meta: &model.ClusterMeta{Name: name, Type: "condor", Tags: []string{"tag"}},
 		}, nil
+	}
+	h.service.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		owner := auth.FallbackUser("disabled").Username
+		if user != nil {
+			owner = user.Username
+		}
+		return &scheduler.Job{JobID: id, Owner: owner, QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": owner}}, nil
 	}
 	if configure != nil {
 		configure(h)
@@ -92,15 +101,10 @@ func jobMonitorPayload() map[string]any {
 // test_non_admin_cannot_query_other_user_monitor_data：非 admin 的 target_username /
 // user_groups 被忽略，可见性以本人 + 会话组判定，未通过则 403 且不触发监控查询。
 func TestJobMonitorDataNonAdminCannotQueryOtherUser(t *testing.T) {
-	var (
-		visibleUser   string
-		visibleGroups []string
-	)
 	fake := &fakeMonitor{result: monitor.Result{Status: "200", Msg: "should-not-be-called"}}
 	r := newMonitorRouter(t, &store.SessionUser{Username: "alice"}, func(h *jobHandler) {
-		h.jobVisible = func(_ context.Context, _, username, _ string, groups []string, _ *string) (bool, error) {
-			visibleUser, visibleGroups = username, groups
-			return false, nil
+		h.service.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			return &scheduler.Job{JobID: id, Owner: "bob", QueueTime: "2020-01-01T00:00:00Z"}, nil
 		}
 		h.monitor = fake
 	})
@@ -115,9 +119,6 @@ func TestJobMonitorDataNonAdminCannotQueryOtherUser(t *testing.T) {
 	}
 	if body["status"] != "403" {
 		t.Fatalf("status=%v body=%v", body["status"], body)
-	}
-	if visibleUser != "alice" || len(visibleGroups) != 0 {
-		t.Fatalf("可见性应按本人+会话组判定：user=%s groups=%v", visibleUser, visibleGroups)
 	}
 	if fake.calls != 0 {
 		t.Fatalf("403 不应触发监控查询：calls=%d", fake.calls)
@@ -157,16 +158,10 @@ func TestJobMonitorDataOwnerCanQuery(t *testing.T) {
 // TestJobMonitorDataAdminTargetUsesExplicitGroups：admin + target_username 时代查归属
 // 覆盖为 bob，并采用显式 user_groups（对齐 _effective_user_groups 分支 1）。
 func TestJobMonitorDataAdminTargetUsesExplicitGroups(t *testing.T) {
-	var (
-		visibleUser   string
-		visibleGroups []string
-		visibleStr    *string
-	)
 	fake := &fakeMonitor{result: monitor.Result{Status: "200", Data: map[string]any{"job_cpu": map[string]any{"timestamp": []any{"t"}, "value": []any{1}}}}}
 	r := newMonitorRouter(t, &store.SessionUser{Username: "root", IsAdmin: true}, func(h *jobHandler) {
-		h.jobVisible = func(_ context.Context, _, username, _ string, groups []string, groupsStr *string) (bool, error) {
-			visibleUser, visibleGroups, visibleStr = username, groups, groupsStr
-			return true, nil
+		h.service.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			return &scheduler.Job{JobID: id, Owner: "bob", QueueTime: "2020-01-01T00:00:00Z"}, nil
 		}
 		h.monitor = fake
 	})
@@ -178,11 +173,8 @@ func TestJobMonitorDataAdminTargetUsesExplicitGroups(t *testing.T) {
 	if body["status"] != "200" {
 		t.Fatalf("body=%v", body)
 	}
-	if visibleUser != "bob" || len(visibleGroups) != 1 || visibleGroups[0] != "g1" {
-		t.Fatalf("admin 代查应覆盖归属并用显式组：user=%s groups=%v", visibleUser, visibleGroups)
-	}
-	if visibleStr == nil || *visibleStr != "g1" {
-		t.Fatalf("groupsStr=%v", visibleStr)
+	if len(fake.last.Groups) != 1 || fake.last.Groups[0] != "g1" {
+		t.Fatalf("groups=%v", fake.last.Groups)
 	}
 }
 

@@ -1,6 +1,16 @@
-# JobLens 前端 HTTP API 契约（Phase 0 冻结）
+# JobLens 前端 HTTP API 契约（v1 冻结 + v2 变更注记）
 
-> 权威来源：`legacy/backend/` Python 参考实现快照。Go 重写必须保持本文的 envelope 形态、
+> **契约 v2 变更（2026-09-19，公网收敛）**：
+> - 认证列全面收紧：前端面端点（含原公共端点 `query_clusters`/`collectors`/`job_opt`/详情流）
+>   一律要求有效会话（fail-closed）；豁免面见 `auth-storage.md` 的 v2 注记。
+> - 删除端点：`/api/v2/joblens/ready`、`/api/v2/joblens/es_health`、`POST /api/v2/joblens/share`。
+> - 统一 health：`GET /health` 与 `GET /api/v2/joblens/health` 同一实现，响应 `{"status":"healthy"}`
+>   （不含 ES/版本信息）。
+> - 访问令牌面（原 share/agent）路径与语义见 `agent-api.md`（v2）。
+>
+> 权威来源（v2）：`backend/cmd/joblens/main.go`、`backend/internal/vizapi/`。
+
+> 权威来源（v1 细节）：`legacy/backend/` Python 参考实现快照。Go 重写必须保持本文的 envelope 形态、
 > 业务分支码、错误形状、cookie/CSRF 语义逐字段不变；diftest 以本文为对账依据。
 > 引用格式 `文件:行号` 均相对 `legacy/backend/`。
 

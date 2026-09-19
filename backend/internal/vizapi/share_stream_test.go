@@ -12,12 +12,13 @@ import (
 	"github.com/joblens/tap/internal/model"
 )
 
-// streamPathFor 返回某 token 的分享流路径（collector 固定 cpumem，与观测基线一致）。
-func streamPathFor(token, query string) string {
+// streamPathFor 返回访问令牌面作业流路径（collector 固定 cpumem，与观测基线一致）。
+func streamPathFor(token, clusterName, jobID, query string) string {
+	path := "/api/v2/agent/" + token + "/jobs/" + clusterName + "/" + jobID + "/stream"
 	if query == "" {
-		return "/api/v2/share/" + token + "/stream"
+		return path
 	}
-	return "/api/v2/share/" + token + "/stream?" + query
+	return path + "?" + query
 }
 
 // decodeNDJSONFrames 逐行解析 NDJSON 为归一化 JSON 值（跳过空行）。
@@ -55,10 +56,10 @@ func assertFrameJSON(t *testing.T, frame any, want string) {
 func TestShareStreamEmptyFramesExactShape(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{}
 
-	rec := env.do(http.MethodGet, streamPathFor(token, "collector=cpumem"), nil, nil)
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -77,10 +78,10 @@ func TestShareStreamEmptyFramesExactShape(t *testing.T) {
 func TestShareStreamRecordsFrame(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{{relayRecord(1), relayRecord(2)}}}
 
-	rec := env.do(http.MethodGet, streamPathFor(token, "collector=cpumem"), nil, nil)
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -109,10 +110,10 @@ func TestShareStreamRecordsFrame(t *testing.T) {
 func TestShareStreamPostResumeAccepted(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{}
 
-	rec := env.do(http.MethodPost, streamPathFor(token, "collector=cpumem"), map[string]any{"cursor": "sealed-cursor"}, nil)
+	rec := env.do(http.MethodPost, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), map[string]any{"cursor": "sealed-cursor"}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -125,22 +126,22 @@ func TestShareStreamPostResumeAccepted(t *testing.T) {
 	}
 }
 
-// TestShareStreamUnknownToken404：未知 token → 404 裸 {"error":...}。
+// TestShareStreamUnknownToken404：未知 token → 404（中间件统一 error 体）。
 func TestShareStreamUnknownToken404(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	rec := env.do(http.MethodGet, "/api/v2/share/does-not-exist/stream", nil, nil)
-	if rec.Code != http.StatusNotFound || decodeJSONBody(t, rec)["error"] != "share token not found" {
+	rec := env.do(http.MethodGet, "/api/v2/agent/does-not-exist/jobs/cluster-a/123.0/stream", nil, nil)
+	if rec.Code != http.StatusNotFound || decodeJSONBody(t, rec)["error"] != "agent token not found" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
 }
 
-// TestShareStreamRevokedToken410：撤销 token → 410 裸 {"error":...}。
+// TestShareStreamRevokedToken410：撤销 token → 410（中间件统一 error 体）。
 func TestShareStreamRevokedToken410(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
-	env.execRawSQL("UPDATE share_tokens SET revoked = 1 WHERE token = ?", token)
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token+"/stream", nil, nil)
-	if rec.Code != http.StatusGone || decodeJSONBody(t, rec)["error"] != "share token expired or revoked" {
+	token := env.createAgentToken([]string{"ops"}, 168)
+	env.execRawSQL("UPDATE agent_tokens SET revoked = 1 WHERE token = ?", token)
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", ""), nil, nil)
+	if rec.Code != http.StatusGone || decodeJSONBody(t, rec)["error"] != "agent token expired or revoked" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
 }
@@ -148,8 +149,8 @@ func TestShareStreamRevokedToken410(t *testing.T) {
 // TestShareStreamUnknownCollector422：未知采集器 → 422（不启动流）。
 func TestShareStreamUnknownCollector422(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
-	rec := env.do(http.MethodGet, streamPathFor(token, "collector=bogus"), nil, nil)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=bogus"), nil, nil)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -158,8 +159,8 @@ func TestShareStreamUnknownCollector422(t *testing.T) {
 // TestShareStreamFromWithoutTo400：from/to 未成对 → 400 裸 {"error":...}。
 func TestShareStreamFromWithoutTo400(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token+"/stream?from=2026-01-01T00:00:00Z", nil, nil)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "from=2026-01-01T00:00:00Z"), nil, nil)
 	if rec.Code != http.StatusBadRequest || decodeJSONBody(t, rec)["error"] != "from and to must be provided together" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
@@ -200,11 +201,11 @@ func TestShareStreamAliasedCondorMeta(t *testing.T) {
 		"extra":        map[string]any{"es_url": "http://es.invalid:9200"},
 	}})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := env.createShareToken("IHEPCondor", "123.0", []string{"ops"}, 168)
+	token := 	env.createAgentToken([]string{"ops"}, 168)
 	fake := &fakeRelayStream{}
 	env.share.relaySource = fake
 
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token+"/stream", nil, nil)
+	rec := env.do(http.MethodGet, streamPathFor(token, "IHEPCondor", "123.0", ""), nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}

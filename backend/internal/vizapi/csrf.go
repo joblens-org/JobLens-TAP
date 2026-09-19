@@ -134,15 +134,16 @@ func requestSessionID(c *gin.Context) string {
 	return value
 }
 
-// AuthMiddleware 会话解析（写方法含 CSRF 校验）。
+// AuthMiddleware 会话解析（写方法含 CSRF 校验；公网 fail-closed）。
 //
-// 分派规则（对照 legacy）：
-//  1. disabled/dev：回落 FallbackUser，不拦截任何请求。
-//  2. 其余模式：
+// 分派规则：
+//  1. disabled/dev：回落 FallbackUser，不拦截任何请求（本地开发语义）。
+//  2. 其余模式（fail-closed）：
 //     - /auth/admin/ 写方法：按 _require_admin_csrf 顺序校验 admin → CSRF
-//     （403 "Admin privileges required" / 403 "CSRF validation failed"）。
-//     - 受保护前端面 cookie 路径：无有效会话 → 401 {"detail":"No valid session"}。
-//     - 其余（公共端点、凭证端点、T6 详情流、auth 登录流程）放行，由端点自行鉴权。
+//     （403 "Admin privileges required" / 403 "CSRF validation failed"）；GET 交面内自判。
+//     - 豁免路径（isExemptPath）：/health、/data/（TAP 面自鉴权）、/auth/（面内自鉴权）、
+//     /api/v2/agent/（访问令牌自鉴权）放行。
+//     - 其余全部路径：无有效会话 → 401 {"detail":"No valid session"}。
 //
 // 解析出的用户写入 gin.Context（AuthUser 读取）。
 func AuthMiddleware(deps AuthDeps) gin.HandlerFunc {
@@ -161,11 +162,18 @@ func AuthMiddleware(deps AuthDeps) gin.HandlerFunc {
 			return
 		}
 		path := c.Request.URL.Path
-		if isAdminAuthPath(path) && isWriteMethod(c.Request.Method) {
-			if !requireAdminCSRF(c, deps) {
+		if isAdminAuthPath(path) {
+			if isWriteMethod(c.Request.Method) && !requireAdminCSRF(c, deps) {
 				return // 已写出 403
 			}
-		} else if isProtectedVizPath(path) && user == nil {
+			c.Next()
+			return
+		}
+		if isExemptPath(path) {
+			c.Next()
+			return
+		}
+		if user == nil {
 			abortDetail(c, http.StatusUnauthorized, "No valid session")
 			return
 		}
@@ -229,24 +237,20 @@ func isAdminAuthPath(path string) bool {
 	return strings.HasPrefix(path, "/auth/admin/access-codes/")
 }
 
-// isProtectedVizPath 判断是否为需要有效会话的 cookie 面前端端点（契约 §1.1/1.3）。
-// 公共端点（query_clusters/health/es_health/ready/collectors/job_opt）、
-// 凭证端点（/api/v2/share|agent）、T6 详情流（端点自鉴权）与 dashboards（admin 自判）
-// 均不在列，保持 legacy 逐路由语义。
-func isProtectedVizPath(path string) bool {
+// isExemptPath 是公网 fail-closed 认证的豁免表（不在表内一律要求有效会话）。
+//   - /health 与 /api/v2/joblens/health：统一健康探针（监控面板与前端双入口）；
+//   - /data/：TAP 数据面，由 TAPAuth（Bearer 访问令牌 + IP 白名单）自行鉴权；
+//   - /auth/：认证面，登录流程与 session/CSRF 逻辑均由面内处理；
+//   - /api/v2/agent/：访问令牌面，由路径 token 校验处理。
+func isExemptPath(path string) bool {
 	switch path {
-	case "/api/v2/joblens/query_job",
-		"/api/v2/joblens/user_groups",
-		"/api/v2/joblens/query_services",
-		"/api/v2/joblens/monitor_record",
-		"/api/v2/joblens/is_recorded",
-		"/api/v2/joblens/user_records",
-		"/api/v2/joblens/job_is_exist",
-		"/api/v2/joblens/job_monitor_data",
-		"/api/v2/joblens/job_is_monitoring",
-		"/api/v2/joblens/share",
-		"/api/v2/joblens/agent-token":
+	case "/health", "/api/v2/joblens/health":
 		return true
+	}
+	for _, prefix := range []string{"/data/", "/auth/", "/api/v2/agent/"} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
 	}
 	return false
 }

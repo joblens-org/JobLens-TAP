@@ -141,6 +141,10 @@ func (h *recordHandler) monitorRecord(c *gin.Context) {
 
 	result, err := h.addMonitorRecord(c, username, isAdmin, body)
 	if err != nil {
+		if errors.Is(err, jobs.ErrJobNotVisible) {
+			writeLegacyRecord(c, "403", "job is not visible", nil)
+			return
+		}
 		writeLegacyRecord(c, pluginInternalError, "Error: "+err.Error(), nil)
 		return
 	}
@@ -172,14 +176,30 @@ func (h *recordHandler) addMonitorRecord(c *gin.Context, username string, isAdmi
 	}
 	tgtUsername, _ := tgtValue.(string)
 	clusterName, _ := clusterValue.(string)
+	user, err := currentUser(c, h.authDeps)
+	if err != nil {
+		return records.AddResult{}, err
+	}
+	groups, err := usergroups.EffectiveUserGroups(h.vizConfig(), usergroups.SessionGroups(user), username, isAdmin, optionalString(tgtUsername), usergroups.StringList(body["user_groups"]))
+	if err != nil {
+		return records.AddResult{}, err
+	}
+	owner := username
+	if isAdmin && tgtUsername != "" {
+		owner = tgtUsername
+	}
+	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: owner, JobID: jsonScalarString(jobInfo["jobId"]), Groups: groups, LiveOnly: true})
+	if err != nil {
+		return records.AddResult{}, err
+	}
 
 	return h.service.AddRecord(c.Request.Context(), records.AddParams{
 		Username:       username,
 		IsAdmin:        isAdmin,
 		JobInfo:        jobInfo,
 		TgtUsername:    tgtUsername,
-		ClusterName:    clusterName,
-		UserGroupsList: usergroups.StringList(body["user_groups"]),
+		ClusterName:    scope.ClusterName(),
+		UserGroupsList: groups,
 	})
 }
 
@@ -276,7 +296,6 @@ func (h *recordHandler) jobIsExist(c *gin.Context) {
 		writeLegacyRecord(c, pluginInternalError, "Failed to get user job: "+err.Error(), nil)
 		return
 	}
-	groupsStr := joinOrNil(groupsList)
 
 	if clusterName == "" {
 		writeLegacyRecord(c, "400", "cluster_name is required", nil)
@@ -287,28 +306,20 @@ func (h *recordHandler) jobIsExist(c *gin.Context) {
 		username = tgtUsername
 	}
 
-	found, err := h.jobs.FindJobs(c.Request.Context(), clusterName, username, jobID, groupsList)
+	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groupsList})
+	if errors.Is(err, jobs.ErrJobNotVisible) {
+		writeLegacyRecord(c, pluginJobNotExist, fmt.Sprintf("The user %s does not have a job named %s", username, jobID), nil)
+		return
+	}
 	if err != nil {
 		writeLegacyRecord(c, pluginInternalError, "Failed to get user job: "+err.Error(), nil)
 		return
 	}
-	if len(found) == 0 {
-		// 作业已停止但被采集过：从本地 sqlite 兜底。
-		record, err := h.service.FindRecord(c.Request.Context(), username, jobID, clusterName, groupsStr)
-		if err != nil {
-			writeLegacyRecord(c, pluginInternalError, "Failed to get user job: "+err.Error(), nil)
-			return
-		}
-		if record != nil {
-			writeLegacyRecord(c, pluginStopButRecord,
-				fmt.Sprintf("User %s's job %s stop but has a record.", username, jobID), record)
-			return
-		}
-		writeLegacyRecord(c, pluginJobNotExist,
-			fmt.Sprintf("The user %s does not have a job named %s", username, jobID), nil)
+	if scope.Historical() {
+		writeLegacyRecord(c, pluginStopButRecord, fmt.Sprintf("User %s's job %s stop but has a record.", username, jobID), gin.H{"jobId": jobID, "owner": username, "cluster_name": scope.ClusterName()})
 		return
 	}
-	writeLegacyRecord(c, pluginSuccess, "job exist", found)
+	writeLegacyRecord(c, pluginSuccess, "job exist", scope.Jobs())
 }
 
 // writeLegacyRecord 写旧 {status,msg,data} 形态响应（HTTP 恒 200，业务码在 body）。

@@ -81,35 +81,41 @@ func TestAuthMiddlewareRequiresSessionOnProtectedPath(t *testing.T) {
 	}
 }
 
-// TestAuthMiddlewareExemptsPublicTokenAndStreamPaths 证明中间件不拦截公共端点、
-// token 凭证端点、auth 登录流程，尤其是 T6 stream POST 保持原有处理器语义。
-func TestAuthMiddlewareExemptsPublicTokenAndStreamPaths(t *testing.T) {
+// TestAuthMiddlewareFailClosedExemptsOnlyPublicPaths 证明 fail-closed 中间件仅豁免
+// 统一 health、访问令牌面与 auth 面；前端面（含 T6 详情流）一律要求有效会话。
+func TestAuthMiddlewareFailClosedExemptsOnlyPublicPaths(t *testing.T) {
 	env := newMiddlewareEnv(t, "external_ticket", nil)
 	stub := func(c *gin.Context) { c.Status(http.StatusNoContent) }
-	env.engine.POST("/api/v2/joblens/job_monitor_data/stream", stub) // T6 详情流
+	env.engine.GET("/health", stub)
+	env.engine.GET("/api/v2/joblens/health", stub)
+	env.engine.GET("/api/v2/agent/:token/guide", stub)
+	env.engine.POST("/api/v2/joblens/job_monitor_data/stream", stub)
 	env.engine.GET("/api/v2/joblens/query_clusters", stub)
 	env.engine.POST("/api/v2/joblens/job_opt", stub)
-	env.engine.GET("/api/v2/share/:token", stub)
-	env.engine.GET("/api/v2/agent/:token/guide", stub)
-	env.engine.GET("/api/v2/docs/data-intro", stub)
 
 	client := env.newClient()
-	cases := []struct{ method, path string }{
+	exempt := []struct{ method, path string }{
+		{http.MethodGet, "/health"},
+		{http.MethodGet, "/api/v2/joblens/health"},
+		{http.MethodGet, "/api/v2/agent/tok/guide"},
+		{http.MethodGet, "/auth/mode"},
+	}
+	for _, tc := range exempt {
+		rec := client.request(tc.method, tc.path, nil, nil)
+		if rec.Code == http.StatusUnauthorized {
+			t.Fatalf("豁免路径 %s %s 被中间件拦截 (401)", tc.method, tc.path)
+		}
+	}
+
+	protected := []struct{ method, path string }{
 		{http.MethodPost, "/api/v2/joblens/job_monitor_data/stream"},
 		{http.MethodGet, "/api/v2/joblens/query_clusters"},
 		{http.MethodPost, "/api/v2/joblens/job_opt"},
-		{http.MethodGet, "/api/v2/share/tok"},
-		{http.MethodGet, "/api/v2/agent/tok/guide"},
-		{http.MethodGet, "/api/v2/docs/data-intro"},
-		{http.MethodGet, "/auth/mode"},
 	}
-	for _, tc := range cases {
+	for _, tc := range protected {
 		rec := client.request(tc.method, tc.path, nil, nil)
-		if rec.Code == http.StatusUnauthorized {
-			t.Fatalf("%s %s wrongly blocked by middleware (401)", tc.method, tc.path)
-		}
-		if rec.Code != http.StatusNoContent && tc.path != "/auth/mode" {
-			t.Fatalf("%s %s status=%d", tc.method, tc.path, rec.Code)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("受保护路径 %s %s status=%d want=401", tc.method, tc.path, rec.Code)
 		}
 	}
 }

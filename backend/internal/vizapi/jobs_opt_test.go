@@ -65,7 +65,7 @@ func TestJobIsMonitoringResponseShape(t *testing.T) {
 	if !ok || data["is_monitoring"] != true || data["time_diff"] != float64(42) {
 		t.Fatalf("data=%#v", body["data"])
 	}
-	if checker.calls != 1 || checker.last.JobID != "123.0" || len(checker.last.Groups) != 1 {
+	if checker.calls != 1 || checker.last.JobID != "123.0" || len(checker.last.Groups) != 0 || checker.last.From == "" || checker.last.To == "" {
 		t.Fatalf("checker calls=%d params=%+v", checker.calls, checker.last)
 	}
 }

@@ -117,21 +117,17 @@ func TestAssembledRouterFaces(t *testing.T) {
 		}
 	}()
 
-	// TAP 数据面：/health 返回 200 统一信封，并带 x-request-id。
+	// TAP 数据面：/health 返回 200 统一响应 {"status":"healthy"}，并带 x-request-id。
 	rec := doRequest(t, handles.Router, http.MethodGet, "/health", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /health status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var envelope struct {
-		Code    int            `json:"code"`
-		Message string         `json:"message"`
-		Data    map[string]any `json:"data"`
+	var health map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode /health body: %v body=%s", err, rec.Body.String())
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode /health envelope: %v body=%s", err, rec.Body.String())
-	}
-	if envelope.Code != 0 || envelope.Message != "ok" {
-		t.Fatalf("unexpected /health envelope: %+v", envelope)
+	if health["status"] != "healthy" {
+		t.Fatalf("unexpected /health body: %v", health)
 	}
 	if got := rec.Header().Get("X-Request-Id"); got == "" {
 		t.Fatal("X-Request-Id 头缺失（VizRequestLog 未生效）")
@@ -202,16 +198,21 @@ func TestAssembledRouterRegistersAllRouteGroups(t *testing.T) {
 		// wantStatus 非 0 时额外校验端点自身状态码，避免仅凭「非默认 404」误判。
 		wantStatus int
 	}{
-		{"query_clusters", http.MethodGet, "/api/v2/joblens/query_clusters", "", http.StatusOK},
-		{"collectors", http.MethodGet, "/api/v2/joblens/collectors", "", http.StatusOK},
-		{"dashboards", http.MethodGet, "/api/v2/joblens/dashboards", "", http.StatusOK},
+		{"viz_health", http.MethodGet, "/api/v2/joblens/health", "", http.StatusOK},
+		{"query_clusters", http.MethodGet, "/api/v2/joblens/query_clusters", "", http.StatusUnauthorized},
+		{"collectors", http.MethodGet, "/api/v2/joblens/collectors", "", http.StatusUnauthorized},
+		{"dashboards", http.MethodGet, "/api/v2/joblens/dashboards", "", http.StatusUnauthorized},
 		{"job_monitor_data", http.MethodPost, "/api/v2/joblens/job_monitor_data", `{}`, http.StatusUnauthorized},
 		{"job_is_monitoring", http.MethodPost, "/api/v2/joblens/job_is_monitoring", `{}`, http.StatusUnauthorized},
-		{"job_opt", http.MethodPost, "/api/v2/joblens/job_opt", `{}`, http.StatusOK},
+		{"job_opt", http.MethodPost, "/api/v2/joblens/job_opt", `{}`, http.StatusUnauthorized},
 		{"monitor_record", http.MethodPost, "/api/v2/joblens/monitor_record", `{}`, http.StatusUnauthorized},
-		{"share_relay", http.MethodGet, "/api/v2/share/x", "", 0},
-		{"agent_guide", http.MethodGet, "/api/v2/agent/x/guide", "", 0},
-		{"docs_data_intro", http.MethodGet, "/api/v2/docs/data-intro", "", http.StatusOK},
+		{"agent_guide", http.MethodGet, "/api/v2/agent/x/guide", "", http.StatusNotFound},
+		{"agent_skill", http.MethodGet, "/api/v2/agent/x/skill", "", http.StatusNotFound},
+		{"agent_data_intro", http.MethodGet, "/api/v2/agent/x/data-intro", "", http.StatusNotFound},
+		{"agent_jobs", http.MethodGet, "/api/v2/agent/x/jobs/c1/j1", "", http.StatusNotFound},
+		{"agent_job_stream", http.MethodGet, "/api/v2/agent/x/jobs/c1/j1/stream", "", http.StatusNotFound},
+		{"agent_job_availability", http.MethodGet, "/api/v2/agent/x/jobs/c1/j1/availability", "", http.StatusNotFound},
+		{"tap_timeseries", http.MethodGet, "/data/timeseries", "", http.StatusUnauthorized},
 		{"auth_mode", http.MethodGet, "/auth/mode", "", http.StatusOK},
 		{"detail_stream", http.MethodPost, "/api/v2/joblens/job_monitor_data/stream", streamBody, http.StatusUnauthorized},
 	}
@@ -223,6 +224,56 @@ func TestAssembledRouterRegistersAllRouteGroups(t *testing.T) {
 				t.Fatalf("%s %s status=%d want=%d body=%s", tc.method, tc.path, rec.Code, tc.wantStatus, rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestRemovedEndpointsGone 在 dev 模式（无认证拦截）验证公网收敛删除的端点
+// 不再注册（Gin 默认 404），防止后续改动把裸奔端点带回来。
+func TestRemovedEndpointsGone(t *testing.T) {
+	mgmt := fakeManagementAPI(t)
+	cfg := testConfig(t, mgmt.URL, "dev")
+
+	handles, err := assemble(cfg)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	defer func() {
+		if err := handles.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/ready"},
+		{http.MethodGet, "/data/raw"},
+		{http.MethodGet, "/data/raw/stream"},
+		{http.MethodPost, "/data/raw/stream"},
+		{http.MethodGet, "/data/timeseries/stream"},
+		{http.MethodGet, "/data/summary"},
+		{http.MethodGet, "/data/check-job"},
+		{http.MethodPost, "/collect"},
+		{http.MethodPost, "/collect/direct"},
+		{http.MethodGet, "/schema"},
+		{http.MethodGet, "/skill"},
+		{http.MethodGet, "/api/v2/share/x"},
+		{http.MethodGet, "/api/v2/share/x/stream"},
+		{http.MethodGet, "/api/v2/share/x/availability"},
+		{http.MethodGet, "/api/v2/docs/data-intro"},
+		{http.MethodGet, "/api/v2/joblens/ready"},
+		{http.MethodGet, "/api/v2/joblens/es_health"},
+		{http.MethodPost, "/api/v2/joblens/share"},
+		{http.MethodPost, "/api/v2/agent/x/share"},
+		{http.MethodGet, "/grafana/"},
+	}
+
+	for _, tc := range cases {
+		rec := doRequest(t, handles.Router, tc.method, tc.path, "")
+		if rec.Code != http.StatusNotFound || rec.Body.String() != ginNoRouteBody {
+			t.Errorf("%s %s 仍注册：status=%d body=%q", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 

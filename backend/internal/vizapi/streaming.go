@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/joblens/tap/internal/viz/usergroups"
 	"io"
 	"log/slog"
 	"net/http"
@@ -198,7 +199,15 @@ func (h *streamHandler) handle(c *gin.Context) {
 		return
 	}
 
-	groups := h.effectiveUserGroups(user, body)
+	var viz *config.VizConfig
+	if h.deps.Config != nil {
+		viz = &h.deps.Config.Viz
+	}
+	groups, err := usergroups.EffectiveUserGroups(viz, usergroups.SessionGroups(user), user.Username, user.IsAdmin, body.TargetUsername, body.UserGroups)
+	if err != nil {
+		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
+		return
+	}
 
 	outputs, charts, windowFrom, windowTo, selErr := buildSelection(body, start, end, startEpoch, endEpoch)
 	if selErr != nil {
@@ -207,20 +216,11 @@ func (h *streamHandler) handle(c *gin.Context) {
 	}
 
 	// 集群授权（routed_cluster）：slurm 原样返回；condor 按 tag 解析，空即 403。
-	routed, status, rerr := h.routedCluster(*body.ClusterName, groups)
-	if rerr != nil {
-		if status == http.StatusForbidden {
-			writeStreamPreStartError(c, http.StatusForbidden, "no authorized cluster tags")
-			return
-		}
-		writeStreamPreStartError(c, status, rerr.Error())
-		return
-	}
 
 	// 作业可见性（对齐 streaming.py:224-231）：集群解析后、任何流输出前判定。
 	// 不可见是流前 FastAPI HTTPException，返回 403 {"detail":"job is not visible"}，
 	// 而非 error 帧。owner 采用 admin 代查语义（target_username 优先）。
-	if h.jobVisible == nil {
+	if h.deps.Jobs == nil {
 		// 生产装配（cmd/joblens）保证注入 Jobs；nil 视为装配错误，失败关闭。
 		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
 		return
@@ -229,14 +229,27 @@ func (h *streamHandler) handle(c *gin.Context) {
 	if user.IsAdmin && body.TargetUsername != nil && *body.TargetUsername != "" {
 		owner = *body.TargetUsername
 	}
-	visible, verr := h.jobVisible(reqCtx, *body.ClusterName, owner, *body.JobID, groups, joinOrNil(groups))
+	scope, verr := h.deps.Jobs.AuthorizeJob(reqCtx, jobs.JobAccessRequest{ClusterName: *body.ClusterName, Username: owner, JobID: *body.JobID, Groups: groups})
+	if errors.Is(verr, jobs.ErrJobNotVisible) {
+		writeStreamPreStartError(c, http.StatusForbidden, "job is not visible")
+		return
+	}
 	if verr != nil {
 		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if !visible {
-		writeStreamPreStartError(c, http.StatusForbidden, "job is not visible")
+	routed := strings.Join(scope.ClusterRefs(), ",")
+	windowFrom, windowTo, err = scope.ClampWindow(windowFrom, windowTo)
+	if err != nil {
+		writeStreamPreStartError(c, http.StatusUnprocessableEntity, "invalid time window")
 		return
+	}
+	for i := range charts {
+		charts[i].From, charts[i].To, err = scope.ClampWindow(charts[i].From, charts[i].To)
+		if err != nil {
+			writeStreamPreStartError(c, http.StatusUnprocessableEntity, "invalid chart window")
+			return
+		}
 	}
 
 	// 上游查询参数：raw_parameters（lookback 下调 from、collector/fields 并集）。
@@ -244,6 +257,11 @@ func (h *streamHandler) handle(c *gin.Context) {
 	if err != nil {
 		// 对齐 selected_detail_stream 的入口校验：空/未知选择 → unsupported_or_empty_selection。
 		writeStreamCheckedError(c, http.StatusBadGateway, "unsupported_or_empty_selection")
+		return
+	}
+	raw.From, raw.To, err = scope.ClampWindow(raw.From, raw.To)
+	if err != nil {
+		writeStreamPreStartError(c, http.StatusUnprocessableEntity, "invalid time window")
 		return
 	}
 	params := map[string]string{

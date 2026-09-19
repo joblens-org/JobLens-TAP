@@ -1,29 +1,55 @@
-# TAP 数据面契约冻结（Phase 0）——第三方接入
+# TAP 数据面契约（v2，公网收敛版，2026-09-19）
 
-> 权威来源：本仓库 Go 实现（`backend/cmd/server/main.go`、`backend/internal/handler`、`backend/internal/service`、`backend/internal/model`）与 `backend/doc/API.md`。
-> 面向第三方（Grafana/外部监控）消费方。**端点只增不删、不改语义**；本文是 Phase 0 difftest 用例的冻结依据。
+> **契约 v2 变更**：JobLens 向公网提供服务前的接口收敛（设计文档
+> `docs/superpowers/specs/2026-09-19-api-auth-overhaul-design.md`）。v1 的 13 端点
+> 冻结清单缩减为 2 个端点；删除的端点不再是契约面（无第三方消费，joblens_front
+> 为唯一第三方且已合并）。v1 内容见 git 历史与 `docs/performance/phase4-difftest.md`。
+> 权威来源：`backend/cmd/joblens/main.go`、`backend/cmd/server/main.go`、
+> `backend/internal/handler`、`backend/internal/middleware/tapauth.go`。
 
-## 1. 13 端点冻结清单（以 `backend/cmd/server/main.go` 路由注册为准）
+## 1. 端点清单（v2）
 
-| # | 方法 | 路径 | main.go 行号 | 用途 |
-|---|------|------|--------------|------|
-| 1 | GET | `/health` | 109 | 服务健康（不查 ES） |
-| 2 | GET | `/ready` | 110 | 就绪探针（查 ES 连通，失败 503） |
-| 3 | GET | `/data/raw` | 115 | 原始采样点分页查询 |
-| 4 | GET | `/data/raw/stream` | 116 | raw 流式（NDJSON/SSE，多集群归并，单集群可续传） |
-| 5 | POST | `/data/raw/stream` | 117 | raw 流续传（body 仅 `{"cursor"}`，见 §5） |
-| 6 | GET | `/data/timeseries` | 118 | 时序聚合（单集群） |
-| 7 | GET | `/data/timeseries/stream` | 119 | 时序流式（分窗，单集群，不可续传） |
-| 8 | GET | `/data/summary` | 120 | 作业级统计摘要（单集群） |
-| 9 | GET | `/data/check-job` | 121 | 作业数据存在性轻量检查 |
-| 10 | POST | `/collect` | 125 | 自动发现式触发采集 |
-| 11 | POST | `/collect/direct` | 126 | 直连式触发采集（跳过脚本发现） |
-| 12 | GET | `/schema` | 129 | 集群/采集器/别名发现（含 `stream_page_size`） |
-| 13 | GET | `/skill` | 132 | 返回 joblens-tap-api 使用说明 |
+| # | 方法 | 路径 | 认证 | 用途 |
+|---|------|------|------|------|
+| 1 | GET | `/health` | 免认证 | 统一健康探针（响应 `{"status":"healthy"}`，不含 ES/版本信息） |
+| 2 | GET | `/api/v2/joblens/health` | 免认证 | 前端同源入口，与 #1 同一 handler |
+| 3 | GET | `/data/timeseries` | **Bearer 访问令牌 + IP 白名单** | 时序聚合（供授权数据面板；仅单集群） |
 
-任何变更不得删改以上方法+路径组合；新增端点须在下一版契约文档登记。
+**认证失败语义**：无/非法/过期令牌 → `401 {"code":401,"message":"missing or invalid access token"}`；
+IP 不在白名单 → `403 {"code":403,"message":"ip not allowed"}`（白名单由
+`TAP_TIMESERIES_ALLOWED_CIDRS` 配置，空 = 不限制；可信代理链由 `TAP_TRUSTED_PROXIES` 配置）。
 
-## 2. 响应封装与状态码（backend/internal/model/response.go:4-24；backend/doc/API.md §Unified Response）
+**已删除端点（v2 不再提供）**：`/ready`、`/data/raw`、`/data/raw/stream`(GET/POST)、
+`/data/timeseries/stream`、`/data/summary`、`/data/check-job`、`/collect`、`/collect/direct`、
+`/schema`、`/skill`。触发采集与原始数据读取改经访问令牌面（见 `agent-api.md`）。
+
+## 2. `/data/timeseries` 参数与响应
+
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `cluster` | 是 | 仅单集群（多集群 400） |
+| `job` | 是 | 原生 JobID |
+| `metric` | 是 | 指标别名，逗号分隔（`cpu,mem,name,io_bytes,metadata_ops` 等） |
+| `interval` | 是 | 分桶：`10s`/`1m`/`5m`/`1h` |
+| `from` | 是 | 起始时间（ISO8601） |
+| `to` | 否 | 默认 `now` |
+| `agg` | 否 | 默认 `avg`：`avg/max/min/sum` |
+| `by` | 否 | 空=全局；`host` / `collector` |
+
+响应：`{"code":0,"message":"ok","data":{"metrics":[...],"records":[...],"stats":{...}},"meta":{...}}`；
+错误：`{"code":<http状态>,"message":"..."}`。参数语义与统计口径与 v1 相同（实现未改）。
+
+## 3. 第三方接入约束（v2）
+
+- 数据面板须在约定 IP 段内并持有访问令牌；令牌按用户发放（管理面
+  `GET/POST/DELETE /api/v2/joblens/agent-token`，见 `agent-api.md`）。
+- 响应形状与统计语义保持向后兼容；新增字段为 additive-only。
+
+## 2. 响应封装与状态码
+
+> **v2 注记**：本节及以下各节为 v1 冻结细节；随端点删除，`/ready` 503、`collect` 207、
+> `page_size` 协商、raw 记录字段承诺等条款已失效（仅 §1 保留的 3 个端点为现行契约）。
+> `/data/timeseries` 的封装与 `meta` 语义仍适用。
 
 - 统一封装：`{"code":int, "message":string, "data":omitempty, "meta":omitempty}`；`meta = {query_time_ms, clusters_queried, indices_hit}`。
 - `code`：`0` 成功，`400` 参数错误，`500` 内部错误（backend/doc/API.md:65-71）。HTTP 状态：`200`/`207`（collect 部分成功）/`400`/`500`/`503`（ready 探针发现 ES 不健康）（backend/doc/API.md:73-81）。

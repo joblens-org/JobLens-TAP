@@ -18,9 +18,10 @@ import (
 	"github.com/joblens/tap/internal/viz/share"
 )
 
-// dataIntro 对齐 get_data_intro（share.py:43-46）：公开双语字段释义文档。
+// dataIntro 字段释义文档（公网收敛后迁入访问令牌面，须凭证访问；
+// 响应不再公开缓存，避免代理跨用户共享）。
 func (h *shareHandler) dataIntro(c *gin.Context) {
-	h.etagJSONResponse(c, share.DataIntro(), "public, max-age=3600")
+	h.etagJSONResponse(c, share.DataIntro(), "private, no-store")
 }
 
 // dataIntroVersion 对齐 get_data_intro_version（share.py:49-60）：字段释义文档

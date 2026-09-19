@@ -80,25 +80,17 @@ type shareStreamDone struct {
 	FailedClusters []string `json:"failed_clusters"`
 }
 
-// shareStream 对齐 shared_stream（streaming.py:121-193）：token 校验 → from/to 配对
-// 与时间窗 → collector 选择 → max_records → 续传体边界 → 聚合 → NDJSON 帧。
-//
-// 注意：stream 不 touch share token（契约 §3：availability 与 stream 不 touch）。
-func (h *shareHandler) shareStream(c *gin.Context) {
-	token := c.Param("token")
-	row, err := h.deps.Store.GetShareTokenByToken(c.Request.Context(), token)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
-		return
-	}
+// jobStream 作业详情流（原 share 面 GET/POST /share/{token}/stream 迁入访问令牌面）：
+// 令牌校验由 AgentTokenAuth 完成 → from/to 配对与时间窗 → collector 选择 →
+// max_records → 续传体边界 → 聚合 → NDJSON 帧。
+func (h *shareHandler) jobStream(c *gin.Context) {
+	row := agentTokenFromContext(c)
 	if row == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "share token not found"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 		return
 	}
-	if !share.ShareTokenValid(row) {
-		c.JSON(http.StatusGone, gin.H{"error": "share token expired or revoked"})
-		return
-	}
+	token := c.Param("token")
+	clusterName := c.Param("cluster")
 
 	fromTime := c.Query("from")
 	toTime := c.Query("to")
@@ -152,7 +144,7 @@ func (h *shareHandler) shareStream(c *gin.Context) {
 		return
 	}
 
-	input, err := h.relayInput(row.ClusterName, row.JobID, row.UserGroups, fromTime, toTime)
+	input, err := h.relayInput(c, fromTime, toTime)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
 		return
@@ -161,7 +153,7 @@ func (h *shareHandler) shareStream(c *gin.Context) {
 	refs := share.ClusterRefs(input)
 
 	// 准入与 legacy QueryIdentity(..., "agent") 同维度；拒绝 → 429 + Retry-After: 2。
-	subject := row.CreatedBy
+	subject := row.Username
 	if subject == "" {
 		sum := sha256.Sum256([]byte(token))
 		subject = hex.EncodeToString(sum[:])
@@ -188,7 +180,7 @@ func (h *shareHandler) shareStream(c *gin.Context) {
 
 	writer := newNDJSONStreamWriter(c)
 	meta := shareStreamMeta{
-		Clusters:        shareStreamClusterNames(row.ClusterName),
+		Clusters:        shareStreamClusterNames(clusterName),
 		Indices:         h.shareStreamIndices(firstCollector),
 		PageSize:        h.shareStreamPageSize(firstCollector),
 		ProtocolVersion: shareStreamProtocolVersion,

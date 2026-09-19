@@ -6,22 +6,18 @@
 //	GET /joblens/query_clusters  逻辑集群列表
 //	GET /joblens/user_groups     用户组（session/远端/linux 三来源）
 //	GET /joblens/query_services  服务注册中心转发
-//	GET /joblens/health          健康检查
-//	GET /joblens/es_health       ES 连接状态
-//	GET /joblens/ready           就绪探针
 //
 // 移植权威：legacy/backend/api/joblens.py L44–248（query_job/query_clusters/
-// user_groups/query_services）与 L582–620（health/es_health/ready），
-// docs/contracts/http-api.md §1.1/§2。
+// user_groups/query_services），docs/contracts/http-api.md §1.1/§2。
+// health 已收敛为全局统一端点（见 cmd/joblens 的 /health 双入口注册）。
 //
 // envelope 形态（逐端点核对 joblens.py 对 ok/err 的使用）：
-//   - query_clusters / health / es_health / ready 用 T1 新信封（ok → {data,meta}；
-//     err → {error:{code,message}}），对应 Python 的 ok()/err()；
+//   - query_clusters 用 T1 新信封（ok → {data,meta}；err → {error:{code,message}}）；
 //   - query_job / user_groups / query_services 仍为旧 {status,msg,data} 形态
 //     （契约 §2 冻结的"旧形态与新形态混用"事实），不使用 T1 helper。
 //
 // 路径合并：集群解析/多 schedd/tag 并行/缓存全部在 internal/viz/jobs 进程内完成，
-// 不再经 viz→TAP HTTP。health/es_health 复用 TAP 数据面同一套健康语义（见下）。
+// 不再经 viz→TAP HTTP。
 package vizapi
 
 import (
@@ -51,6 +47,7 @@ import (
 
 // JobDeps 前端面基础查询路由依赖（T11 装配用）。
 type JobDeps struct {
+	Jobs    *jobs.Service
 	Config  *config.Config
 	Store   *store.Store
 	Auth    *auth.Store
@@ -60,9 +57,6 @@ type JobDeps struct {
 	// 缺失时对应路由仍注册，但请求会得到 500（对齐"依赖未装配"）。
 	Query     *service.QueryService
 	ESManager *repository.ClientManager
-	// ReadyProbe 是 es_health 的 TAP /ready 数据接缝（生产绑定 handler.HealthHandler.ReadyData，
-	// 保证全进程仅一套健康探测实现）；返回 (data, statusCode)，statusCode!=200 → 502。
-	ReadyProbe func(ctx context.Context) (map[string]any, int)
 }
 
 // monitorService 是 job_monitor_data 依赖的服务接缝（生产为 *monitor.Service，
@@ -88,12 +82,8 @@ type jobHandler struct {
 	service  *jobs.Service
 	authDeps AuthDeps
 
-	// readyProbe 是 es_health 的数据接缝（生产为 TAP /ready 的 ReadyData）。
-	readyProbe func(ctx context.Context) (map[string]any, int)
 	// httpClient 用于 query_services 的 registry 查询。
 	httpClient *http.Client
-	// now 是 health 时间戳接缝（测试注入）。
-	now func() time.Time
 
 	// monitor 是 job_monitor_data 的服务接缝（T4）。
 	monitor monitorService
@@ -117,9 +107,10 @@ func newJobHandler(deps JobDeps) *jobHandler {
 		deps:       deps,
 		service:    jobs.NewService(deps.Config, deps.Cluster, deps.Store),
 		authDeps:   AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
-		readyProbe: deps.ReadyProbe,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
-		now:        time.Now,
+	}
+	if deps.Jobs != nil {
+		h.service = deps.Jobs
 	}
 	monitorSvc := monitor.NewService(deps.Config, deps.Query, deps.ESManager)
 	// job_opt 采集触发复用 TAP 数据面同一 CollectionService（进程内组合，去掉 HTTP 跳）；
@@ -142,9 +133,6 @@ func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/query_clusters", h.queryClusters)
 	rg.GET("/joblens/user_groups", h.userGroups)
 	rg.GET("/joblens/query_services", h.queryServices)
-	rg.GET("/joblens/health", h.health)
-	rg.GET("/joblens/es_health", h.esHealth)
-	rg.GET("/joblens/ready", h.ready)
 	rg.POST("/joblens/job_monitor_data", h.jobMonitorData)
 	rg.POST("/joblens/job_is_monitoring", h.jobIsMonitoring)
 	rg.POST("/joblens/job_opt", h.jobOpt)
@@ -322,39 +310,6 @@ func (h *jobHandler) queryServices(c *gin.Context) {
 	writeLegacyServices(c, "200", "success", data)
 }
 
-// health 对齐 check_health（joblens.py:582-592）：新信封 ok(TAP /health 的 data)。
-// 路径合并后不再经 HTTP 转发，直接复用 TAP 数据面 /health 的 data 形态。
-func (h *jobHandler) health(c *gin.Context) {
-	WriteOK(c, map[string]any{
-		"status": "healthy",
-		"time":   h.now().UTC().Format(time.RFC3339),
-	}, nil)
-}
-
-// readyUnavailableMessage 对齐 TAP /ready 不健康分支的 message（Python tap_ready 透传）。
-const readyUnavailableMessage = "some clusters are unavailable"
-
-// esHealth 对齐 es_health（joblens.py:598-610）：转发 TAP /ready 的 data
-// {clusters, version, commit, build}；成功 ok(data)，就绪探测失败 502 UPSTREAM_ERROR。
-func (h *jobHandler) esHealth(c *gin.Context) {
-	if h.readyProbe == nil {
-		// 生产装配（cmd/joblens）保证注入 ReadyData；nil 视为装配错误，失败关闭。
-		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", readyUnavailableMessage)
-		return
-	}
-	data, status := h.readyProbe(c.Request.Context())
-	if status != http.StatusOK {
-		WriteErr(c, http.StatusBadGateway, "UPSTREAM_ERROR", readyUnavailableMessage)
-		return
-	}
-	WriteOK(c, data, nil)
-}
-
-// ready 对齐 ready（joblens.py:616-619）：ok(null)。
-func (h *jobHandler) ready(c *gin.Context) {
-	WriteOK(c, nil, nil)
-}
-
 // jobMonitorData 对齐 get_job_monitor_data（joblens.py:461-522）：
 // 会话 → 有效用户组（admin 越权边界）→ admin 代查 → start_time 必填 →
 // 集群解析 → 作业可见性（403）→ 进程内三路径编排。HTTP 恒 200，形态为旧
@@ -399,7 +354,6 @@ func (h *jobHandler) jobMonitorData(c *gin.Context) {
 		writeLegacyMonitorError(c, err)
 		return
 	}
-	groupsStr := joinOrNil(groups)
 
 	// admin 代查：归属在用户组计算之后覆盖（对照 Python 顺序）。
 	if isAdmin && targetUsername != "" {
@@ -411,17 +365,8 @@ func (h *jobHandler) jobMonitorData(c *gin.Context) {
 		return
 	}
 
-	rc, err := h.service.ResolveCluster(clusterName)
-	if err != nil {
-		writeLegacyMonitorError(c, err)
-		return
-	}
-	visible, err := h.jobVisible(c.Request.Context(), clusterName, username, jobID, groups, groupsStr)
-	if err != nil {
-		writeLegacyMonitorError(c, err)
-		return
-	}
-	if !visible {
+	scope, err := h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groups})
+	if errors.Is(err, jobs.ErrJobNotVisible) {
 		writeLegacyMonitor(c, monitor.Result{
 			Status: "403",
 			Msg:    fmt.Sprintf("User %s is not authorized to query job %s", username, jobID),
@@ -429,12 +374,25 @@ func (h *jobHandler) jobMonitorData(c *gin.Context) {
 		})
 		return
 	}
+	if err != nil {
+		writeLegacyMonitorError(c, err)
+		return
+	}
+	from, to, err := scope.ClampWindow(startTime, stringOrEmpty(body["end_time"]))
+	if err != nil {
+		writeLegacyMonitor(c, monitor.Result{Status: "400", Msg: err.Error()})
+		return
+	}
+	rc := scope.ResolvedCluster()
 
 	result := h.monitor.GetMonitorData(c.Request.Context(), rc, monitor.Params{
+		Authorization:  scope,
+		RequestedStart: startTime,
+		RequestedEnd:   stringOrEmpty(body["end_time"]),
 		JobID:          jobID,
 		ClusterName:    clusterName,
-		StartTime:      startTime,
-		EndTime:        stringOrEmpty(body["end_time"]),
+		StartTime:      from,
+		EndTime:        to,
 		Sections:       stringSlice(body["sections"]),
 		Interval:       stringOrEmpty(body["interval"]),
 		Since:          stringOrEmpty(body["since"]),
@@ -481,17 +439,28 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		return
 	}
 	jobID := jsonScalarString(jobIDValue)
-	clusterName, _ := body["cluster_name"].(string)
-
-	rc, err := h.service.ResolveCluster(clusterName)
+	scope, err := h.authorizeBody(c, body, false)
+	if err != nil {
+		if c.IsAborted() {
+			return
+		}
+		if errors.Is(err, jobs.ErrJobNotVisible) {
+			writeLegacyServices(c, "403", "job is not visible", nil)
+			return
+		}
+		writeLegacyCheckMonitoringError(c, err)
+		return
+	}
+	from, to, err := scope.ClampWindow("", "")
 	if err != nil {
 		writeLegacyCheckMonitoringError(c, err)
 		return
 	}
+	rc := scope.ResolvedCluster()
 
 	result := h.checker.CheckJob(c.Request.Context(), rc, monitor.CheckParams{
-		JobID:  jobID,
-		Groups: stringListOrNil(body["user_groups"]),
+		JobID: jobID,
+		From:  from, To: to,
 	})
 	if result.Code != 0 {
 		writeLegacyMonitor(c, monitor.Result{
@@ -534,16 +503,29 @@ func (h *jobHandler) jobOpt(c *gin.Context) {
 	}
 	clusterName := jsonScalarString(clusterNameValue)
 
-	rc, err := h.service.ResolveCluster(clusterName)
+	scope, err := h.authorizeBody(c, body, true)
 	if err != nil {
+		if c.IsAborted() {
+			return
+		}
+		if errors.Is(err, jobs.ErrJobNotVisible) {
+			writeLegacyServices(c, "403", "job is not visible", nil)
+			return
+		}
 		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
 		return
 	}
+	rc := scope.ResolvedCluster()
+	from, to, err := scope.ClampWindow("", "")
+	if err != nil {
+		writeLegacyServices(c, "403", "no authorized time window", nil)
+		return
+	}
 	result := h.collector.TriggerCollect(c.Request.Context(), rc, monitor.CollectParams{
+		From: from, To: to,
 		ClusterName: clusterName,
 		JobID:       jsonScalarString(jobIDValue),
 		RawJobID:    jobIDValue,
-		Groups:      stringListOrNil(body["user_groups"]),
 	})
 	writeLegacyServices(c, result.Status, result.Msg, result.Data)
 }

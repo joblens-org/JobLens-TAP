@@ -1,6 +1,15 @@
-# JobLens 认证模式与 SQLite 存储契约（Phase 0 冻结）
+# JobLens 认证模式与 SQLite 存储契约（v1 冻结 + v2 变更注记）
 
-> 权威来源：`legacy/backend/` Python 参考实现快照。引用 `文件:行号` 相对 `legacy/backend/`。
+> **契约 v2 变更（2026-09-19，公网收敛）**：
+> - `share_tokens` 实体废弃：Go 侧读写代码已删除，**DDL 保留**以兼容 Python 基线（Phase 5 清理；
+>   生产库中该表保持为空）。统一的用户级访问令牌见 `agent-tokens`（物理表 `agent_tokens`）。
+> - 认证中间件改为 **fail-closed**：除 `/health`、`/api/v2/joblens/health`、`/data/*`（TAPAuth）、
+>   `/auth/*`、`/api/v2/agent/*`（令牌校验）外，全部路径要求有效会话（401 `No valid session`）。
+> - TAP 数据面 `/data/timeseries` 需 Bearer 访问令牌 + IP 白名单（`TAP_TIMESERIES_ALLOWED_CIDRS`）。
+>
+> 权威来源（v2）：`backend/internal/vizapi/csrf.go`、`backend/internal/middleware/tapauth.go`。
+
+> 权威来源（v1 细节）：`legacy/backend/` Python 参考实现快照。引用 `文件:行号` 相对 `legacy/backend/`。
 > 配套 HTTP 面契约见 `docs/contracts/http-api.md`。
 
 ## 1. 认证模式矩阵

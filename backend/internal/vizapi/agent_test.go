@@ -54,7 +54,7 @@ func TestCollectAcceptedAndUsesTokenSnapshotGroups(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := decodeJSONBody(t, rec)
-	if body["status"] != "accepted" || body["note"] != "data may take seconds to appear; poll the share URL" {
+	if body["status"] != "accepted" || body["note"] != "data may take seconds to appear; re-query the job data link" {
 		t.Fatalf("body=%v", body)
 	}
 	if call.clusterName != "ihep_condor" || call.jobID != "172.0" {
@@ -162,34 +162,14 @@ func TestCollectMissingFields400(t *testing.T) {
 	}
 }
 
-// TestShareCreatesLinkAndIsIdempotentWithCookieEndpoint 对齐
-// test_share_creates_link_and_is_idempotent_with_cookie_endpoint。
-func TestShareCreatesLinkAndIsIdempotentWithCookieEndpoint(t *testing.T) {
+// TestExpiredAgentToken410 对齐 test_expired_agent_token_returns_410。
+func TestExpiredAgentToken410(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", nil)
-	token := makeAgentToken(env, 720)
-
-	agentRec := env.do(http.MethodPost, "/api/v2/agent/"+token+"/share",
-		map[string]any{"cluster_name": "ihep_condor", "job_id": "172.0"}, nil)
-	if agentRec.Code != http.StatusOK {
-		t.Fatalf("agent share status=%d body=%s", agentRec.Code, agentRec.Body.String())
-	}
-	agentBody := decodeJSONBody(t, agentRec)
-	url, _ := agentBody["url"].(string)
-	if !strings.HasPrefix(url, "https://public.example/api/v2/share/") {
-		t.Fatalf("url=%q", url)
-	}
-	if expires, _ := agentBody["expires_at"].(string); expires == "" {
-		t.Fatalf("expires_at=%v", agentBody["expires_at"])
-	}
-	// agent share 只回传 5 个公开键，不含 token。
-	if _, ok := agentBody["token"]; ok {
-		t.Fatalf("agent share 泄露 token: %v", agentBody)
-	}
-
-	cookieRec := env.do(http.MethodPost, "/api/v2/joblens/share",
-		map[string]any{"cluster_name": "ihep_condor", "job_id": "172.0", "user_groups": []string{"dev-group"}}, nil)
-	if mustData(t, cookieRec)["url"] != url {
-		t.Fatalf("cookie url=%v vs agent url=%s", mustData(t, cookieRec)["url"], url)
+	token := makeAgentToken(env, -1)
+	rec := env.do(http.MethodPost, "/api/v2/agent/"+token+"/collect",
+		map[string]any{"cluster_name": "c", "job_id": "1.0"}, nil)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("status=%d", rec.Code)
 	}
 }
 
@@ -214,17 +194,6 @@ func TestRevokedAgentToken410(t *testing.T) {
 		map[string]any{"cluster_name": "c", "job_id": "1.0"}, nil)
 	if rec.Code != http.StatusGone || decodeJSONBody(t, rec)["error"] != "agent token expired or revoked" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
-	}
-}
-
-// TestExpiredAgentToken410 对齐 test_expired_agent_token_returns_410。
-func TestExpiredAgentToken410(t *testing.T) {
-	env := newShareFaceEnv(t, "dev", nil)
-	token := makeAgentToken(env, -1)
-	rec := env.do(http.MethodPost, "/api/v2/agent/"+token+"/share",
-		map[string]any{"cluster_name": "c", "job_id": "1.0"}, nil)
-	if rec.Code != http.StatusGone {
-		t.Fatalf("status=%d", rec.Code)
 	}
 }
 
@@ -266,14 +235,59 @@ func TestGuideReturnsTokenEmbeddedDocument(t *testing.T) {
 	for _, want := range []string{
 		token,
 		"/agent/" + token + "/collect",
-		"/agent/" + token + "/share",
-		"/api/v2/share/",
-		"/api/v2/docs/data-intro",
-		"/api/v2/docs/data-intro/version",
+		"/agent/" + token + "/jobs/",
+		"/agent/" + token + "/data-intro",
+		"/agent/" + token + "/data-intro/version",
+		"/agent/" + token + "/skill",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("guide 缺少 %q", want)
 		}
+	}
+}
+
+// TestSkillReturnsManualWithToken 验证 /skill 返回与代码同源的 TAP 手册，
+// 并内嵌令牌（故 no-store）。
+func TestSkillReturnsManualWithToken(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", nil)
+	token := makeAgentToken(env, 720)
+	rec := env.do(http.MethodGet, "/api/v2/agent/"+token+"/skill", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("content-type=%q", rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("cache-control=%q", rec.Header().Get("Cache-Control"))
+	}
+	body := rec.Body.String()
+	for _, want := range []string{token, "/data/timeseries", "/availability", "/stream", "/data-intro"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("skill 手册缺少 %q", want)
+		}
+	}
+	if strings.Contains(body, "/data/raw") || strings.Contains(body, "/data/summary") ||
+		strings.Contains(body, "/data/check-job") || strings.Contains(body, "/schema") {
+		t.Fatalf("skill 手册引用了已删除端点：%s", body)
+	}
+}
+
+// TestDataIntroRequiresToken 验证字段释义文档迁入访问令牌面后须凭证访问。
+func TestDataIntroRequiresToken(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", nil)
+	rec := env.do(http.MethodGet, "/api/v2/agent/does-not-exist/data-intro", nil, nil)
+	if rec.Code != http.StatusNotFound || decodeJSONBody(t, rec)["error"] != "agent token not found" {
+		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
+	}
+
+	token := makeAgentToken(env, 720)
+	okRec := env.do(http.MethodGet, "/api/v2/agent/"+token+"/data-intro", nil, nil)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", okRec.Code, okRec.Body.String())
+	}
+	if cc := okRec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("cache-control=%q want private, no-store", cc)
 	}
 }
 

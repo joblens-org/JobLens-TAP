@@ -84,19 +84,11 @@ func newShareHandler(deps ShareDeps) *shareHandler {
 	return h
 }
 
-// register 注册分享面全部路由（对照 legacy share_router + relay_router +
-// streaming_router 的 availability）。
+// register 注册访问令牌管理面路由（数据消费与 guide/skill 见 agent.go 注册）。
 func (h *shareHandler) register(rg *gin.RouterGroup) {
-	rg.POST("/joblens/share", h.createJobShare)
 	rg.GET("/joblens/agent-token", h.getAgentToken)
 	rg.POST("/joblens/agent-token", h.upsertAgentToken)
 	rg.DELETE("/joblens/agent-token", h.revokeAgentToken)
-	rg.GET("/share/:token", h.getSharedJobData)
-	rg.GET("/share/:token/stream", h.shareStream)
-	rg.POST("/share/:token/stream", h.shareStream)
-	rg.GET("/share/:token/availability", h.availability)
-	rg.GET("/docs/data-intro", h.dataIntro)
-	rg.GET("/docs/data-intro/version", h.dataIntroVersion)
 }
 
 // vizConfig 返回 VizConfig 指针（deps.Config 缺失时 nil）。
@@ -105,14 +97,6 @@ func (h *shareHandler) vizConfig() *config.VizConfig {
 		return nil
 	}
 	return &h.deps.Config.Viz
-}
-
-// shareTTLHours 对齐 legacy get_share_ttl_hours（默认 168）。
-func (h *shareHandler) shareTTLHours() int {
-	if viz := h.vizConfig(); viz != nil && viz.ShareTTLHours > 0 {
-		return viz.ShareTTLHours
-	}
-	return 168
 }
 
 // agentTokenTTLHours 对齐 legacy get_agent_token_ttl_hours（默认 720）。
@@ -175,44 +159,6 @@ func cookieUsername(c *gin.Context, deps AuthDeps) (string, *store.SessionUser, 
 
 // createJobShare 对齐 create_job_share_endpoint（share.py:66-111）：
 // body 必须是 JSON 对象，cluster_name/job_id 必填，user_groups 必须是列表（默认空）。
-func (h *shareHandler) createJobShare(c *gin.Context) {
-	username, _, ok := cookieUsername(c, h.authDeps)
-	if !ok {
-		return
-	}
-	body, ok := decodeJSONObject(c)
-	if !ok {
-		WriteErr(c, http.StatusBadRequest, "INVALID_REQUEST", "request body must be valid JSON")
-		return
-	}
-	clusterName, _ := body["cluster_name"].(string)
-	jobID, _ := body["job_id"].(string)
-	if clusterName == "" || jobID == "" {
-		WriteErr(c, http.StatusBadRequest, "INVALID_REQUEST", "cluster_name and job_id are required")
-		return
-	}
-	groups, ok := stringListField(body["user_groups"])
-	if !ok {
-		WriteErr(c, http.StatusBadRequest, "INVALID_REQUEST", "user_groups must be a list")
-		return
-	}
-
-	link, err := share.CreateJobShare(c.Request.Context(), h.deps.Store, share.CreateShareParams{
-		ClusterName:   clusterName,
-		JobID:         jobID,
-		UserGroups:    groups,
-		CreatedBy:     username,
-		TTLHours:      h.shareTTLHours(),
-		PublicBaseURL: h.publicBaseURL(c),
-	})
-	if err != nil {
-		// token 值不入日志。
-		WriteErr(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create share link")
-		return
-	}
-	WriteOK(c, link, nil)
-}
-
 // getAgentToken 对齐 get_agent_token_endpoint（share.py:117-126）：无记录 data=null，
 // Cache-Control: no-store。
 func (h *shareHandler) getAgentToken(c *gin.Context) {

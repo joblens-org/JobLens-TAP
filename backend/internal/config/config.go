@@ -48,6 +48,10 @@ type Config struct {
 	ManagementAPIURL   string        `env:"TAP_MANAGEMENT_API_URL"`
 	ManagementCacheTTL time.Duration `env:"TAP_MANAGEMENT_CACHE_TTL" envDefault:"5m"`
 
+	// TAP 面认证（公网发布收敛）
+	TimeseriesAllowedCIDRs string `env:"TAP_TIMESERIES_ALLOWED_CIDRS"` // /data/timeseries IP 白名单（逗号分隔 CIDR，空=不限制）
+	TrustedProxies         string `env:"TAP_TRUSTED_PROXIES"`          // 可信代理网段（逗号分隔 CIDR，仅这些来源的 XFF 被采信）
+
 	// 采集器注册文件路径（优先级高于 TAP_DEFAULT_COLLECTORS）
 	CollectorRegistryPath string `env:"TAP_COLLECTOR_REGISTRY_PATH"`
 

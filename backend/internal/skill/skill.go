@@ -13,3 +13,10 @@ var apiSkillTemplate string
 func RenderAPISkill(baseURL string) string {
 	return strings.ReplaceAll(apiSkillTemplate, "[BASE_URL]", baseURL)
 }
+
+// RenderAgentSkill 渲染访问令牌面 skill 文档：替换 [BASE_URL] 与 [TOKEN] 占位符
+// （公网收敛后 skill 文档经 /api/v2/agent/:token/skill 提供，须带令牌访问）。
+func RenderAgentSkill(baseURL, token string) string {
+	text := strings.ReplaceAll(apiSkillTemplate, "[BASE_URL]", strings.TrimRight(baseURL, "/"))
+	return strings.ReplaceAll(text, "[TOKEN]", token)
+}

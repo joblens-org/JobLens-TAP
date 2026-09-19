@@ -4,17 +4,18 @@ JobLens 是面向 HTC/HPC 作业的监控与分享服务，提供作业级 CPU�
 JobLens is a monitoring/sharing service for HTC/HPC jobs (job-level CPU, memory, I/O,
 metadata-operation and network-connection metrics collected node-side via /proc and eBPF).
 
-Agent Token 已内嵌于 Agent 接口 URL；分享接口使用独立的 share token。
+访问令牌已内嵌于本指南的所有 URL 中；这枚令牌就是访问凭证。
 这些 URL 是访问凭证，不要写入日志、公开仓库、回答正文或提交给第三方网站。
+把数据链接转发给他人 = 授权对方以你的身份访问数据（含触发采集），转发前须确认。
 
 Base URL: {{BASE}}
 
 ## 0) 能力、授权与首次使用流程
-你可以为指定集群和作业触发运行期采集、生成分享链接、读取历史或新采样，
+你可以为指定集群和作业触发运行期采集、读取历史或新采样，
 据此分析 CPU、内存、I/O、元数据行为和同批作业差异。这里只提供本文列出的接口，
 不提供作业提交/取消、资源配额修改、任意作业列表或采集器配置接口。
 集群名和作业号必须来自用户或其已授权的调度器查询，不能猜测或遍历。
-历史数据可直接创建分享后查询；仅在用户要求观测运行中作业且需要新数据时触发采集。
+历史数据可直接读取；仅在用户要求观测运行中作业且需要新数据时触发采集。
 采集不会补录启用前的数据；有历史数据不代表作业仍在运行。
 
 首次读取本文，先简要向用户说明上述能力，然后明确询问：
@@ -25,9 +26,9 @@ Base URL: {{BASE}}
 内容应包含：资源分析触发条件、本文能力边界、检查步骤、抽样规则、调用流程和字段口径。
 description 用第三人称写清做什么、何时用与何时不用，并包含用户会说出的触发词
 （作业资源、CPU/内存/IO、集群作业分析），否则难以被正确触发。
-skill 正文只放精简摘要与流程，字段口径等细节引用本指南 URL 按需读取（渐进披露）；
+skill 正文只放精简摘要与流程，字段口径等细节引用本文 URL 按需读取（渐进披露）；
 每次使用 JobLens 前先查文档版本端点（见文末）：版本与缓存一致则沿用已存释义，
-不一致或无缓存才重新拉取本指南；不在 skill 里保存全文副本。
+不一致或无缓存才重新拉取本指南与释义文档；不在 skill 里保存全文副本。
 skill 中仅保存不含凭证的地址模板与读取本地凭证的方法，不硬编码 token；
 凭证仅放用户授权的本地私密配置或凭证存储。平台不支持 skill 时应说明，不能声称安装成功。
 安装后用一次真实或模拟查询验证 skill 能被触发且调用正确，未验证不要报告安装成功；
@@ -40,19 +41,13 @@ GET {{BASE}}/api/v2/agent/{{TOKEN}}/guide
 - 404 且 error=agent token not found：Token 不存在（轮换后的旧值也如此）。
 - 410 且 error=agent token expired or revoked：已过期或撤销。停止操作，请用户重新提供凭证。
 - 普通 HTML 404、登录页或重定向不是 Token 判定结果，应检查部署路径/代理配置。
-GET {{BASE}}/api/v2/joblens/ready
-- 200 且 JSON 为 {"data":null,"meta":{}}：可视化后端可响应，仅为浅层探针。
-GET {{BASE}}/api/v2/joblens/health
-- 200 且 JSON 为 {data,meta} 成功封装：后端到 TAP 健康接口调用成功；
-  还应检查 data 中实际返回的健康状态，不保证所有节点和存储可用。
-GET {{BASE}}/api/v2/joblens/es_health
-- 200 且 JSON 为 {data,meta} 成功封装：TAP ready 探针通过；惰性连接时仍不能证明目标 ES 可读。
-以上三个公共探针不校验 Agent Token，不能替代 guide 校验。
+GET {{BASE}}/health
+- 200 且 JSON 为 {"status":"healthy"}：服务存活（统一浅层探针，不校验 token、不查 ES）。
 网络/DNS/TLS/超时或 5xx 应报告服务不可达或上游异常，不能误报 Token 非法；
 出现 401/403 应检查部署访问限制，不要自动轮换 Token。报告各层实际结果，不能统称全链路正常。
-只有目标作业分享查询成功才能说明该查询链路可用；records 为空不等于服务离线或资源使用为零。
+只有目标作业数据查询成功才能说明该查询链路可用；records 为空不等于服务离线或资源使用为零。
 检查失败时停止触发采集，不无限重试；恢复后重新检查。
-同一场合还应用 GET {{BASE}}/api/v2/docs/data-intro/version 比对字段口径文档版本（详见文末），
+同一场合还应用 GET {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro/version 比对字段口径文档版本（详见文末），
 不一致时先重新拉取释义文档再继续，避免用旧口径解释数据。
 
 ### 同一批作业：先按比例抽样，再触发采集
@@ -84,52 +79,50 @@ Content-Type: application/json
 - collect 服务端幂等：收到网关 503/超时等模糊失败时稍候重试是安全的——
   若上次实际已生效，重试会返回 already monitoring 且不重复触发采集。
 
-## 2) Create a data link / 生成数据分享链接
-POST {{BASE}}/api/v2/agent/{{TOKEN}}/share
-Content-Type: application/json
+## 2) Read job data / 读取作业数据（无需预创建链接）
+作业数据链接直接由集群名与作业号构造；可用性、流式与兼容 JSON 三类读取：
 
-  {"cluster_name": "<cluster>", "job_id": "<job>"}
+- 可用性（轻量存在性检查）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability
+  200 {"exists":true|false,"count":N,"job_id":"...","cluster_name":"..."}
+- 详情流（默认读取路径，NDJSON）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem&fields=cpu,mem
+- 兼容 JSON（旧客户端；大数据量优先用 stream）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>?from=<ISO8601>&to=<ISO8601>
 
-- 200 {"url":"<legacy-json>","stream_url":"<ndjson>","availability_url":"<availability>","protocol_version":2,"expires_at":"<ISO8601>"}。优先读取 stream_url。
-- protocol_version=2：share/agent 车道的事件形状与 v1 完全一致（meta/records/done/error
-  与游标、done.complete/truncated 语义均不变），v2 仅按 additive-only 新增可选元数据字段。
-  解析时对未知新增键一律容忍，不得因出现 v2 字段判定协议错误；也不要依赖本指南未列出的键。
-- 幂等：同用户 + 集群 + 作业 + groups 会复用现有链接。
+- 404 token 不存在 / 410 token 过期或撤销 / 400 from 缺 to / 403 无已授权 tag / 429 并发超限 / 502 上游失败。
 
-## 3) Read the shared data / 读取分享数据
-GET {{BASE}}/api/v2/share/<share-token-from-step-2>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem&fields=cpu,mem
-默认使用 NDJSON 流：meta/records/done/error；逐行消费，不整包缓冲。
+### 流式读取（NDJSON）语义
+meta/records/done/error；逐行消费，不整包缓冲。
 只有完整 EOF 且 done.complete=true、truncated=false 才可推进覆盖水位。
 error、缺 done、取消或超限均不代表完整；原始数据不采样，整数不得转换成浮点。
 单 tag 游标须携带原查询参数；签名绑定权限，过期/篡改返回400。多 tag 无游标。
-续传请 POST {{BASE}}/api/v2/share/<share-token-from-step-2>/stream，保留首请求的全部查询参数（含 collector、fields、from/to、max_records）。
+续传请 POST {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/stream，保留首请求的全部查询参数（含 collector、fields、from/to、max_records）。
 Content-Type: application/json；请求体仅为 {"cursor":"<上页 done.cursor>"}，不得再在 query 或 Last-Event-ID 携带 cursor。
 JSON 请求体上限 128 KiB、签名游标上限 96 KiB；超大请求体返回413，非法 JSON/游标/混合来源返回400。
 首次请求仍用 GET，旧短游标 GET 保持兼容；长游标禁止拼入 URL，以免代理返回414。
 meta.cursor_scope=process_local 时游标仅当前 worker 有效；shared_key 还要求 TAP 自身共享密钥与 PIT 有效。
 raw 身份为 collector+cluster+host+time；相同时间不同主机不可覆盖。
-以下 JSON 仅为旧客户端兼容，不作为默认读取路径：
-GET {{BASE}}/api/v2/share/<share-token-from-step-2>
-GET {{BASE}}/api/v2/share/<share-token-from-step-2>?from=<ISO8601>&to=<ISO8601>   # 可选时间窗，from/to 必须成对出现
 
+### 兼容 JSON 读取语义
 - 200 {"job":{...},"introduction_url":"...","generated_at":"...",
        "data":{"records":[...],"pagination":{...}}}
 - pagination.truncated=true 表示结果不完整，应拆分为更小的 from/to 时间窗；
-  分享接口不支持客户端 cursor 翻页，合并相邻窗口时应去重，不得声称已取得全量数据。
+  该接口不支持客户端 cursor 翻页，合并相邻窗口时应去重，不得声称已取得全量数据。
 - 每条 record 的公共字段：@timestamp（写入时间）、hostname（采集节点）、
   job_info（作业标识）与 data（采集器载荷）。排序与去重以 @timestamp 为准；
   同一作业跨多个节点时先按 hostname 分组、对齐时间窗后再聚合，不能混合计算。
-- 404 链接不存在 / 410 链接过期或撤销 / 400 from 缺 to / 502 上游 TAP 失败。
 
 ## Error catalog / 错误一览
-幂等性：collect 为 best-effort 幂等触发，share 为幂等创建，读取为只读可重复。
+幂等性：collect 为 best-effort 幂等触发，读取为只读可重复。
 请求失败用指数退避重试（如 1s/2s/4s，同一请求最多 3 次）；429/5xx 先退避再降低并发。
 - 400 参数错误：补齐 cluster_name/job_id 或修正 from/to 配对后重试。
-- 404 不存在：agent token 不存在（含已轮换）、分享链接或作业不存在；停止重试，向用户核实。
-- 410 过期/撤销：token 或分享链接失效；停止操作，请用户重新提供凭证。
+- 403 无已授权 tag：该作业不属于你的用户组路由，无法查询；不要重试。
+- 404 不存在：agent token 不存在（含已轮换）或作业/集群不存在；停止重试，向用户核实。
+- 410 过期/撤销：token 失效；停止操作，请用户重新提供凭证。
 - 503 网关维护页（如“服务暂时不可用”）：来自站点网关而非本文端点，常见于
   后端重启窗口；请求可能已生效——稍候重试 collect 安全（幂等短路），
-  或直接创建分享链接确认 records 是否出现，不要仅凭 503 断定触发失败。
+  或直接查询 availability 确认数据是否出现，不要仅凭 503 断定触发失败。
 - 429/5xx/超时：先做健康检查，退避后降并发重试；连续失败停止并报告上游异常。
 - 网络/DNS/TLS 错误：服务不可达；报告用户，不要判定 token 非法。
 
@@ -142,7 +135,7 @@ GET {{BASE}}/api/v2/share/<share-token-from-step-2>?from=<ISO8601>&to=<ISO8601> 
 ## Collection semantics / 采集方法与字段口径
 字段口径版本: 0b8875b9a6a9f233
 以下按 JobLens 源码口径解释所有公开别名，实际字段取决于部署版本和启用的采集器。
-路径中的 data 是每条原始采集记录的载荷，不是分享响应的 data.records 容器；TAP 可能将路径扁平化为带点的键，应先检查真实记录结构。
+路径中的 data 是每条原始采集记录的载荷，不是响应 data.records 容器；TAP 可能将路径扁平化为带点的键，应先检查真实记录结构。
 - cpu → data.summary.cpuPercent：cpumem_collector 读取 /proc/<pid>/stat 的 utime/stime，以及 /proc/stat 首行总 CPU jiffies；单进程值为 100*Δ(utime+stime)/Δ总jiffies*在线核数，summary 为作业内本次采到的进程之和。单位为单核百分比，100 表示约占满一核，可超过 100；不是申请核数的利用率。首帧无前一采样基线，不能视为正常区间利用率。
 - mem → data.summary.mem_rss_kb：同一采集器读取 /proc/<pid>/status 的 VmRSS 并求和，是采样时刻 RSS 快照，单位 KiB（乘 1024 才是 bytes），不是内存申请量或累计用量；进程共享页可能重复计数。cpu/mem 两个 summary 路径要求启用 summary 配置；缺失时检查 process_data 和配置，不填零。
 - io_bytes → data.job_total.rchar：NewIOUsageCollector 的 eBPF sys_exit_read/pread64 将返回值>0的字节按 job_id 累加，单位 bytes，自内核作业计数建立以来累计；仅覆盖已挂钩调用，不代表作业完整生命周期或所有 I/O API。它包括缓存命中、管道/socket 等，不是物理磁盘读字节，更不是 bytes/s 或读写总量。wchar 对应 write/pwrite64；rchar_speed/wchar_speed 为相邻采样累计值差除以实际秒数，单位 bytes/s；重启/计数回退需重建基线，不能产生负吞吐或跨重置相减。
@@ -159,7 +152,7 @@ new_io 的 syscr/syscw 是返回值>0的读/写调用累计次数（失败和 EO
 结论要能追溯到集群与作业号；字段缺失或为空时说明可能原因，不断言为零。
 
 ## Polling / 轮询建议
-触发后每10秒 GET {{BASE}}/api/v2/share/<share-token-from-step-2>/availability，最多5分钟；exists=true 后以窄时间窗读取 stream_url。
+触发后每10秒 GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability，最多5分钟；exists=true 后以窄时间窗读取 stream。
 availability 返回 exists/count，不读取 raw；不要用历史全量读取等待采集。
 collect 每 worker 默认最多2个在途，同一集群作业重复请求返回429与Retry-After；不是跨worker分布式锁。
 批量样本错峰轮询，总并发不超过 2；每次使用成对的窄 from/to 时间窗，
@@ -168,13 +161,17 @@ collect 每 worker 默认最多2个在途，同一集群作业重复请求返回
 不要自动重新触发采集。不要把 404/410/5xx 当成空数据继续轮询。
 
 ## Full documentation / 完整文档
-{{BASE}}/api/v2/docs/data-intro
+{{BASE}}/api/v2/agent/{{TOKEN}}/data-intro
 
 ## Doc version check / 文档版本检查（每次使用前执行）
-GET {{BASE}}/api/v2/docs/data-intro/version
-- 200 {"document":"data-intro","version":"<16位hex>"}；响应极小、免认证、不含 token。
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro/version
+- 200 {"document":"data-intro","version":"<16位hex>"}；响应极小、含凭证、请勿外传。
 携带 If-None-Match: "<version>" 请求时版本未变会返回 304 无正文。
 流程：保存首次获取的 version 与文档；之后每次使用 JobLens 前先调本端点——
 版本一致则字段释义未变，直接沿用缓存；不一致则重新拉取本指南与完整文档再操作。
 版本是文档内容的 SHA-256 前缀，只随内容变化，与服务重启和时间无关。
 版本端点不可达时按服务不可达处理（见上文检查节），不要跳过比对直接假定文档最新。
+
+## API 手册（skill）
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/skill
+- 返回当前部署实际可用的接口清单与参数说明（与代码同源）；接口有疑问时以此为准。

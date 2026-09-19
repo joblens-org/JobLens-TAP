@@ -236,106 +236,18 @@ func TestCanonicalUserGroups_matchesPythonJSONDumps(t *testing.T) {
 	}
 }
 
-func TestShareToken_multiGroupNonASCII_writtenAsPythonCanonical(t *testing.T) {
-	// Given/When: 多元素 + 中文组名创建 share token 与 agent token
+func TestAgentToken_multiGroupNonASCII_writtenAsPythonCanonical(t *testing.T) {
+	// Given/When: 多元素 + 中文组名创建 agent token
 	s := mustOpenTemp(t)
 	ctx := context.Background()
-	st, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1", "g0", "中文组"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
 	at, err := s.UpsertAgentToken(ctx, "alice", []string{"g1", "g0", "中文组"}, 24)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Then: user_groups 与 Python json.dumps 逐字节一致（跨端复用查重契约）
 	const pyCanonical = `["g0", "g1", "\u4e2d\u6587\u7ec4"]`
-	if st.UserGroups != pyCanonical {
-		t.Fatalf("share user_groups=%s want=%s", st.UserGroups, pyCanonical)
-	}
 	if at.UserGroups != pyCanonical {
 		t.Fatalf("agent user_groups=%s want=%s", at.UserGroups, pyCanonical)
-	}
-}
-
-// ---------------------------------------------------------------- share tokens
-
-func TestCreateShareToken_reusesActiveToken(t *testing.T) {
-	// Given: 同参数的有效 token
-	s := mustOpenTemp(t)
-	ctx := context.Background()
-	// When: 两次创建
-	t1, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1", "g0", "g1"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t2, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g0", "g1"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Then: 复用同一条（user_groups canonical 化后一致）
-	if t1.Token != t2.Token || t1.ID != t2.ID {
-		t.Fatalf("expected reuse: %+v vs %+v", t1, t2)
-	}
-	if t1.UserGroups != `["g0", "g1"]` {
-		t.Fatalf("canonical groups=%q", t1.UserGroups)
-	}
-	if t1.Revoked || t1.AccessCount != 0 {
-		t.Fatalf("fresh token state wrong: %+v", t1)
-	}
-}
-
-func TestCreateShareToken_newTokenAfterExpiry(t *testing.T) {
-	// Given: 已过期的 token
-	s := mustOpenTemp(t)
-	fc := newFakeClock()
-	s.now = fc.Now
-	ctx := context.Background()
-	t1, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// When: 推进 25 小时后再创建
-	fc.Advance(25 * time.Hour)
-	t2, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Then: 生成新 token
-	if t1.Token == t2.Token {
-		t.Fatalf("expected new token after expiry")
-	}
-}
-
-func TestShareToken_getByToken_andTouch(t *testing.T) {
-	s := mustOpenTemp(t)
-	ctx := context.Background()
-	created, err := s.CreateShareToken(ctx, "c1", "1.0", []string{"g1"}, "alice", 24)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// When: Touch 两次
-	if err := s.TouchShareToken(ctx, created.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.TouchShareToken(ctx, created.Token); err != nil {
-		t.Fatal(err)
-	}
-	// Then: access_count=2 且 last_accessed_at 已写
-	got, err := s.GetShareTokenByToken(ctx, created.Token)
-	if err != nil || got == nil {
-		t.Fatalf("get: %v %+v", err, got)
-	}
-	if got.AccessCount != 2 {
-		t.Fatalf("access_count=%d", got.AccessCount)
-	}
-	if !got.LastAccessedAt.Valid || got.LastAccessedAt.String == "" {
-		t.Fatalf("last_accessed_at=%+v", got.LastAccessedAt)
-	}
-	// Then: 不存在的 token 返回 nil
-	got, err = s.GetShareTokenByToken(ctx, "nope")
-	if err != nil || got != nil {
-		t.Fatalf("expected nil: %v %+v", err, got)
 	}
 }
 

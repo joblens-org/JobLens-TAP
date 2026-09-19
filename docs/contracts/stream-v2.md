@@ -1,4 +1,10 @@
-# 详情流 v2 对外 NDJSON 协议契约（Phase 0 冻结）
+# 详情流 v2 对外 NDJSON 协议契约（v1 冻结 + v2 变更注记）
+
+> **契约 v2 变更（2026-09-19，公网收敛）**：帧协议本身不变（meta/records/done/error、
+> 续传体边界、游标语义）；变更仅在传输路径——分享流由 `/api/v2/share/{token}/stream`
+> 迁入 `/api/v2/agent/{token}/jobs/{cluster}/{job}/stream`（见 `agent-api.md` v2），
+> 且全部请求由访问令牌中间件统一校验（404/410）。前端详情流（`/api/v2/joblens/job_monitor_data/stream`）
+> 现要求登录会话（fail-closed）。
 
 > 权威来源：Go 合并仓内 Python 参考快照 `legacy/backend/`（从 joblens_front/backend 导入）。
 > 本文档只冻结对外可观察行为；行号均相对仓库根（如 `services/…` = `legacy/backend/services/…`）。

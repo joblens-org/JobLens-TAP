@@ -23,7 +23,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/collectors"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/detail"
@@ -36,51 +35,35 @@ import (
 // availabilityTimeout 对齐 legacy anyio.fail_after(20)。
 const availabilityTimeout = 20 * time.Second
 
-// availability 对齐 availability（stream_availability.py:17-68）。
-func (h *shareHandler) availability(c *gin.Context) {
-	row, err := h.deps.Store.GetShareTokenByToken(c.Request.Context(), c.Param("token"))
-	if err != nil {
-		abortDetail(c, http.StatusBadGateway, "availability upstream failed")
-		return
-	}
+// jobAvailability 数据可用性（原 share 面 GET /share/{token}/availability 迁入
+// 访问令牌面）：令牌校验由 AgentTokenAuth 完成。
+func (h *shareHandler) jobAvailability(c *gin.Context) {
+	row := agentTokenFromContext(c)
 	if row == nil {
-		abortDetail(c, http.StatusNotFound, "share token not found")
+		abortDetail(c, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if !share.ShareTokenValid(row) {
-		abortDetail(c, http.StatusGone, "share token expired or revoked")
-		return
-	}
-	if h.deps.Cluster == nil {
-		abortDetail(c, http.StatusBadGateway, "availability upstream failed")
-		return
-	}
-	meta, ok := h.deps.Cluster.Get(row.ClusterName)
-	if !ok || meta == nil {
-		abortDetail(c, http.StatusBadGateway, "availability upstream failed")
-		return
-	}
-	groups := share.ParseUserGroups(row.UserGroups)
-	var entry cluster.MappingEntry
-	if h.mappings != nil {
-		if e, ok := h.mappings.Entry(meta.Name); ok {
-			entry = e
-		}
-	}
-	tags := cluster.ResolveTags(meta, entry, groups)
-	if len(tags) == 0 {
+	clusterName := c.Param("cluster")
+	jobID := c.Param("job")
+	scope := requestJobScope(c.Request.Context())
+	if scope == nil {
 		abortDetail(c, http.StatusForbidden, "no authorized tags")
 		return
 	}
+	from, to, err := scope.ClampWindow("", "")
+	if err != nil {
+		abortDetail(c, http.StatusForbidden, "no authorized time window")
+		return
+	}
 
-	clusterNames := availabilityScopes(meta, tags)
-	subject := row.CreatedBy
+	clusterNames := scope.ClusterRefs()
+	subject := row.Username
 	if subject == "" {
 		subject = "share"
 	}
 	identity := detail.QueryIdentity{
 		Subject: subject,
-		Cluster: availabilityIdentityCluster(meta.Name, tags),
+		Cluster: strings.Join(clusterNames, ","),
 		Lane:    detail.LaneAgent,
 	}
 	if err := h.admission.Enter(identity); err != nil {
@@ -90,7 +73,8 @@ func (h *shareHandler) availability(c *gin.Context) {
 	}
 	defer h.admission.Leave(identity)
 
-	if h.availabilityCounter == nil {
+	counter, bounded := h.availabilityCounter.(boundedAvailabilityCounter)
+	if !bounded {
 		abortDetail(c, http.StatusBadGateway, "availability upstream failed")
 		return
 	}
@@ -99,8 +83,8 @@ func (h *shareHandler) availability(c *gin.Context) {
 	defer cancel()
 
 	count := 0
-	for _, scope := range clusterNames {
-		counts, err := h.availabilityCounter.CountByCollector(ctx, scope, row.JobID, collectors.PluginOrder)
+	for _, ref := range clusterNames {
+		counts, err := counter.CountWindow(ctx, availabilityWindow{ClusterRef: ref, JobID: jobID, From: from, To: to, Collectors: collectors.PluginOrder})
 		if err != nil {
 			abortDetail(c, http.StatusBadGateway, "availability upstream failed")
 			return
@@ -111,8 +95,8 @@ func (h *shareHandler) availability(c *gin.Context) {
 	c.JSON(http.StatusOK, share.AvailabilityResult{
 		Exists:      count > 0,
 		Count:       count,
-		JobID:       row.JobID,
-		ClusterName: row.ClusterName,
+		JobID:       jobID,
+		ClusterName: clusterName,
 	})
 }
 
@@ -156,6 +140,18 @@ type esAvailabilityCounter struct {
 	registry  *model.CollectorRegistry
 }
 
+type availabilityWindow struct {
+	ClusterRef string
+	JobID      string
+	From       string
+	To         string
+	Collectors []string
+}
+
+type boundedAvailabilityCounter interface {
+	CountWindow(context.Context, availabilityWindow) (map[string]int, error)
+}
+
 // newESAvailabilityCounter 构造生产聚合器；依赖缺失时返回不可用实现（端点 502）。
 func newESAvailabilityCounter(query *service.QueryService, esManager *repository.ClientManager, cfg *config.Config) share.AvailabilityCounter {
 	var registry *model.CollectorRegistry
@@ -178,6 +174,11 @@ func (unavailableAvailabilityCounter) CountByCollector(context.Context, string, 
 
 // CountByCollector 实现 AvailabilityCounter：单 tag 一次聚合，返回采集器计数。
 func (c *esAvailabilityCounter) CountByCollector(ctx context.Context, clusterRef, job string, collectorsList []string) (map[string]int, error) {
+	return c.CountWindow(ctx, availabilityWindow{ClusterRef: clusterRef, JobID: job, Collectors: collectorsList})
+}
+
+func (c *esAvailabilityCounter) CountWindow(ctx context.Context, window availabilityWindow) (map[string]int, error) {
+	clusterRef, job, collectorsList := window.ClusterRef, window.JobID, window.Collectors
 	clusterName, clusterTag := config.ParseClusterFilter(clusterRef)
 	indices := c.query.IndexService().ResolveWildcardIndices("", collectorsList)
 	jobFilters, err := c.query.ParserService().BuildJobFilter(job)
@@ -186,6 +187,9 @@ func (c *esAvailabilityCounter) CountByCollector(ctx context.Context, clusterRef
 	}
 	filters := make([]any, 0, len(jobFilters)+2)
 	filters = append(filters, map[string]any{"term": map[string]any{"cluster_name.keyword": clusterName}})
+	if window.From != "" && window.To != "" {
+		filters = append(filters, map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": window.From, "lte": window.To}}})
+	}
 	for _, filter := range jobFilters {
 		filters = append(filters, filter)
 	}

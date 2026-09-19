@@ -1,22 +1,14 @@
 package share
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 
-	"github.com/joblens/tap/internal/detail"
 	"github.com/joblens/tap/internal/store"
 )
 
-// Job 数据中转端点的对外路径前缀（对齐 legacy share.service.SHARE_PATH_PREFIX）。
-const SharePathPrefix = "/api/v2/share/"
-
-// 公开静态介绍文档路径（对齐 legacy share.service.INTRO_PATH）。
-const IntroPath = "/api/v2/docs/data-intro"
-
-// wsProtocolVersion 对外协议版本，单一来源为 Phase 2 的 detail.ProtocolVersion。
-const wsProtocolVersion = detail.ProtocolVersion
+// AgentPathPrefix 访问令牌面对外路径前缀（数据消费经 /api/v2/agent/{token}/jobs/...）。
+const AgentPathPrefix = "/api/v2/agent/"
 
 // utcNowISO 返回当前 UTC 时间串，与 store 层写入的 ISO8601（+00:00 后缀）同族，
 // 保证字典序比较即时间序（对齐 legacy share.service._utc_now_iso）。
@@ -37,14 +29,6 @@ func TokenValid(revoked bool, expiresAt string) bool {
 		return false
 	}
 	return expiresAt > utcNowISO()
-}
-
-// ShareTokenValid 判定分享 token 记录是否有效（nil 视为无效）。
-func ShareTokenValid(t *store.ShareToken) bool {
-	if t == nil {
-		return false
-	}
-	return TokenValid(t.Revoked, t.ExpiresAt)
 }
 
 // AgentTokenValid 判定 Agent token 记录是否有效（nil 视为无效）。
@@ -84,86 +68,9 @@ func BuildPublicURL(publicBase, path string) string {
 	return publicBase + path
 }
 
-// BuildShareURL 返回 Job 数据分享链接的对外绝对 URL。
-func BuildShareURL(publicBase, token string) string {
-	return BuildPublicURL(publicBase, SharePathPrefix+token)
-}
-
-// BuildIntroURL 返回公开介绍文档的对外绝对 URL。
-func BuildIntroURL(publicBase string) string {
-	return BuildPublicURL(publicBase, IntroPath)
-}
-
-// ShareTokenView 是 share_tokens 行的对外投影（对齐 Python dict(row) 的列名）。
-// revoked 输出 0/1（Python sqlite3 INTEGER 原样序列化，非 bool）。
-type ShareTokenView struct {
-	ID             int64  `json:"id"`
-	Token          string `json:"token"`
-	ClusterName    string `json:"cluster_name"`
-	JobID          string `json:"job_id"`
-	UserGroups     string `json:"user_groups"`
-	CreatedBy      string `json:"created_by"`
-	CreatedAt      string `json:"created_at"`
-	ExpiresAt      string `json:"expires_at"`
-	Revoked        int64  `json:"revoked"`
-	AccessCount    int64  `json:"access_count"`
-	LastAccessedAt any    `json:"last_accessed_at"`
-}
-
-// ShareTokenViewFrom 把 store.ShareToken 映射为对外投影。
-func ShareTokenViewFrom(t *store.ShareToken) ShareTokenView {
-	view := ShareTokenView{
-		ID: t.ID, Token: t.Token, ClusterName: t.ClusterName, JobID: t.JobID,
-		UserGroups: t.UserGroups, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt,
-		ExpiresAt: t.ExpiresAt, AccessCount: t.AccessCount,
-	}
-	if t.Revoked {
-		view.Revoked = 1
-	}
-	if t.LastAccessedAt.Valid {
-		view.LastAccessedAt = t.LastAccessedAt.String
-	}
-	return view
-}
-
-// ShareLink 是幂等创建分享的返回：share_tokens 行投影 + 4 个派生 URL/版本字段
-// （对齐 legacy create_job_share 在 dict(row) 上追加 url/stream_url/
-// protocol_version/availability_url）。
-type ShareLink struct {
-	ShareTokenView
-	URL             string `json:"url"`
-	StreamURL       string `json:"stream_url"`
-	AvailabilityURL string `json:"availability_url"`
-	ProtocolVersion int    `json:"protocol_version"`
-}
-
-// CreateShareParams 是 CreateJobShare 的输入。
-type CreateShareParams struct {
-	ClusterName   string
-	JobID         string
-	UserGroups    []string
-	CreatedBy     string
-	TTLHours      int
-	PublicBaseURL string
-}
-
-// CreateJobShare 幂等创建 Job 数据分享 token 并组装对外链接。
-//
-// 幂等由 store 层保证：同 (cluster_name, job_id, canonical user_groups, created_by)
-// 且未过期未撤销时复用现有 token。
-func CreateJobShare(ctx context.Context, st *store.Store, p CreateShareParams) (*ShareLink, error) {
-	row, err := st.CreateShareToken(ctx, p.ClusterName, p.JobID, p.UserGroups, p.CreatedBy, p.TTLHours)
-	if err != nil {
-		return nil, err
-	}
-	url := BuildShareURL(p.PublicBaseURL, row.Token)
-	return &ShareLink{
-		ShareTokenView:  ShareTokenViewFrom(row),
-		URL:             url,
-		StreamURL:       url + "/stream",
-		AvailabilityURL: url + "/availability",
-		ProtocolVersion: wsProtocolVersion,
-	}, nil
+// BuildIntroURL 返回字段释义文档的对外绝对 URL（访问令牌面，须带令牌访问）。
+func BuildIntroURL(publicBase, token string) string {
+	return BuildPublicURL(publicBase, AgentPathPrefix+token+"/data-intro")
 }
 
 // AgentTokenView 是 agent_tokens 行的对外投影（对齐 Python dict(row) 的列名）。

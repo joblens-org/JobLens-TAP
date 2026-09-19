@@ -15,9 +15,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/detail"
+	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/viz/jobs"
 )
 
 // streamPath 与 RegisterStreamRoutes 注册的路径一致（挂 /api/v2 组后）。
@@ -42,7 +45,7 @@ func slurmCluster(name string) map[string]any {
 	return map[string]any{
 		"cluster_name": name,
 		"cluster_type": "slurm",
-		"tags":         []string{},
+		"tags":         []string{"tag"},
 		"enabled":      true,
 		"extra":        map[string]any{"es_url": "http://es.invalid:9200"},
 	}
@@ -76,6 +79,10 @@ func newStreamTestServer(t *testing.T, viz config.VizConfig, clusters []map[stri
 		t.Fatalf("cluster manager InitialFetch: %v", err)
 	}
 	h := newStreamHandler(StreamDeps{Config: &config.Config{Viz: viz}, Cluster: mgr})
+	h.deps.Jobs = jobs.NewService(h.deps.Config, mgr, nil)
+	h.deps.Jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: id, Owner: auth.FallbackUser(viz.AuthMode).Username, QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id}}, nil
+	}
 	// 详情流默认作业可见：测试按需覆盖为不可见以验证 403 分支。
 	h.jobVisible = func(context.Context, string, string, string, []string, *string) (bool, error) {
 		return true, nil
@@ -236,7 +243,7 @@ func TestStreamForbiddenNoClusterTags(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("状态码应为 403, got %d body=%s", rec.Code, rec.Body.String())
 	}
-	if detailMsg := decodeDetail(t, rec)["detail"]; detailMsg != "no authorized cluster tags" {
+	if detailMsg := decodeDetail(t, rec)["detail"]; detailMsg != "job is not visible" {
 		t.Fatalf("403 detail 不符: %v", detailMsg)
 	}
 }
@@ -245,8 +252,8 @@ func TestStreamForbiddenNoClusterTags(t *testing.T) {
 // 流前 403 {"detail":"job is not visible"}（非 error 帧）。
 func TestStreamJobNotVisible403(t *testing.T) {
 	engine, h := newStreamTestServer(t, config.VizConfig{}, []map[string]any{slurmCluster("c")})
-	h.jobVisible = func(context.Context, string, string, string, []string, *string) (bool, error) {
-		return false, nil
+	h.deps.Jobs.LookupJobFunc = func(context.Context, *jobs.ResolvedCluster, string, string) (*scheduler.Job, error) {
+		return nil, nil
 	}
 	rec := postStream(t, engine, validStreamBody)
 	if rec.Code != http.StatusForbidden {
@@ -262,9 +269,9 @@ func TestStreamJobNotVisible403(t *testing.T) {
 func TestStreamJobVisibleProceeds(t *testing.T) {
 	engine, h := newStreamTestServer(t, config.VizConfig{}, []map[string]any{slurmCluster("c")})
 	var gotCluster, gotUser, gotJob string
-	h.jobVisible = func(_ context.Context, clusterName, username, jobID string, _ []string, _ *string) (bool, error) {
-		gotCluster, gotUser, gotJob = clusterName, username, jobID
-		return true, nil
+	h.deps.Jobs.LookupJobFunc = func(_ context.Context, rc *jobs.ResolvedCluster, _, jobID string) (*scheduler.Job, error) {
+		gotCluster, gotUser, gotJob = rc.Name, "anonymous", jobID
+		return &scheduler.Job{JobID: jobID, Owner: "anonymous", QueueTime: "2020-01-01T00:00:00Z"}, nil
 	}
 	h.newUpstream = func(_ string, _ string) detail.RecordStream { return doneUpstream() }
 

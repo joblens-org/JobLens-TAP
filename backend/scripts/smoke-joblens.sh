@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # smoke-joblens.sh — cmd/joblens 单体二进制冒烟检查（只读、不含任何凭证）。
 #
-# 覆盖三面：
-#   TAP 数据面   GET /health   GET /ready   GET /schema
-#   前端面       GET /auth/mode
+# 覆盖三面（公网收敛后）：
+#   TAP 数据面   GET /health   GET /data/timeseries（无凭证 → 401，证明未裸奔）
+#   前端面       GET /auth/mode  GET /api/v2/joblens/health
 #                POST /api/v2/joblens/job_monitor_data/stream
 #                （验证路由存在；有会话时为 NDJSON 流，无凭证时为 401/422）
 #
@@ -14,7 +14,8 @@
 # 退出码：全部 PASS → 0；任一 FAIL → 1。
 #
 # 说明：
-#   - /ready 依赖外部 ES；ES 不可达时返回 503，本脚本将其视为「服务可达」通过。
+#   - /health 响应为 {"status":"healthy"}（统一探针，不含 ES/版本信息）。
+#   - /data/timeseries 需 Bearer 访问令牌 + IP 白名单；无凭证预期 401。
 #   - 详情流端点需要登录会话；无凭证时预期返回 401/422（而非 404）。
 #     若返回 200，则额外校验 Content-Type 为 application/x-ndjson。
 #   - 所有请求均为 GET/POST 只读查询，不写入、不触发采集、不携带凭证。
@@ -49,12 +50,12 @@ check_status() {
   fail "$name ($path → $code，期望 $*)"
 }
 
-# 1) TAP 数据面
+# 1) TAP 数据面（公网收敛：仅 health + timeseries）
 check_status "TAP /health" /health 200
-check_status "TAP /ready" /ready 200 503
-check_status "TAP /schema" /schema 200
+check_status "TAP /data/timeseries 无凭证被拒" /data/timeseries 401
 
-# 2) 前端面 /auth/mode
+# 2) 前端面 /auth/mode + viz /api/v2/joblens/health
+check_status "viz /api/v2/joblens/health" /api/v2/joblens/health 200
 mode_code="$(http_status GET /auth/mode)"
 mode_body="$(curl -s --max-time "$TIMEOUT" "$BASE_URL/auth/mode" || true)"
 if [ "$mode_code" = "200" ] && printf '%s' "$mode_body" | grep -q '"auth_mode"'; then

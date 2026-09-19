@@ -7,22 +7,28 @@ import (
 )
 
 // TestBuildAgentGuidePinsStreamLaneContract 对齐
-// test_agent_guide_pins_stream_lane_contract_wording。
+// test_agent_guide_pins_stream_lane_contract_wording（公网收敛后 URL 全部为
+// 访问令牌面 /api/v2/agent/{token}/... 形态）。
 func TestBuildAgentGuidePinsStreamLaneContract(t *testing.T) {
 	text := BuildAgentGuide("https://public.example", "agent-token")
 	for _, want := range []string{
-		"protocol_version=2",
 		"done.complete",
 		"truncated",
 		"meta/records/done/error",
-		"容忍",
 		"/stream",
-		"/api/v2/docs/data-intro",
-		"/api/v2/docs/data-intro/version",
+		"/api/v2/agent/agent-token/jobs/",
+		"/api/v2/agent/agent-token/data-intro",
+		"/api/v2/agent/agent-token/data-intro/version",
+		"/api/v2/agent/agent-token/skill",
 		"agent-token",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("guide 缺少 %q", want)
+		}
+	}
+	for _, gone := range []string{"/api/v2/share/", "/api/v2/docs/data-intro", "/api/v2/joblens/ready", "/api/v2/joblens/es_health"} {
+		if strings.Contains(text, gone) {
+			t.Fatalf("guide 引用了已删除端点 %q", gone)
 		}
 	}
 }

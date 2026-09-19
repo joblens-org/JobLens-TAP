@@ -1,5 +1,6 @@
 // relay_test.go 移植 legacy/backend/tests/test_relay.py 的 relay 端点断言
 // （标准 HTTP 语义、缓存、full_range、错误码），并补充 availability 合并断言。
+// 公网收敛后数据面迁入访问令牌面：/api/v2/agent/{token}/jobs/{cluster}/{job}。
 package vizapi
 
 import (
@@ -65,17 +66,22 @@ func relayRecord(index int) model.Record {
 	return model.Record{Collector: "cpumem", Time: "2026-01-01T00:00:00Z", Data: map[string]any{"i": index}}
 }
 
-// TestRelayAggregatesPagesViaShareToken 对齐 test_aggregates_all_pages_in_order。
-func TestRelayAggregatesPagesViaShareToken(t *testing.T) {
+// jobPath 拼访问令牌面作业数据路径。
+func jobPath(token, clusterName, jobID string) string {
+	return "/api/v2/agent/" + token + "/jobs/" + clusterName + "/" + jobID
+}
+
+// TestRelayAggregatesPagesViaAccessToken 对齐 test_aggregates_all_pages_in_order。
+func TestRelayAggregatesPagesViaAccessToken(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "123.0", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{
 		{relayRecord(1), relayRecord(2)},
 		{relayRecord(3)},
 		{relayRecord(4), relayRecord(5)},
 	}}
 
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "123.0"), nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -101,8 +107,8 @@ func TestRelayAggregatesPagesViaShareToken(t *testing.T) {
 	if job["cluster_name"] != "cluster-a" || job["job_id"] != "123.0" {
 		t.Fatalf("job=%v", job)
 	}
-	if body["introduction_url"] != "https://public.example/api/v2/docs/data-intro" {
-		t.Fatalf("introduction_url=%v", body["introduction_url"])
+	if want := "https://public.example/api/v2/agent/" + token + "/data-intro"; body["introduction_url"] != want {
+		t.Fatalf("introduction_url=%v want=%s", body["introduction_url"], want)
 	}
 	if _, ok := body["generated_at"].(string); !ok {
 		t.Fatalf("generated_at=%v", body["generated_at"])
@@ -112,14 +118,14 @@ func TestRelayAggregatesPagesViaShareToken(t *testing.T) {
 // TestRelayTruncatesAtPageCap 对齐 test_truncates_at_page_cap。
 func TestRelayTruncatesAtPageCap(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	pages := make([][]model.Record, 25)
 	for i := range pages {
 		pages[i] = []model.Record{relayRecord(i)}
 	}
 	env.share.relaySource = &fakeRelayStream{pages: pages}
 
-	body := decodeJSONBody(t, env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil))
+	body := decodeJSONBody(t, env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil))
 	data := body["data"].(map[string]any)
 	pagination := data["pagination"].(map[string]any)
 	if numberValue(pagination["pages_fetched"]) != 20 || pagination["truncated"] != true ||
@@ -134,11 +140,11 @@ func TestRelayTruncatesAtPageCap(t *testing.T) {
 // TestRelayTimeRangePassesFromTo 对齐 test_time_range_query_passes_from_to。
 func TestRelayTimeRangePassesFromTo(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	fake := &fakeRelayStream{pages: [][]model.Record{{relayRecord(1)}}}
 	env.share.relaySource = fake
 
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token+"?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", nil, nil)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j")+"?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d", rec.Code)
 	}
@@ -154,11 +160,11 @@ func TestRelayTimeRangePassesFromTo(t *testing.T) {
 // TestRelayFullRange 对齐 full_range：无 from/to → FullRange=true 且为空成功。
 func TestRelayFullRange(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	fake := &fakeRelayStream{pages: [][]model.Record{{}}}
 	env.share.relaySource = fake
 
-	body := decodeJSONBody(t, env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil))
+	body := decodeJSONBody(t, env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil))
 	data := body["data"].(map[string]any)
 	if records, ok := data["records"].([]any); !ok || len(records) != 0 {
 		t.Fatalf("records=%v", data["records"])
@@ -167,7 +173,7 @@ func TestRelayFullRange(t *testing.T) {
 	if pagination["truncated"] != false || pagination["has_more"] != false {
 		t.Fatalf("pagination=%v", pagination)
 	}
-	if !fake.specs[0].FullRange {
+	if fake.specs[0].FullRange || fake.specs[0].From == "" || fake.specs[0].To == "" {
 		t.Fatalf("spec=%+v", fake.specs[0])
 	}
 }
@@ -175,8 +181,8 @@ func TestRelayFullRange(t *testing.T) {
 // TestRelayFromWithoutTo400 对齐 test_from_without_to_returns_400。
 func TestRelayFromWithoutTo400(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token+"?from=2026-01-01T00:00:00Z", nil, nil)
+	token := env.createAgentToken([]string{"ops"}, 168)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j")+"?from=2026-01-01T00:00:00Z", nil, nil)
 	if rec.Code != http.StatusBadRequest || decodeJSONBody(t, rec)["error"] != "from and to must be provided together" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
@@ -185,8 +191,8 @@ func TestRelayFromWithoutTo400(t *testing.T) {
 // TestRelayUnknownToken404 对齐 test_unknown_token_returns_404。
 func TestRelayUnknownToken404(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	rec := env.do(http.MethodGet, "/api/v2/share/does-not-exist", nil, nil)
-	if rec.Code != http.StatusNotFound || decodeJSONBody(t, rec)["error"] != "share token not found" {
+	rec := env.do(http.MethodGet, jobPath("does-not-exist", "cluster-a", "j"), nil, nil)
+	if rec.Code != http.StatusNotFound || decodeJSONBody(t, rec)["error"] != "agent token not found" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
 }
@@ -194,9 +200,9 @@ func TestRelayUnknownToken404(t *testing.T) {
 // TestRelayExpiredToken410 对齐 test_expired_token_returns_410。
 func TestRelayExpiredToken410(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, -1)
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
-	if rec.Code != http.StatusGone || decodeJSONBody(t, rec)["error"] != "share token expired or revoked" {
+	token := env.createAgentToken([]string{"ops"}, -1)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil)
+	if rec.Code != http.StatusGone || decodeJSONBody(t, rec)["error"] != "agent token expired or revoked" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
 	}
 }
@@ -204,9 +210,9 @@ func TestRelayExpiredToken410(t *testing.T) {
 // TestRelayRevokedToken410 对齐 test_revoked_token_returns_410。
 func TestRelayRevokedToken410(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
-	env.execRawSQL("UPDATE share_tokens SET revoked = 1 WHERE token = ?", token)
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
+	token := env.createAgentToken([]string{"ops"}, 168)
+	env.execRawSQL("UPDATE agent_tokens SET revoked = 1 WHERE token = ?", token)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil)
 	if rec.Code != http.StatusGone {
 		t.Fatalf("status=%d", rec.Code)
 	}
@@ -214,19 +220,19 @@ func TestRelayRevokedToken410(t *testing.T) {
 
 // TestRelaySecondRequestServedFromCache 对齐 test_second_request_served_from_cache
 // （合并后：两次请求只消费一次 PIT 流）。
-func TestRelaySecondRequestServedFromCache(t *testing.T) {
+func TestRelaySecondRequestRechecksAuthorizedWindow(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	fake := &fakeRelayStream{pages: [][]model.Record{{relayRecord(1)}, {relayRecord(2)}}}
 	env.share.relaySource = fake
 
-	first := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
-	second := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
+	first := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil)
+	second := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil)
 	if first.Code != http.StatusOK || second.Code != http.StatusOK {
 		t.Fatalf("status=%d/%d", first.Code, second.Code)
 	}
-	if fake.consumeCalls != 1 {
-		t.Fatalf("consumeCalls=%d want=1（第二次应命中缓存）", fake.consumeCalls)
+	if fake.consumeCalls != 2 {
+		t.Fatalf("consumeCalls=%d want=2（授权窗口重新查询）", fake.consumeCalls)
 	}
 	if first.Body.String() == "" || second.Body.String() == "" {
 		t.Fatal("空响应体")
@@ -237,14 +243,14 @@ func TestRelaySecondRequestServedFromCache(t *testing.T) {
 // test_revocation_takes_effect_after_cache_hit。
 func TestRelayRevocationTakesEffectAfterCacheHit(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{{relayRecord(1)}}}
 
-	if rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil); rec.Code != http.StatusOK {
+	if rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("first status=%d", rec.Code)
 	}
-	env.execRawSQL("UPDATE share_tokens SET revoked = 1 WHERE token = ?", token)
-	if rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil); rec.Code != http.StatusGone {
+	env.execRawSQL("UPDATE agent_tokens SET revoked = 1 WHERE token = ?", token)
+	if rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil); rec.Code != http.StatusGone {
 		t.Fatalf("after revoke status=%d want 410", rec.Code)
 	}
 }
@@ -252,7 +258,7 @@ func TestRelayRevocationTakesEffectAfterCacheHit(t *testing.T) {
 // TestRelayFailureNotCached 对齐 test_failure_response_is_not_cached。
 func TestRelayFailureNotCached(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	attempts := 0
 	env.share.relaySource = &fakeRelayStream{fn: func(_ string, _ []service.BranchSpec, sink func([]model.Record) error) error {
 		attempts++
@@ -262,10 +268,10 @@ func TestRelayFailureNotCached(t *testing.T) {
 		return sink([]model.Record{relayRecord(1)})
 	}}
 
-	if rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil); rec.Code != http.StatusBadGateway {
+	if rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil); rec.Code != http.StatusBadGateway {
 		t.Fatalf("first status=%d want 502", rec.Code)
 	}
-	rec := env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil)
+	rec := env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("retry status=%d want 200", rec.Code)
 	}
@@ -278,10 +284,10 @@ func TestRelayFailureNotCached(t *testing.T) {
 // test_relay_legacy_json_key_sets_pinned_additive_only。
 func TestRelayLegacyJSONKeySetsPinnedAdditiveOnly(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := env.createShareToken("cluster-a", "j", []string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{{relayRecord(1)}}}
 
-	body := decodeJSONBody(t, env.do(http.MethodGet, "/api/v2/share/"+token, nil, nil))
+	body := decodeJSONBody(t, env.do(http.MethodGet, jobPath(token, "cluster-a", "j"), nil, nil))
 	assertHasKeys(t, body, "job", "introduction_url", "generated_at", "data")
 	data := body["data"].(map[string]any)
 	assertHasKeys(t, data, "records", "pagination")

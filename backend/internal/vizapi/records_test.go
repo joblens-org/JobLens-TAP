@@ -20,6 +20,7 @@ import (
 
 	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
@@ -53,6 +54,12 @@ func newRecordEnv(t *testing.T, mode string, configure func(*recordHandler)) *re
 	cfg.Viz.AuthMode = mode
 	engine := gin.New()
 	h := newRecordHandler(RecordDeps{Config: cfg, Store: st, Auth: authStore})
+	h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+		return &jobs.ResolvedCluster{Name: name, Type: "condor", Tags: []string{"tag"}}, nil
+	}
+	h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": "alice"}}, nil
+	}
 	if configure != nil {
 		configure(h)
 	}
@@ -145,7 +152,11 @@ func TestMonitorRecordCreatesThenIdempotent(t *testing.T) {
 }
 
 func TestMonitorRecordAdminUsesTargetOwner(t *testing.T) {
-	env := newRecordEnv(t, "passwd", nil)
+	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
+		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			return &scheduler.Job{JobID: id, Owner: "bob", QueueTime: "2020-01-01T00:00:00Z"}, nil
+		}
+	})
 	admin := env.session("admin", true)
 
 	payload := monitorPayload("1.0", "bob", "c")
@@ -260,10 +271,13 @@ func TestUserRecordsNonAdminCannotQueryOthers(t *testing.T) {
 func withFindJobs(found []map[string]any, err error) func(*recordHandler) {
 	return func(h *recordHandler) {
 		h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
-			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor"}, nil
+			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor", Tags: []string{"tag"}}, nil
 		}
-		h.jobs.FindJobsFunc = func(context.Context, *jobs.ResolvedCluster, string, string, []string) ([]map[string]any, error) {
-			return found, err
+		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			if err != nil || len(found) == 0 {
+				return nil, err
+			}
+			return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: "2020-01-01T00:00:00Z", Raw: found[0]}, nil
 		}
 	}
 }
@@ -302,11 +316,10 @@ func TestJobIsExistStopButRecorded(t *testing.T) {
 
 	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
 		map[string]any{"jobId": "123.0", "cluster_name": "c"})
-	if code != http.StatusOK || resp["status"] != pluginStopButRecord {
+	if code != http.StatusOK || resp["status"] != pluginJobNotExist {
 		t.Fatalf("code=%d body=%v", code, resp)
 	}
-	record, ok := resp["data"].(map[string]any)
-	if !ok || record["jobId"] != "123.0" {
+	if resp["data"] != nil {
 		t.Fatalf("data=%#v", resp["data"])
 	}
 }

@@ -203,34 +203,31 @@ func assemble(cfg *config.Config) (*appHandles, error) {
 	return &appHandles{Router: router, Store: st, Auth: authSt}, nil
 }
 
-// buildRouter 构造完整路由：TAP 数据面（逐字镜像 cmd/server）+ 前端面
-// （T2–T7）+ Auth 路由（T9）+ Agent 面（T8）。
+// buildRouter 构造完整路由：TAP 数据面（公网收敛后仅 health + timeseries）+
+// 前端面（T2–T7）+ Auth 路由（T9）+ 访问令牌面（T8）。
 //
-// TAP 注册块与 cmd/server/main.go 保持一致：中间件链 Recovery → Logger →
-// ErrorHandler，以及同序同路径的路由注册。viz 全局中间件在其后追加：
-// VizRequestLog（脱敏日志 + x-request-id）→ CORS（禁 "*"）→ AuthMiddleware
-// （由 T9 自身逻辑决定 admin 写路径 / 受保护 cookie 路径的拦截，其余豁免）。
+// 公网发布收敛（2026-09-19，设计文档 docs/superpowers/specs/）：
+//   - TAP 面删除 raw/summary/check-job/collect/schema/skill/ready 与全部流端点；
+//   - /data/timeseries 挂 TAPAuth（Bearer 访问令牌 + IP 白名单，未授权不裸奔）；
+//   - health 双入口（/health 与 /api/v2/joblens/health）共用同一实现；
+//   - AuthMiddleware 为 fail-closed（豁免表见 vizapi.isExemptPath）。
 func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *repository.ClientManager, st *store.Store, authSt *auth.Store) (*gin.Engine, error) {
 	corsOrigins, err := vizapi.CORSAllowedOriginsFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("CORS 配置非法: %w", err)
 	}
+	allowedCIDRs, err := middleware.ParseCIDRs(cfg.TimeseriesAllowedCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("TAP_TIMESERIES_ALLOWED_CIDRS 非法: %w", err)
+	}
+	trustedProxies, err := middleware.ParseCIDRs(cfg.TrustedProxies)
+	if err != nil {
+		return nil, fmt.Errorf("TAP_TRUSTED_PROXIES 非法: %w", err)
+	}
 
-	// —— 以下处理器构造与路由注册逐字镜像 cmd/server/main.go（TAP 数据面零改动）——
 	querySvc := service.NewQueryService(cfg, esMgr, clusterMgr)
-	collectionSvc := service.NewCollectionService(cfg, clusterMgr)
-	streamSvc := service.NewStreamService(querySvc)
-	streamLimiter := service.NewLimiter(cfg.MaxConcurrentStreams)
-
 	healthHandler := handler.NewHealthHandler(esMgr, Version, GitCommit, BuildTime)
-	rawHandler := handler.NewRawHandler(esMgr, querySvc)
 	timeseriesHandler := handler.NewTimeSeriesHandler(esMgr, querySvc)
-	summaryHandler := handler.NewSummaryHandler(esMgr, querySvc)
-	schemaHandler := handler.NewSchemaHandler(clusterMgr, cfg)
-	collectionHandler := handler.NewCollectionHandler(collectionSvc)
-	checkJobHandler := handler.NewCheckJobHandler(querySvc)
-	skillHandler := handler.NewSkillHandler(cfg.SkillAPIBaseURL)
-	streamHandler := handler.NewStreamHandler(streamSvc, querySvc, streamLimiter, cfg)
 
 	// 创建路由（TAP 中间件链顺序不可变更）
 	r := gin.New()
@@ -246,36 +243,23 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	authDeps := vizapi.AuthDeps{Config: cfg, Store: st, Auth: authSt}
 	r.Use(vizapi.AuthMiddleware(authDeps))
 
-	// 健康检查
+	// 健康检查（双入口共用同一实现，响应不含 ES/版本信息）
 	r.GET("/health", healthHandler.Health)
-	r.GET("/ready", healthHandler.Ready)
 
-	// API 路由组
+	// TAP 数据面：收敛后仅保留 timeseries（供授权数据面板；Bearer + IP 白名单）
 	api := r.Group("/data")
-	{
-		api.GET("/raw", rawHandler.Query)
-		api.GET("/raw/stream", streamHandler.Raw)
-		api.POST("/raw/stream", streamHandler.Raw)
-		api.GET("/timeseries", timeseriesHandler.Query)
-		api.GET("/timeseries/stream", streamHandler.TimeSeries)
-		api.GET("/summary", summaryHandler.Query)
-		api.GET("/check-job", checkJobHandler.Check)
-	}
-
-	// 采集接口
-	r.POST("/collect", collectionHandler.Trigger)
-	r.POST("/collect/direct", collectionHandler.TriggerDirect)
-
-	// Schema 接口
-	r.GET("/schema", schemaHandler.Get)
-
-	// Skill 接口（返回 joblens-tap-api 使用说明）
-	r.GET("/skill", skillHandler.Get)
+	api.Use(middleware.TAPAuth(middleware.TAPAuthDeps{
+		Store:          st,
+		AllowedCIDRs:   allowedCIDRs,
+		TrustedProxies: trustedProxies,
+	}))
+	api.GET("/timeseries", timeseriesHandler.Query)
 
 	// —— 前端面（T6 详情流）——
 	// T2 作业服务在详情流之前构造：详情流的 job_visible_to_user 403 与作业路由共用同一实例。
 	jobsSvc := jobs.NewService(cfg, clusterMgr, st)
 	apiV2 := r.Group("/api/v2")
+	apiV2.GET("/joblens/health", healthHandler.Health)
 	vizapi.RegisterStreamRoutes(apiV2, vizapi.StreamDeps{
 		Config:  cfg,
 		Store:   st,
@@ -289,13 +273,13 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 
 	// —— 前端面（T2/T3/T4/T5 基础查询与监控记录，路径自带 /joblens）——
 	vizapi.RegisterJobRoutes(apiV2, vizapi.JobDeps{
-		Config:     cfg,
-		Store:      st,
-		Auth:       authSt,
-		Cluster:    clusterMgr,
-		Query:      querySvc,
-		ESManager:  esMgr,
-		ReadyProbe: healthHandler.ReadyData,
+		Jobs:      jobsSvc,
+		Config:    cfg,
+		Store:     st,
+		Auth:      authSt,
+		Cluster:   clusterMgr,
+		Query:     querySvc,
+		ESManager: esMgr,
 	})
 	vizapi.RegisterRecordRoutes(apiV2, vizapi.RecordDeps{
 		Config:  cfg,
@@ -323,6 +307,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 		ESManager: esMgr,
 	})
 	vizapi.RegisterAgentRoutes(apiV2, vizapi.AgentDeps{
+		Jobs:      jobsSvc,
 		Config:    cfg,
 		Store:     st,
 		Cluster:   clusterMgr,
