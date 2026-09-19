@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -94,12 +95,8 @@ func (p *CondorCLIProvider) JobExists(ctx context.Context, q Query) (bool, error
 		return false, err
 	}
 	wantJobID := fmt.Sprintf("%d.%d", clusterID, procID)
-	for _, j := range jobs {
-		if j.Owner == q.Username && j.JobID == wantJobID {
-			return true, nil
-		}
-	}
-	return false, nil
+	job, err := uniqueJob(jobs, wantJobID)
+	return ownedJob(job, err, q.Username)
 }
 
 // runCondorQ 执行 condor_q 并解析 JSON 数组输出，映射为 Job（schedd 记入 Raw，
@@ -113,8 +110,15 @@ func (p *CondorCLIProvider) runCondorQ(ctx context.Context, args []string) ([]Jo
 	if err := json.Unmarshal(out, &raws); err != nil {
 		return nil, fmt.Errorf("condor_q -json 输出解析失败: %w", err)
 	}
+	strict := slices.Contains(args, "-attributes")
+	if strict && raws == nil {
+		return nil, ErrInvalidJobEvidence
+	}
 	jobs := make([]Job, 0, len(raws))
 	for _, raw := range raws {
+		if strict && !validCondorIdentity(normalizeClassadKeys(raw)) {
+			return nil, ErrInvalidJobEvidence
+		}
 		if raw == nil {
 			continue
 		}
@@ -171,13 +175,11 @@ func (p *SlurmCLIProvider) runSqueue(ctx context.Context, args []string) ([]Job,
 	if err != nil {
 		return nil, err
 	}
-	var body struct {
-		Jobs []map[string]any `json:"jobs"`
-	}
-	if err := json.Unmarshal(out, &body); err != nil {
+	raws, err := decodeSlurmJobs(strings.NewReader(string(out)))
+	if err != nil {
 		return nil, fmt.Errorf("squeue --json 输出解析失败: %w", err)
 	}
-	return mapSlurmJobs(body.Jobs), nil
+	return mapSlurmJobs(raws), nil
 }
 
 // GetUserJobs 查询用户作业（对齐 slurm_jobs.py:105-144：squeue -u <user> --json）。
@@ -191,9 +193,6 @@ func (p *SlurmCLIProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, err
 
 // JobExists 检查作业是否存在（对齐 slurm_jobs.py:147-187：squeue -j <jobid> --json）。
 func (p *SlurmCLIProvider) JobExists(ctx context.Context, q Query) (bool, error) {
-	jobs, err := p.runSqueue(ctx, []string{"-j", q.JobID})
-	if err != nil {
-		return false, err
-	}
-	return len(jobs) > 0, nil
+	job, err := p.LookupJob(ctx, q)
+	return ownedJob(job, err, q.Username)
 }

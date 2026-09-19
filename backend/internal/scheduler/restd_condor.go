@@ -5,7 +5,9 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 )
@@ -66,12 +68,8 @@ func (p *CondorRestdProvider) JobExists(ctx context.Context, q Query) (bool, err
 		return false, err
 	}
 	wantJobID := fmt.Sprintf("%d.%d", clusterID, procID)
-	for _, j := range jobs {
-		if j.Owner == q.Username && j.JobID == wantJobID {
-			return true, nil
-		}
-	}
-	return false, nil
+	job, err := uniqueJob(jobs, wantJobID)
+	return ownedJob(job, err, q.Username)
 }
 
 // fetch GET {base}/v1/jobs/{schedd}?pool&constraint&projection（对齐 :247-254；
@@ -104,11 +102,25 @@ func (p *CondorRestdProvider) fetch(ctx context.Context, constraint, projection 
 	var raws []struct {
 		Classad map[string]any `json:"classad"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&raws); err != nil {
+	decoder := json.NewDecoder(resp.Body)
+	if err := decoder.Decode(&raws); err != nil {
 		return nil, fmt.Errorf("condor restd 响应解析失败: %w", err)
+	}
+	strict := projection == condorExistProjection
+	if strict {
+		var trailing json.RawMessage
+		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+			return nil, ErrInvalidJobEvidence
+		}
+	}
+	if strict && raws == nil {
+		return nil, ErrInvalidJobEvidence
 	}
 	jobs := make([]Job, 0, len(raws))
 	for _, r := range raws {
+		if strict && !validCondorIdentity(r.Classad) {
+			return nil, ErrInvalidJobEvidence
+		}
 		if r.Classad == nil {
 			continue
 		}

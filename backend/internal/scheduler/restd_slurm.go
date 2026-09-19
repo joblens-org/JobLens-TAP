@@ -4,11 +4,9 @@ package scheduler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 )
 
 // slurmDefaultAPIVersion 对齐 Python SLURM_API_VERSION 默认 "v0.0.44"（:31）。
@@ -51,19 +49,10 @@ func (p *SlurmRestdProvider) GetUserJobs(ctx context.Context, q Query) ([]Job, e
 	return filterByOwner(mapSlurmJobs(raws), q), nil
 }
 
-// JobExists 检查作业是否存在（对齐 :114-123, :144-161）：
-// GET /slurm/<ver>/job/<id>，404 → false（:117-119）；200 且 jobs 非空 → true
-// （不做用户过滤）。
+// JobExists 仅在作业编号唯一匹配且归属请求用户时返回 true。
 func (p *SlurmRestdProvider) JobExists(ctx context.Context, q Query) (bool, error) {
-	raws, err := p.getJobs(ctx,
-		fmt.Sprintf("%s/slurm/%s/job/%s", p.baseURL, p.apiVersion, url.PathEscape(q.JobID)))
-	if errors.Is(err, errSlurmJobNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return len(raws) > 0, nil
+	job, err := p.LookupJob(ctx, q)
+	return ownedJob(job, err, q.Username)
 }
 
 // getJobs 裸 GET 并解析 {"jobs": [...]}；404 以 errSlurmJobNotFound 返回，
@@ -84,13 +73,11 @@ func (p *SlurmRestdProvider) getJobs(ctx context.Context, reqURL string) ([]map[
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("slurm restd GET %s: HTTP %d", reqURL, resp.StatusCode)
 	}
-	var body struct {
-		Jobs []map[string]any `json:"jobs"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	raws, err := decodeSlurmJobs(resp.Body)
+	if err != nil {
 		return nil, fmt.Errorf("slurm restd 响应解析失败: %w", err)
 	}
-	return body.Jobs, nil
+	return raws, nil
 }
 
 // mapSlurmState job_state 数组 → 状态字符串
