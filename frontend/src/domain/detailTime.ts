@@ -1,4 +1,5 @@
 import type { InjectionKey, Ref } from 'vue'
+import { parseServerTime } from './datetime'
 
 export type DetailTimeRange = readonly [number, number]
 export const detailTimeRangeKey: InjectionKey<Readonly<Ref<DetailTimeRange>>> = Symbol('detail-time-range')
@@ -8,6 +9,31 @@ export const detailTimeSelectKey: InjectionKey<(range: DetailTimeRange) => void>
 export function liveTimeRange(now: number, start?: number): DetailTimeRange {
   const end = Math.floor(now / 1000) * 1000
   return [Math.max(end - 3600000, Math.min(start ?? end - 3600000, end - 1000)), end]
+}
+
+/** 监控固定范围的前后留白：覆盖边界样本所在秒，避免首末桶被裁。 */
+export const MONITOR_RANGE_PADDING_MS = 1000
+
+/** 监控固定范围的最小跨度：单点样本仍可渲染。 */
+export const MIN_MONITOR_RANGE_MS = 2000
+
+/**
+ * 将后端监控首末样本时间换算为详情页固定窗口（epoch 毫秒）：
+ * - 兼容带时区 ISO、裸时间与历史监视格式（parseServerTime）；
+ * - 前后各留白一秒并向外取整到秒，保证边界样本落入窗口；
+ * - 缺失、无法解析或首末反向返回 null，调用方回退实时窗口。
+ */
+export function jobMonitorRange(
+  firstSeen: string | null | undefined,
+  lastSeen: string | null | undefined,
+): DetailTimeRange | null {
+  const first = parseServerTime(firstSeen)
+  const last = parseServerTime(lastSeen)
+  if (!first || !last || last.getTime() < first.getTime()) return null
+  const start = Math.floor((first.getTime() - MONITOR_RANGE_PADDING_MS) / 1000) * 1000
+  let end = Math.ceil((last.getTime() + MONITOR_RANGE_PADDING_MS) / 1000) * 1000
+  if (end - start < MIN_MONITOR_RANGE_MS) end = start + MIN_MONITOR_RANGE_MS
+  return [start, end]
 }
 
 /** 图表滑选的最小有效跨度：低于该值视为误触，不触发任何查询。 */

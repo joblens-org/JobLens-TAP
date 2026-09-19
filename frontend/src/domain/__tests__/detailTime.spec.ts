@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
-import { liveTimeRange, normalizeSelectedRange } from '../detailTime'
+import { liveTimeRange, normalizeSelectedRange, jobMonitorRange } from '../detailTime'
 import { useDetailTime } from '../../views/joblens/detail/composables/useDetailTime'
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -69,6 +69,35 @@ it('自动窗口最多一小时，新作业从开始时间展示', () => {
   expect(liveTimeRange(7200000, 7100000)).toEqual([7100000, 7200000])
 })
 
+it('监控首末时间换算为前后留白一秒且整秒对齐的固定窗口', () => {
+  expect(jobMonitorRange('2026-05-03T23:20:03Z', '2026-05-04T00:30:00Z')).toEqual([
+    Date.parse('2026-05-03T23:20:02Z'),
+    Date.parse('2026-05-04T00:30:01Z'),
+  ])
+})
+
+it('单点样本保持最小两秒跨度', () => {
+  expect(jobMonitorRange('2026-05-03T23:20:03Z', '2026-05-03T23:20:03Z')).toEqual([
+    Date.parse('2026-05-03T23:20:02Z'),
+    Date.parse('2026-05-03T23:20:04Z'),
+  ])
+})
+
+it('监控时间兼容裸时间与历史监视格式', () => {
+  expect(jobMonitorRange('2026-05-03 23:20:03', '05-04-2026, 00:30:00')).toEqual([
+    Date.parse('2026-05-03T23:20:02+08:00'),
+    Date.parse('2026-05-04T00:30:01+08:00'),
+  ])
+})
+
+it('监控时间缺失、非法或反向时返回 null', () => {
+  expect(jobMonitorRange(null, '2026-05-04T00:30:00Z')).toBeNull()
+  expect(jobMonitorRange('2026-05-03T23:20:03Z', undefined)).toBeNull()
+  expect(jobMonitorRange('', '')).toBeNull()
+  expect(jobMonitorRange('not-a-time', '2026-05-04T00:30:00Z')).toBeNull()
+  expect(jobMonitorRange('2026-05-04T00:30:00Z', '2026-05-03T23:20:03Z')).toBeNull()
+})
+
 it('编辑后停止轮询，手动区间不变，恢复后回到最近一小时', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-09-14T12:00:00Z'))
@@ -97,4 +126,73 @@ it('编辑后停止轮询，手动区间不变，恢复后回到最近一小时'
   scope.stop()
   await vi.advanceTimersByTimeAsync(30000)
   expect(refresh).toHaveBeenCalledTimes(3)
+})
+
+it('检测到 STOP 后自动切换到监控首末固定窗口', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-09-14T12:00:00Z'))
+  vi.stubGlobal('document', { hidden: false })
+  const scope = effectScope()
+  const status = ref('RUNNING')
+  const time = scope.run(() => useDetailTime(vi.fn(async () => {}), vi.fn(), () => status.value))
+  if (!time) throw new Error('Inactive scope')
+  try {
+    const from = Date.parse('2026-09-13T10:00:00Z')
+    const to = Date.parse('2026-09-13T11:00:00Z')
+    time.setMonitorSpan([from, to])
+    status.value = 'STOP'
+    await nextTick()
+    expect(time.applyAutoSpan()).toBe(true)
+    expect(time.range.value).toEqual([from, to])
+  } finally { scope.stop() }
+})
+
+it('STOP 自适应不覆盖用户手动选择的窗口', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-09-14T12:00:00Z'))
+  vi.stubGlobal('document', { hidden: false })
+  const scope = effectScope()
+  const time = scope.run(() => useDetailTime(vi.fn(async () => {}), vi.fn()))
+  if (!time) throw new Error('Inactive scope')
+  try {
+    await time.select(['2026-09-13T09:00:00Z', '2026-09-13T09:30:00Z'])
+    const frozen = [...time.range.value]
+    time.setMonitorSpan([Date.parse('2026-09-13T10:00:00Z'), Date.parse('2026-09-13T11:00:00Z')])
+    expect(time.applyAutoSpan()).toBe(false)
+    expect(time.range.value).toEqual(frozen)
+  } finally { scope.stop() }
+})
+
+it('全范围窗口左界固定，RUNNING 右界随轮询推进且恢复后保持', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-09-14T12:00:00Z'))
+  vi.stubGlobal('document', { hidden: false })
+  const scope = effectScope()
+  const time = scope.run(() => useDetailTime(vi.fn(async () => {}), vi.fn()))
+  if (!time) throw new Error('Inactive scope')
+  try {
+    const from = Date.parse('2026-09-13T10:00:00Z')
+    time.setMonitorSpan([from, from + 3_600_000])
+    expect(time.armFullRange()).toBe(true)
+    expect(time.range.value[0]).toBe(from)
+    expect(time.range.value[1]).toBe(Date.now())
+    time.startPolling()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(time.range.value[0]).toBe(from)
+    expect(time.range.value[1]).toBe(Date.now())
+    time.pause()
+    await time.resume()
+    expect(time.range.value[0]).toBe(from)
+    expect(time.range.value[1]).toBe(Date.now())
+  } finally { scope.stop() }
+})
+
+it('缺少监控时间时全范围不可用', () => {
+  const scope = effectScope()
+  const time = scope.run(() => useDetailTime(vi.fn(async () => {}), vi.fn()))
+  if (!time) throw new Error('Inactive scope')
+  try {
+    expect(time.armFullRange()).toBe(false)
+    expect(time.applyAutoSpan()).toBe(false)
+  } finally { scope.stop() }
 })
