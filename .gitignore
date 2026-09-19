@@ -45,5 +45,9 @@ reports/
 # pytest
 .pytest_cache/
 
+# 浏览器调试产物与本地截图（不提交）
+.playwright-mcp/
+resource-raw-lines.png
+
 # 单体二进制构建产物（go build ./cmd/joblens 默认输出到当前目录）
 backend/joblens
