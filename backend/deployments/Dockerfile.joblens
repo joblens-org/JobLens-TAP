@@ -17,13 +17,14 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o joblens ./cmd/joblens
 
 # 运行阶段：alma9（python3 供 /scripts 下 restd 触发脚本；ca-certificates 供 ES/管理 API 的 HTTPS）
-FROM almalinux:9
+FROM almalinux:9.8
 
 WORKDIR /app
 
 RUN dnf -y install python3 ca-certificates && dnf clean all
 
 COPY --from=builder /app/joblens .
+COPY deployments/cluster_mappings.example.yaml /app/cluster_mappings.example.yaml
 
 # 单体只读环境变量 TAP_PORT（默认 8080）；可视化栈后端契约要求 8000 时显式覆盖。
 EXPOSE 8080

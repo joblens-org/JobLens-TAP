@@ -5,7 +5,7 @@ services:
       - /cvmfs:/cvmfs:ro
       - /home:/home
     environment:
-      CLUSTER_MAPPINGS_FILE: /app/backend/cluster_mappings.example.yaml
+      CLUSTER_MAPPINGS_FILE: /app/cluster_mappings.example.yaml
 
 volumes:
   joblens-data:

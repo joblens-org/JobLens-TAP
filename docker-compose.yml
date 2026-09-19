@@ -2,25 +2,28 @@ services:
   joblens-backend:
     image: joblens-backend:local
     build:
-      context: .
-      dockerfile: legacy/backend/Dockerfile
+      context: backend
+      dockerfile: deployments/Dockerfile.joblens
     environment:
       HOST: 0.0.0.0
-      PORT: 8000
-      LOG_LEVEL: INFO
+      TAP_PORT: 8000
+      TAP_LOG_LEVEL: info
+      TAP_MANAGEMENT_API_URL: ${TAP_MANAGEMENT_API_URL:?请设置管理 API 地址}
+      TAP_SERVICE_REGISTRY_URL: ${TAP_SERVICE_REGISTRY_URL:?请设置采集触发服务注册中心地址}
+      TAP_WRITE_TIMEOUT: 180s
+      GOMEMLIMIT: ${GOMEMLIMIT:-2GiB}
       CORS_ALLOWED_ORIGINS: ""
       DB_PATH: /data/joblens.db
       SQLITE_DB_PATH: /data/joblens.db
-      PACKAGE_DIR: /app/backend
-      CLUSTER_MAPPINGS_FILE: /app/backend/cluster_mappings.example.yaml
+      PACKAGE_DIR: /app
+      CLUSTER_MAPPINGS_FILE: /app/cluster_mappings.example.yaml
       CLUSTER_MAPPINGS: ""
-      TAP_BASE_URL: http://192.168.82.46:8080
-      TAP_TIMEOUT: 10
       REGISTRY_HOST: http://192.168.82.47
       REGISTRY_PORT: 8080
       JOBLENS_SERVICE_HOST: http://192.168.82.47
       JOBLENS_SERVICE_PORT: 8000
-      JOBLENS_AUTH_MODE: disabled
+      # 本地开发显式启用 dev；disabled 禁止绑定非回环地址。
+      JOBLENS_AUTH_MODE: dev
       JOBLENS_AUTH_PUBLIC_BASE_URL: http://localhost:8080
       JOBLENS_AUTH_LAUNCH_URL_TEMPLATE: ""
       JOBLENS_AUTH_EXCHANGE_URL: ""
