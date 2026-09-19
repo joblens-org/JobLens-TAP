@@ -42,12 +42,17 @@ func (f *fakeCollectorSvc) TriggerCollect(_ context.Context, _ *jobs.ResolvedClu
 	return f.result
 }
 
-// TestJobIsMonitoringResponseShape 断言成功响应形态与字段名（time_diff=duration_sec）。
+// TestJobIsMonitoringResponseShape 断言成功响应形态与字段名
+// （time_diff=duration_sec，first_seen/last_seen 供 STOP 作业自适应时间范围）。
 func TestJobIsMonitoringResponseShape(t *testing.T) {
 	checker := &fakeChecker{result: monitor.CheckResult{
 		Code: 0,
 		Data: &monitor.CheckData{Exists: true, NewIOReady: true, Count: 3, JobID: "123.0",
-			Time: &monitor.CheckTime{DurationSec: 42}},
+			Time: &monitor.CheckTime{
+				FirstSeen:   "2026-05-03T23:20:03Z",
+				LastSeen:    "2026-05-04T00:30:00Z",
+				DurationSec: 42,
+			}},
 	}}
 	r := newMonitorRouter(t, &store.SessionUser{Username: "alice"}, func(h *jobHandler) {
 		h.checker = checker
@@ -65,12 +70,15 @@ func TestJobIsMonitoringResponseShape(t *testing.T) {
 	if !ok || data["is_monitoring"] != true || data["time_diff"] != float64(42) {
 		t.Fatalf("data=%#v", body["data"])
 	}
+	if data["first_seen"] != "2026-05-03T23:20:03Z" || data["last_seen"] != "2026-05-04T00:30:00Z" {
+		t.Fatalf("监控首末样本时间字段=%#v", body["data"])
+	}
 	if checker.calls != 1 || checker.last.JobID != "123.0" || len(checker.last.Groups) != 0 || checker.last.From == "" || checker.last.To == "" {
 		t.Fatalf("checker calls=%d params=%+v", checker.calls, checker.last)
 	}
 }
 
-// TestJobIsMonitoringNonZeroCode：code!=0 → is_monitoring=false / time_diff=null。
+// TestJobIsMonitoringNonZeroCode：code!=0 → is_monitoring=false / time_diff=null / 首末时间 null。
 func TestJobIsMonitoringNonZeroCode(t *testing.T) {
 	checker := &fakeChecker{result: monitor.CheckResult{Code: 502, Message: "collector presence query failed"}}
 	r := newMonitorRouter(t, &store.SessionUser{Username: "alice"}, func(h *jobHandler) {
@@ -84,6 +92,45 @@ func TestJobIsMonitoringNonZeroCode(t *testing.T) {
 	data := body["data"].(map[string]any)
 	if body["status"] != "200" || data["is_monitoring"] != false || data["time_diff"] != nil {
 		t.Fatalf("body=%v", body)
+	}
+	if _, hasFirst := data["first_seen"]; !hasFirst {
+		t.Fatalf("code!=0 时 first_seen 字段应存在（null）：%#v", body["data"])
+	}
+	if _, hasLast := data["last_seen"]; !hasLast {
+		t.Fatalf("code!=0 时 last_seen 字段应存在（null）：%#v", body["data"])
+	}
+	if data["first_seen"] != nil || data["last_seen"] != nil {
+		t.Fatalf("code!=0 时首末时间应为 null：%#v", body["data"])
+	}
+}
+
+// TestJobIsMonitoringMissingTime：code=0 但 Time 缺失（作业无监控样本）
+// → is_monitoring=false / time_diff=null / 首末时间 null，且字段存在。
+func TestJobIsMonitoringMissingTime(t *testing.T) {
+	checker := &fakeChecker{result: monitor.CheckResult{
+		Code: 0,
+		Data: &monitor.CheckData{Exists: false, NewIOReady: true, Count: 0, JobID: "123.0"},
+	}}
+	r := newMonitorRouter(t, &store.SessionUser{Username: "alice"}, func(h *jobHandler) {
+		h.checker = checker
+	})
+
+	_, body := doPostJSON(t, r, "/api/v2/joblens/job_is_monitoring", map[string]any{
+		"jobId":        "123.0",
+		"cluster_name": "c",
+	})
+	data := body["data"].(map[string]any)
+	if data["is_monitoring"] != false || data["time_diff"] != nil {
+		t.Fatalf("body=%v", body)
+	}
+	if _, hasFirst := data["first_seen"]; !hasFirst {
+		t.Fatalf("Time 缺失时 first_seen 字段应存在（null）：%#v", body["data"])
+	}
+	if _, hasLast := data["last_seen"]; !hasLast {
+		t.Fatalf("Time 缺失时 last_seen 字段应存在（null）：%#v", body["data"])
+	}
+	if data["first_seen"] != nil || data["last_seen"] != nil {
+		t.Fatalf("Time 缺失时首末时间应为 null：%#v", body["data"])
 	}
 }
 

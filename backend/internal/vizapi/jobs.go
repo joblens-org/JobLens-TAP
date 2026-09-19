@@ -421,6 +421,8 @@ func writeLegacyMonitorError(c *gin.Context, err error) {
 // jobIsMonitoring 对齐 job_is_monitoring（joblens.py:528-576）：
 // 会话 → 聚合版进程内 CheckJob → 恒 HTTP 200 的旧 {status,msg,data} 形态；
 // code!=0 时 is_monitoring=false / time_diff=null（前端静默），异常返回 500。
+// data 额外透出 first_seen/last_seen（监控首末样本时间），供前端 STOP 作业
+// 自适应时间范围；Time 缺失时与 time_diff 同为 null。
 func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 	if _, _, ok := h.currentUsername(c); !ok {
 		return
@@ -466,7 +468,7 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		writeLegacyMonitor(c, monitor.Result{
 			Status: "200",
 			Msg:    "get job monitor",
-			Data:   gin.H{"is_monitoring": false, "time_diff": nil},
+			Data:   gin.H{"is_monitoring": false, "time_diff": nil, "first_seen": nil, "last_seen": nil},
 		})
 		return
 	}
@@ -476,6 +478,8 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		Data: gin.H{
 			"is_monitoring": result.Data.Exists,
 			"time_diff":     checkDurationOrNil(result.Data),
+			"first_seen":    checkFirstSeenOrNil(result.Data),
+			"last_seen":     checkLastSeenOrNil(result.Data),
 		},
 	})
 }
@@ -546,6 +550,22 @@ func checkDurationOrNil(data *monitor.CheckData) any {
 		return nil
 	}
 	return data.Time.DurationSec
+}
+
+// checkFirstSeenOrNil 返回监控首样本时间；Time 缺失时与 time_diff 同为 null。
+func checkFirstSeenOrNil(data *monitor.CheckData) any {
+	if data == nil || data.Time == nil {
+		return nil
+	}
+	return data.Time.FirstSeen
+}
+
+// checkLastSeenOrNil 返回监控末样本时间；Time 缺失时与 time_diff 同为 null。
+func checkLastSeenOrNil(data *monitor.CheckData) any {
+	if data == nil || data.Time == nil {
+		return nil
+	}
+	return data.Time.LastSeen
 }
 
 // stringListOrNil 提取 JSON 字符串数组；缺失/null/含非字符串项时返回 nil。
