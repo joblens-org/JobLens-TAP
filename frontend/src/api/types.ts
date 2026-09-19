@@ -167,6 +167,8 @@ export interface JobIsMonitoredResponse {
   data?: {
     is_monitoring: boolean
     time_diff: number | null
+    first_seen?: string | null
+    last_seen?: string | null
   }
 }
 
