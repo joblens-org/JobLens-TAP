@@ -1,0 +1,58 @@
+# Python 后端退役与历史基线
+
+## 范围与门禁
+
+本次仅切换 visualization dev（192.168.82.26），不发布生产环境，不修改 management/RESTD 栈。
+前后端新镜像统一使用 `go-<short-sha>` / `go-dev` / `go-<ref>` 标签，不覆盖旧 `:dev` 或 `:main`。
+先通过现有 GitLab CI 发布 Go 单体并验收，再删除 `legacy/backend/`。
+当前记录为退役准备；未取得运行验收证据前，不视为退役完成。
+
+## 固定的恢复基线
+
+- Spectra 源码：`ffdea90b7e2073ca71b4d04565f6d8f8dcd8a235`。
+- 部署仓源码：`b4859ee`（完整提交以部署仓 Git 对象为准）。
+- 已运行的 Python 镜像：`dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-backend:ffdea90b`。
+- 已核实的后端 digest：`sha256:2bdb596e8e17dff9bcf50db2f4af0e7c8179a5832e3d95f00863deb5fc8915d2`。
+- 配套前端：`dockerhub.ihep.ac.cn/joblens-management/joblens-visualisation-frontend:ffdea90b`。
+
+恢复历史源码时使用独立目录，不能覆盖当前工作区：
+
+```bash
+git worktree add --detach /tmp/joblens-python-reference ffdea90b7e2073ca71b4d04565f6d8f8dcd8a235
+```
+
+历史 Python 位于该目录的 `legacy/backend/`，包含 requirements、回放和 golden 生成脚本。
+在恢复目录的 `legacy/` 下使用独立虚拟环境运行；不得让历史服务对现用 SQLite 写入。
+源码恢复不等于服务回滚：服务回滚需经部署仓 CI，停掉 Go 写入方后再启动 Python，不能双写。
+不得直接覆盖现用数据库为旧备份；切换后的新写入需先核对并保留。
+
+## 对拍归档策略
+
+`backend/tools/difftest/cases.json` 保留为 v1 历史契约用例，CLI 和覆盖测试保留。
+9 月 19 日认证、分享及 TAP 接口已按 v2 有意分叉，不能将 v1 对拍用于现行发布验收，
+也不能通过放宽断言让旧用例适配新接口。需要复现历史对拍时恢复上述完整旧版本。
+
+以下独立回归资产继续保留，不随 legacy 删除：
+
+- `backend/tests/fixtures/`：detail 输入与逐帧 golden。
+- `backend/internal/store/testdata/python-seeded.db`：旧库兼容夹具。
+- Go 的 detail、store、auth、vizapi 和装配测试。
+- `backend/deployments/ihep-condor.py`、`ihep-slurm.py`：非 legacy 的可选采集触发脚本。
+
+Go 镜像仍保留 Python3 以支持部署配置指定的采集脚本；本次不是去除所有 Python 运行时。
+源码中指向 `legacy/backend/` 的移植溯源注释及历史文档均指向上述固定提交，不是运行依赖。
+
+## 验收记录
+
+切换前 Python 基线已通过真实浏览器验证：
+
+- `GET /joblens/auth/mode`：200，`auth_mode=dev`。
+- 已有历史作业 `14373.0`，集群 `inkcm.ihep.ac.cn`，身份 `dev-user`。
+- 时间窗口：`2026-09-11T23:30:00+08:00` 至 `2026-09-12T00:30:00+08:00`。
+- `job_monitor_data`：CPU、内存、网络、IO、IO latency、FS metadata 各 595 个时间点；
+  首点 `2026-09-11T23:40:27+0800`，末点 `2026-09-12T00:29:57+0800`。
+- 真实详情页手动设置上述窗口后，Resources 四图正常生成 canvas，且无 `No data`。
+- Go 短测试与 vet 通过；前端 245 项单测、类型检查、生产构建通过。
+- 本机 Docker 不可用（I/O error）；通过 DEV 机 Compose 只读解析本地配置成功。
+
+以上为切换前基线，待追加实际 CI、镜像、数据库备份与 Go 运行验证结果。

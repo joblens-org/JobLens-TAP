@@ -1,5 +1,10 @@
 # difftest — JobLens 后端合并双跑对拍工具
 
+> **历史基线归档**：本目录的 `cases.json` 是 v1 契约用例。当前 v2 已有意改变认证、
+> 分享与 TAP 接口，不能用这套清单判定现行 Go 发布通过。工具与覆盖测试继续保留；
+> Python 源码、回放和生成工具的恢复方法见 `docs/status/legacy-retirement.md`（仓库根）。
+> 以下命令与说明保留为历史操作记录。
+
 Phase 0 合并准备工具：把同一批 HTTP 用例分别打到 **baseline**（Python 后端
 `legacy/backend`）与 **target**（Go 单体 `cmd/server`），对响应做归一化比对，
 用于 Go 重写过程中逐端点验证行为一致性。
