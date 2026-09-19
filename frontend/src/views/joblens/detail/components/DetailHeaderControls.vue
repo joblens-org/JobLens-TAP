@@ -44,6 +44,12 @@
         @focus="emit('editing')"
         @calendar-change="emit('editing')"
       />
+      <el-button
+        data-testid="full-range-btn"
+        @click="emit('full-range')"
+      >
+        Full range
+      </el-button>
       <label class="auto-refresh" :class="{ 'is-active': autoRefresh }">
         <input
           type="checkbox"
@@ -98,6 +104,7 @@ const emit = defineEmits<{
   'debug-click': []
   editing: []
   'auto-refresh-change': [enabled: boolean]
+  'full-range': []
 }>()
 
 // ---- v-model 代理 ----

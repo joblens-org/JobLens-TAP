@@ -15,6 +15,7 @@
       @change="handleTimeRangeChange"
       @editing="pause"
       @auto-refresh-change="handleAutoRefreshChange"
+      @full-range="handleFullRange"
       @share-click="shareDialogVisible = true"
       @debug-click="openDebug"
     />
@@ -97,7 +98,7 @@ import { useDetailStream } from './composables/useDetailStream'
 import { useAuth } from '@/composables/useAuth'
 import { pointBudget } from '@/domain/detailEntities'
 import { buildChartRequests, type ChartPanelSpec } from '@/domain/detailCharts'
-import { detailTimeRangeKey, detailTimeSelectKey, type DetailTimeRange } from '@/domain/detailTime'
+import { detailTimeRangeKey, detailTimeSelectKey, jobMonitorRange, type DetailTimeRange } from '@/domain/detailTime'
 import { useDetailTime } from './composables/useDetailTime'
 
 // ---- 类型定义 ----
@@ -154,13 +155,13 @@ const jobStatusGate = createIntervalGate(30_000)
 
 // 监控数据(各 job_* 键的数据段,由 parseMonitorResponse 合并)
 const { chartData, chartErrors, loading: streamLoading, load: loadStream, clear: clearStream, cancel: cancelStream } = useDetailStream()
-const { automatic, range: selectedTimeRange, pickerRange, pause, resume, select, initialize, startPolling } = useDetailTime(
+const { automatic, range: selectedTimeRange, pickerRange, pause, resume, select, initialize, startPolling, setMonitorSpan, armFullRange, applyAutoSpan } = useDetailTime(
   async () => {
     // 自动刷新轮询走增量：只补查缺口与回查跨度，而非整窗重查（BLOCKER-2）。
     // 首载/时间范围变化/作业身份变化仍走整窗（见其余 fetchMonitorData 调用点）。
     await Promise.all([
       fetchMonitorData(jobInfo.jobId, false, { isAutoRefresh: true }),
-      ...(monitorTimeGate.due() ? [getJobMonitorTime(jobInfo.jobId)] : []),
+      ...(monitorTimeGate.due() ? [refreshMonitorInfo()] : []),
       ...(jobStatusGate.due() ? [refreshJobStatus()] : []),
     ])
   },
@@ -261,9 +262,13 @@ async function fetchMonitorData(
 }
 
 
-/** 获取作业监控时长 */
-async function getJobMonitorTime(jobid: string | number | null) {
-  if (jobid == null) return
+/**
+ * 刷新监控时长与首末样本时间（同一接口一次请求）：
+ * 时长写入 jobInfo；归一化后的固定窗口写入 useDetailTime（全范围与 STOP 自适应共用）；
+ * 无数据或失败返回 null，调用方静默回退。
+ */
+async function refreshMonitorInfo(jobid: string | number | null = jobInfo.jobId) {
+  if (jobid == null) return null
   const data: JobIsMonitoredData = {
     jobId: String(jobid),
     cluster_name: clusterName,
@@ -275,10 +280,37 @@ async function getJobMonitorTime(jobid: string | number | null) {
     const res = await getJobIsMonitored(data)
     if (res.status === '200') {
       jobInfo.monitoringTime = res.data?.time_diff ?? null
+      const span = jobMonitorRange(res.data?.first_seen, res.data?.last_seen)
+      setMonitorSpan(span)
+      return { span, monitored: res.data?.is_monitoring === true }
     }
   } catch {
     // 静默处理
   }
+  return null
+}
+
+/**
+ * STOP 作业自适应：查询监控首末样本时间并切换窗口到全量固定范围，随后整窗重查一次。
+ * 用户手动选择过窗口、无监控数据或查询失败时返回 false，由调用方回退原实时窗口逻辑。
+ */
+async function adaptStopRange(): Promise<boolean> {
+  const info = await refreshMonitorInfo()
+  if (!info?.span || !applyAutoSpan()) return false
+  clearStream()
+  await fetchMonitorData(jobInfo.jobId, false)
+  return true
+}
+
+/** 时间选择栏“Full range”：一键切到作业全范围（RUNNING 右界随轮询推进，STOP 到监控末点）。 */
+async function handleFullRange(): Promise<void> {
+  if (!jobInfo.jobId) return
+  if (!armFullRange()) {
+    const info = await refreshMonitorInfo()
+    if (!info?.span || !armFullRange()) return
+  }
+  clearStream()
+  await fetchMonitorData(jobInfo.jobId, false)
 }
 
 /** 添加作业到历史记录 */
@@ -346,6 +378,7 @@ async function refreshJobStatus(): Promise<void> {
         jobInfo.status = detail.jobStatus
       }
     }
+    if (jobInfo.status === 'STOP') await adaptStopRange()
   } catch (error) {
     showError(error, 'Failed to refresh job status')
   }
@@ -358,14 +391,8 @@ async function ensureCollection(): Promise<void> {
   const groups = heJobRealGroup.value ? [heJobRealGroup.value] : undefined
   let monitored = false
   try {
-    const probe: JobIsMonitoredData = {
-      jobId: String(jobInfo.jobId),
-      cluster_name: clusterName,
-      ...(groups ? { user_groups: groups } : {}),
-    }
-    const res = await getJobIsMonitored(probe)
-    if (res.status === '200') jobInfo.monitoringTime = res.data?.time_diff ?? null
-    monitored = res.status === '200' && res.data?.is_monitoring === true
+    const info = await refreshMonitorInfo(jobInfo.jobId)
+    monitored = info?.monitored === true
   } catch {
     // 探测失败按未监控处理
   }
@@ -413,10 +440,18 @@ async function loadJobData() {
       }
       jobStartIso.value = localTextToIso(jobInfo.startTime)
       initialize(jobStartIso.value ? Date.parse(jobStartIso.value) : undefined)
-      await ensureCollection()
-      await fetchMonitorData(jobInfo.jobId, false, {
-        sections: getPollSections(),
-      })
+      if (jobInfo.status === 'STOP') {
+        if (!await adaptStopRange()) {
+          await fetchMonitorData(jobInfo.jobId, false, {
+            sections: getPollSections(),
+          })
+        }
+      } else {
+        await ensureCollection()
+        await fetchMonitorData(jobInfo.jobId, false, {
+          sections: getPollSections(),
+        })
+      }
       if (!hasAddedToHistory.value) addJobToHistory()
       startPolling()
     } else if (res.status === 'J05') {
@@ -434,9 +469,11 @@ async function loadJobData() {
       heJobRealGroup.value = record.HepJob_RealGroup || heJobRealGroup.value
       const recordStart = localTextToIso(record.startTime)
       initialize(recordStart ? Date.parse(recordStart) : undefined)
-      await fetchMonitorData(jobInfo.jobId, false, {
-        sections: getPollSections(),
-      })
+      if (!await adaptStopRange()) {
+        await fetchMonitorData(jobInfo.jobId, false, {
+          sections: getPollSections(),
+        })
+      }
       startPolling()
     } else {
       // 后端返回无法识别的状态：没有可展示的数据，显示空状态引导返回
