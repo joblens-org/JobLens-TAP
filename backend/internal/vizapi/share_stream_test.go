@@ -1,5 +1,5 @@
 // share_stream_test.go 免认证分享流端点（GAP A）的 agent 面契约测试：
-// 空结果 NDJSON 帧形状、POST 续传体接受、token 404/410、参数校验。
+// 空结果 NDJSON 帧形状、POST cursor 兼容体、token 404/410、参数校验。
 package vizapi
 
 import (
@@ -56,7 +56,7 @@ func assertFrameJSON(t *testing.T, frame any, want string) {
 func TestShareStreamEmptyFramesExactShape(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{}
 
 	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), nil, nil)
@@ -78,7 +78,7 @@ func TestShareStreamEmptyFramesExactShape(t *testing.T) {
 func TestShareStreamRecordsFrame(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{{relayRecord(1), relayRecord(2)}}}
 
 	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), nil, nil)
@@ -106,11 +106,33 @@ func TestShareStreamRecordsFrame(t *testing.T) {
 	}
 }
 
-// TestShareStreamPostResumeAccepted：POST 仅接受 {"cursor"} JSON 体，返回同样的 NDJSON 流。
-func TestShareStreamPostResumeAccepted(t *testing.T) {
+func TestShareStreamTruncatedDone_has_empty_cursor(t *testing.T) {
+	// Given
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
+	env.share.relaySource = &fakeRelayStream{pages: [][]model.Record{{relayRecord(1), relayRecord(2)}}}
+
+	// When
+	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem&max_records=1"), nil, nil)
+
+	// Then
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	frames := decodeNDJSONFrames(t, rec.Body.Bytes())
+	done := frames[len(frames)-1].(map[string]any)["data"].(map[string]any)
+	if done["truncated"] != true || done["cursor"] != "" {
+		t.Fatalf("done=%v", done)
+	}
+}
+
+// TestShareStreamPostCursorCompatibility_does_not_expose_resume_cursor：POST 仅校验
+// {"cursor"} 兼容请求体；当前实现不推进读取位置，done.cursor 固定为空。
+func TestShareStreamPostCursorCompatibility_does_not_expose_resume_cursor(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
+	env.cfg.Registry = model.BuildDefaultRegistry()
+	token := env.createAgentToken([]string{"ops"}, 168)
 	env.share.relaySource = &fakeRelayStream{}
 
 	rec := env.do(http.MethodPost, streamPathFor(token, "cluster-a", "123.0", "collector=cpumem"), map[string]any{"cursor": "sealed-cursor"}, nil)
@@ -123,6 +145,10 @@ func TestShareStreamPostResumeAccepted(t *testing.T) {
 	}
 	if frames[0].(map[string]any)["type"] != "meta" || frames[1].(map[string]any)["type"] != "done" {
 		t.Fatalf("frames=%v want meta+done", frames)
+	}
+	done := frames[1].(map[string]any)["data"].(map[string]any)
+	if done["cursor"] != "" {
+		t.Fatalf("done.cursor=%v want empty", done["cursor"])
 	}
 }
 
@@ -149,7 +175,7 @@ func TestShareStreamRevokedToken410(t *testing.T) {
 // TestShareStreamUnknownCollector422：未知采集器 → 422（不启动流）。
 func TestShareStreamUnknownCollector422(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "collector=bogus"), nil, nil)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -159,7 +185,7 @@ func TestShareStreamUnknownCollector422(t *testing.T) {
 // TestShareStreamFromWithoutTo400：from/to 未成对 → 400 裸 {"error":...}。
 func TestShareStreamFromWithoutTo400(t *testing.T) {
 	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("cluster-a")})
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	rec := env.do(http.MethodGet, streamPathFor(token, "cluster-a", "123.0", "from=2026-01-01T00:00:00Z"), nil, nil)
 	if rec.Code != http.StatusBadRequest || decodeJSONBody(t, rec)["error"] != "from and to must be provided together" {
 		t.Fatalf("status=%d body=%v", rec.Code, decodeJSONBody(t, rec))
@@ -201,7 +227,7 @@ func TestShareStreamAliasedCondorMeta(t *testing.T) {
 		"extra":        map[string]any{"es_url": "http://es.invalid:9200"},
 	}})
 	env.cfg.Registry = model.BuildDefaultRegistry()
-	token := 	env.createAgentToken([]string{"ops"}, 168)
+	token := env.createAgentToken([]string{"ops"}, 168)
 	fake := &fakeRelayStream{}
 	env.share.relaySource = fake
 
