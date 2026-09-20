@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -281,6 +282,30 @@ func TestStreamJobVisibleProceeds(t *testing.T) {
 	}
 	if gotCluster != "c" || gotUser != "anonymous" || gotJob != "j" {
 		t.Fatalf("可见性入参不符: cluster=%s user=%q job=%s", gotCluster, gotUser, gotJob)
+	}
+}
+
+func TestStreamCondorClusterNameContainingCommaRemainsSingleUpstream(t *testing.T) {
+	// Given：生产中的逻辑 Condor 集群名自身包含逗号。
+	const clusterName = "cm01.ihep.ac.cn, schedd04.ihep.ac.cn"
+	engine, h := newStreamTestServer(t, config.VizConfig{}, []map[string]any{condorCluster(clusterName, []string{"schedd10"})})
+	seen := []string{}
+	h.newUpstream = func(clusterRef string, _ string) detail.RecordStream {
+		seen = append(seen, clusterRef)
+		return doneUpstream()
+	}
+	body := `{"jobId":"j","cluster_name":"` + clusterName + `","start_time":"2026-01-01T00:00:00Z","end_time":"2026-01-01T00:01:00Z","outputs":["job_cpu"]}`
+
+	// When：详情流完成一次授权查询。
+	rec := postStream(t, engine, body)
+
+	// Then：逗号属于集群名，不得被误拆为两个上游。
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态码应为 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	want := []string{clusterName + ":schedd10"}
+	if !slices.Equal(seen, want) {
+		t.Fatalf("upstreams=%v want=%v", seen, want)
 	}
 }
 

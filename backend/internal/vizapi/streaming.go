@@ -238,7 +238,8 @@ func (h *streamHandler) handle(c *gin.Context) {
 		writeStreamPreStartError(c, http.StatusInternalServerError, "internal error")
 		return
 	}
-	routed := strings.Join(scope.ClusterRefs(), ",")
+	clusterRefs := scope.ClusterRefs()
+	routed := strings.Join(clusterRefs, ",")
 	windowFrom, windowTo, err = scope.ClampWindow(windowFrom, windowTo)
 	if err != nil {
 		writeStreamPreStartError(c, http.StatusUnprocessableEntity, "invalid time window")
@@ -291,9 +292,8 @@ func (h *streamHandler) handle(c *gin.Context) {
 
 	writer := newNDJSONStreamWriter(c)
 	input := detail.SelectedDetailStreamInput{
-		// identity.cluster 按逗号拆分（对齐 selected_detail_stream 的
-		// for cluster in query.identity.cluster.split(",")）。
-		Clusters:        strings.Split(routed, ","),
+		// 直接传递授权 refs，避免把集群名中的逗号误当成多集群分隔符。
+		Clusters:        clusterRefs,
 		Selection:       detail.DetailSelection{Outputs: outputs, MaxPoints: body.MaxPoints, Since: since, Charts: charts},
 		Params:          params,
 		ScalarSource:    h.settings.ScalarSource,
