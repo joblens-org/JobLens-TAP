@@ -8,6 +8,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -72,6 +73,9 @@ func requirePool(viz *config.VizConfig, rc *ResolvedCluster, operation string) e
 		return nil // CLI 后端不强制 pool（对齐 htc_jobs.py）
 	}
 	if strings.TrimSpace(rc.Entry.Pool) == "" {
+		slog.Error("condor restd query rejected: cluster has no pool in CLUSTER_MAPPINGS",
+			"cluster", rc.Name, "operation", operation,
+			"hint", "management-side cluster rename requires syncing CLUSTER_MAPPINGS to the new name")
 		return fmt.Errorf("pool is required for htcondor restd %s query.", operation)
 	}
 	return nil

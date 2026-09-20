@@ -25,6 +25,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -165,6 +166,9 @@ func (h *agentHandler) collect(c *gin.Context) {
 		if errors.Is(err, jobs.ErrJobNotVisible) {
 			abortDetail(c, http.StatusForbidden, "job is not visible")
 		} else {
+			slog.Error("agent collect authorization failed",
+				"cluster", job.ClusterName, "job_id", job.JobID,
+				"username", row.Username, "error", err)
 			abortDetail(c, http.StatusInternalServerError, "internal error")
 		}
 		return

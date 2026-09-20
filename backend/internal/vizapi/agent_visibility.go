@@ -3,6 +3,7 @@ package vizapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +25,9 @@ func (h *agentHandler) requireJobVisible(c *gin.Context) {
 		return
 	}
 	if err != nil {
+		slog.Error("agent job authorization failed",
+			"cluster", c.Param("cluster"), "job_id", c.Param("job"),
+			"username", row.Username, "error", err)
 		abortDetail(c, http.StatusInternalServerError, "internal error")
 		return
 	}
