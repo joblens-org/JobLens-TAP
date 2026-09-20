@@ -6,6 +6,159 @@ import (
 	"testing"
 )
 
+func TestRenderAgentGuide_replaces_all_structural_placeholders(t *testing.T) {
+	// Given
+	template := strings.Join([]string{
+		guideBasePlaceholder,
+		guideTokenPlaceholder,
+		guideIntroVersionPlaceholder,
+		guideFieldAliasesPlaceholder,
+		guideCollectionPlaceholder,
+		guideFetchPlaceholder,
+	}, "\n")
+	data := guideTemplateData{
+		BaseURL:      "https://public.example",
+		Token:        "agent-token",
+		IntroVersion: "version-1",
+		FieldAliases: "alias-block",
+		Collection:   "collection-block",
+		FetchScript:  "fetch-block",
+	}
+
+	// When
+	got := renderAgentGuide(template, data)
+
+	// Then
+	want := strings.Join([]string{
+		"https://public.example",
+		"agent-token",
+		"version-1",
+		"alias-block",
+		"collection-block",
+		"fetch-block",
+	}, "\n")
+	if got != want {
+		t.Fatalf("rendered guide=%q want=%q", got, want)
+	}
+}
+
+func TestRenderGuideFieldAliases_sorts_aliases(t *testing.T) {
+	// Given
+	fields := map[string]string{
+		"mem": "data.summary.mem_rss_kb",
+		"cpu": "data.summary.cpuPercent",
+	}
+
+	// When
+	got := renderGuideFieldAliases(fields)
+
+	// Then
+	want := "  - cpu -> data.summary.cpuPercent\n  - mem -> data.summary.mem_rss_kb"
+	if got != want {
+		t.Fatalf("aliases=%q want=%q", got, want)
+	}
+}
+
+func TestRenderGuideCollection_demotes_embedded_headings(t *testing.T) {
+	// Given
+	collection := "## 全局规则\n### id: cpu\n- selector: collector=cpumem"
+
+	// When
+	got := renderGuideCollection(collection)
+
+	// Then
+	want := "### 全局规则\n#### id: cpu\n- selector: collector=cpumem"
+	if got != want {
+		t.Fatalf("collection=%q want=%q", got, want)
+	}
+}
+
+func TestBuildGuideTemplateData_uses_data_intro_source(t *testing.T) {
+	// Given
+	baseURL := "https://public.example/"
+	token := "agent-token"
+
+	// When
+	got := buildGuideTemplateData(baseURL, token)
+
+	// Then
+	if got.BaseURL != "https://public.example" {
+		t.Fatalf("base=%q", got.BaseURL)
+	}
+	if got.Token != token {
+		t.Fatalf("token=%q", got.Token)
+	}
+	if got.IntroVersion != DataIntroVersion {
+		t.Fatalf("version=%q want=%q", got.IntroVersion, DataIntroVersion)
+	}
+	if got.FieldAliases != renderGuideFieldAliases(dataIntroSource.ZH.Fields) {
+		t.Fatalf("aliases=%q", got.FieldAliases)
+	}
+	if got.Collection != renderGuideCollection(dataIntroSource.ZH.Collection) {
+		t.Fatal("collection 未使用 data-intro 中文口径")
+	}
+}
+
+func TestRenderAgentGuide_real_template_consumes_all_dynamic_values(t *testing.T) {
+	// Given
+	data := guideTemplateData{
+		BaseURL:      "BASE_SENTINEL",
+		Token:        "TOKEN_SENTINEL",
+		IntroVersion: "VERSION_SENTINEL",
+		FieldAliases: "ALIASES_SENTINEL",
+		Collection:   "COLLECTION_SENTINEL",
+		FetchScript:  "FETCH_SENTINEL",
+	}
+
+	// When
+	got := renderAgentGuide(guideTemplate, data)
+
+	// Then
+	for _, value := range []string{data.BaseURL, data.Token, data.IntroVersion, data.FieldAliases, data.Collection, data.FetchScript} {
+		if strings.Count(got, value) == 0 {
+			t.Errorf("真实模板未消费动态值 %q", value)
+		}
+	}
+	for _, placeholder := range []string{
+		guideBasePlaceholder,
+		guideTokenPlaceholder,
+		guideIntroVersionPlaceholder,
+		guideFieldAliasesPlaceholder,
+		guideCollectionPlaceholder,
+		guideFetchPlaceholder,
+	} {
+		if strings.Contains(got, placeholder) {
+			t.Errorf("真实模板残留占位符 %q", placeholder)
+		}
+	}
+}
+
+func TestBuildAgentGuide_embeds_fetch_script(t *testing.T) {
+	// Given
+	baseURL := "https://public.example"
+	token := "agent-token"
+
+	// When
+	text := BuildAgentGuide(baseURL, token)
+
+	// Then
+	if !strings.Contains(text, "joblens_fetch.py") {
+		t.Fatal("guide 未说明拉取脚本文件名")
+	}
+	if !strings.Contains(text, "joblens-fetch.py") {
+		t.Fatal("guide 未给出脚本分发标记")
+	}
+	if !strings.Contains(text, "def fetch") && !strings.Contains(text, "class Fetcher") {
+		t.Fatal("guide 未内嵌拉取脚本实现")
+	}
+	if strings.Contains(text, "{{") {
+		t.Fatalf("guide 残留未渲染占位符: %q", text[strings.Index(text, "{{"):][:20])
+	}
+	if strings.Contains(text, "develop@") {
+		t.Fatal("guide 仍引用开发分支基线")
+	}
+}
+
 // TestBuildAgentGuidePinsStreamLaneContract 对齐
 // test_agent_guide_pins_stream_lane_contract_wording（公网收敛后 URL 全部为
 // 访问令牌面 /api/v2/agent/{token}/... 形态）。
