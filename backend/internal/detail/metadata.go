@@ -1,10 +1,10 @@
 package detail
 
-import "strings"
+import "slices"
 
 // MetadataInput detail_metadata 的输入（对齐 StreamClient/StreamQuery 的消费子集）。
 type MetadataInput struct {
-	Cluster      string
+	Clusters     []string
 	Params       map[string]string
 	Selection    DetailSelection
 	ScalarSource string // "raw" | "timeseries"
@@ -42,7 +42,7 @@ func DetailMetadata(in MetadataInput) map[string]any {
 		"protocol_version": ProtocolVersion,
 		"from":             from,
 		"to":               in.Params["to"],
-		"query_clusters":   strings.Split(in.Cluster, ","),
+		"query_clusters":   slices.Clone(in.Clusters),
 		"identity_schema":  []any{"collector", "cluster", "host"},
 		"cluster_identity": "authorized_query_cluster_including_tag",
 		"snapshot_atomic":  false,

@@ -4,7 +4,7 @@ import "testing"
 
 func metadataFor(outputs map[string]string, maxPoints *int, scalarSource string, charts []ChartRequest) map[string]any {
 	return DetailMetadata(MetadataInput{
-		Cluster:      "c1,c2",
+		Clusters:     []string{"c1", "c2"},
 		Params:       map[string]string{"from": "2026-01-01T00:00:00+00:00", "to": "2026-01-01T00:01:00+00:00"},
 		Selection:    DetailSelection{Outputs: outputs, MaxPoints: maxPoints, Charts: charts},
 		ScalarSource: scalarSource,

@@ -3,12 +3,11 @@ package detail
 import (
 	"context"
 	"encoding/json"
-	"strings"
 )
 
 // SelectedDetailStreamInput 多 cluster 详情聚合输入（对齐 selected_detail_stream）。
 type SelectedDetailStreamInput struct {
-	Clusters        []string // identity.cluster 按逗号切分
+	Clusters        []string // 授权后的结构化 cluster refs，集群名可包含逗号
 	Selection       DetailSelection
 	Params          map[string]string
 	ScalarSource    string
@@ -33,7 +32,7 @@ func SelectedDetailStream(ctx context.Context, in SelectedDetailStreamInput, emi
 		return emit(accepted)
 	}
 	meta := DetailMetadata(MetadataInput{
-		Cluster:      strings.Join(in.Clusters, ","),
+		Clusters:     in.Clusters,
 		Params:       in.Params,
 		Selection:    in.Selection,
 		ScalarSource: in.ScalarSource,
