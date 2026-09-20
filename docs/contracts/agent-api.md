@@ -22,7 +22,7 @@
 | 7 | GET | `/api/v2/agent/{token}/data-intro` | 令牌 | 支持 `If-None-Match` | 双语字段释义文档（ETag；`private, no-store`） |
 | 8 | GET | `/api/v2/agent/{token}/data-intro/version` | 令牌 | 支持 `If-None-Match` | `{"document":"data-intro","version":"<16hex>"}`（`no-cache`） |
 | 9 | GET | `/api/v2/agent/{token}/jobs/{cluster}/{job}` | 令牌 | query `from`/`to`（必须成对） | `{job:{cluster_name,job_id}, introduction_url, generated_at, data:{records,pagination}}` |
-| 10 | GET/POST | `/api/v2/agent/{token}/jobs/{cluster}/{job}/stream` | 令牌 | query `from,to,collector,fields,max_records,cursor`；POST 续传体仅 `{"cursor"}` | NDJSON：meta→records→done（error 可选），协议见 `stream-v2.md` |
+| 10 | GET/POST | `/api/v2/agent/{token}/jobs/{cluster}/{job}/stream` | 令牌 | query `from,to,collector,max_records`；`fields` 当前不做投影；POST `{"cursor"}` 仅作兼容形状校验，不推进位置 | NDJSON：meta→records→done（error 可选）；`done.cursor` 为空，截断后缩窗重查 |
 | 11 | GET | `/api/v2/agent/{token}/jobs/{cluster}/{job}/availability` | 令牌 | - | `{exists, count, job_id, cluster_name}` |
 
 说明：管理面（#1-#3）成功响应用 envelope `ok()` = `{"data":..., "meta":{}}`，错误用
@@ -59,8 +59,10 @@
 - **Relay（#9）**：缓存 key 由 v1 的 `token` 改为 `token|cluster|job`（作业不再是令牌的
   绑定属性）；页预算（`PAGE_CAP=20`/墙钟 90s/60s TTL/16 容量/32MiB 单条）与
   `pagination.truncated` 语义不变；失败不缓存。
-- **Stream（#10）**：帧契约与 v1 相同（meta/records/done/error），续传体边界不变；
-  准入 subject 取令牌用户名。
+- **Stream（#10）**：帧契约为 meta/records/done/error；准入 subject 取令牌用户名；
+  记录固定 `flatten=true`，载荷位于 `fields` 的带点 `data.*` 键，当前不接受字段投影参数。
+  当前实现不提供可用游标续传：`done.cursor=""`，POST cursor 只校验兼容请求体；
+  `truncated=true` 时客户端必须缩小 `from/to` 时间窗重新 GET，并按原始身份去重。
 - **Availability（#11）**：每 tag 单次 terms 聚合（v1 路径合并成果）；无已授权 tag → 403。
 - **data-intro/version**：版本为文档内容 SHA-256 前缀，变更流程与 v1 相同；缓存策略
   由 `public, max-age=3600` 改为 `private, no-store`（凭证内容不公开缓存）。
