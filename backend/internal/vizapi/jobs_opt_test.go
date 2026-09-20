@@ -11,6 +11,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/joblens/tap/internal/auth"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/monitor"
@@ -178,6 +180,36 @@ func TestJobOptCollectResult(t *testing.T) {
 	}
 	if collector.last.RawJobID != json.Number("12345") {
 		t.Fatalf("RawJobID=%#v，期望保留 JSON 原始数值 12345", collector.last.RawJobID)
+	}
+}
+
+func TestJobOptPassesAuthorizedSchedulerEvidenceToCollector(t *testing.T) {
+	// Given：权威授权查询返回当前作业的实际 Condor 槽位。
+	collector := &fakeCollectorSvc{result: monitor.CollectResult{Status: "200", Msg: "ok"}}
+	r := newMonitorRouter(t, nil, func(h *jobHandler) {
+		h.service.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			return &scheduler.Job{
+				JobID:     id,
+				Owner:     auth.FallbackUser("disabled").Username,
+				QueueTime: "2020-01-01T00:00:00Z",
+				Raw:       map[string]any{"jobId": id, "JobNodeList": "slot11@bws0991.ihep.ac.cn"},
+			}, nil
+		}
+		h.collector = collector
+	})
+
+	// When：job_opt 进入采集组合。
+	_, body := doPostJSON(t, r, "/api/v2/joblens/job_opt", map[string]any{
+		"cluster_name": "c",
+		"jobId":        "123.0",
+	})
+
+	// Then：采集参数携带授权阶段的原始作业证据。
+	if body["status"] != "200" || collector.calls != 1 {
+		t.Fatalf("body=%v calls=%d", body, collector.calls)
+	}
+	if len(collector.last.AuthorizedJobs) != 1 || collector.last.AuthorizedJobs[0]["JobNodeList"] != "slot11@bws0991.ihep.ac.cn" {
+		t.Fatalf("authorized jobs=%v", collector.last.AuthorizedJobs)
 	}
 }
 

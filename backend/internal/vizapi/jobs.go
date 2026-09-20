@@ -120,6 +120,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 		monitorSvc.SetCollectTrigger(func(ctx context.Context, clusterName, clusterTag, jobID, collector string) (*model.TriggerCollectionResponse, error) {
 			return collectionSvc.TriggerCollection(ctx, clusterName, clusterTag, jobID, collector)
 		})
+		monitorSvc.SetDirectCollectTrigger(collectionSvc.TriggerDirectCollection)
 	}
 	h.monitor = monitorSvc
 	h.checker = monitorSvc
@@ -527,9 +528,10 @@ func (h *jobHandler) jobOpt(c *gin.Context) {
 	}
 	result := h.collector.TriggerCollect(c.Request.Context(), rc, monitor.CollectParams{
 		From: from, To: to,
-		ClusterName: clusterName,
-		JobID:       jsonScalarString(jobIDValue),
-		RawJobID:    jobIDValue,
+		ClusterName:    clusterName,
+		JobID:          jsonScalarString(jobIDValue),
+		RawJobID:       jobIDValue,
+		AuthorizedJobs: scope.Jobs(),
 	})
 	writeLegacyServices(c, result.Status, result.Msg, result.Data)
 }
