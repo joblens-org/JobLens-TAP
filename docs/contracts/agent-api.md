@@ -14,7 +14,7 @@
 | # | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|------|------|------|------|----------|
 | 1 | GET | `/api/v2/joblens/agent-token` | cookie | - | `ok(row\|null)`，`Cache-Control: no-store` |
-| 2 | POST | `/api/v2/joblens/agent-token` | cookie | user_groups 取 session 快照（忽略 body） | `ok(row)`，no-store；旧 token 立即失效 |
+| 2 | POST | `/api/v2/joblens/agent-token` | cookie | user_groups / is_admin 取 session 快照（忽略 body） | `ok(row)`，no-store；旧 token 立即失效 |
 | 3 | DELETE | `/api/v2/joblens/agent-token` | cookie | - | `ok(null)` |
 | 4 | POST | `/api/v2/agent/{token}/collect` | 令牌 | body `{cluster_name, job_id}` | `{status:"accepted", message, recorded, note}` |
 | 5 | GET | `/api/v2/agent/{token}/guide` | 令牌 | - | `text/plain` 指南（有意内嵌 token），no-store |
@@ -37,8 +37,13 @@
   404 `agent token not found` / 410 `agent token expired or revoked`；
   成功后 `touch`（`last_used_at` 滑动，含 stream/availability）。
 - **user_groups 快照**：token 创建时固化；数据面一律取令牌快照，忽略请求体，防越权。
+- **is_admin 快照**（2026-09-20 起）：管理员会话创建/轮换令牌时固化 `is_admin=1`；
+  管理员令牌可跨属主授权（tag 取集群全量、历史窗口以真实属主 grant 为准，语义见
+  `job-authorization.md`）。管理员身份撤除后须撤销或轮换令牌方可生效；旧令牌
+  迁移后默认 `is_admin=0`，需重新轮换获得管理员能力。
 - **分享语义（重要）**：把带令牌的作业链接转发给他人 = 授权对方以你的身份访问数据
-  （含触发采集、读取全部历史）。撤回方式为撤销/轮换令牌（整枚失效，影响所有已发链接）。
+  （含触发采集、读取全部历史）；**管理员令牌等价于全库作业的读取与采集权限，
+  转发后果严重得多**。撤回方式为撤销/轮换令牌（整枚失效，影响所有已发链接）。
   前端 ShareDialog 必须显著警告；令牌值绝不写入日志（`/api/v2/agent/` 前缀已脱敏）。
 
 ## 3. 错误码（令牌面）
