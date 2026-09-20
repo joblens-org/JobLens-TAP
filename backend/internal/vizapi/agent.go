@@ -102,6 +102,7 @@ func newAgentHandler(deps AgentDeps) *agentHandler {
 	if deps.Config != nil && deps.Cluster != nil {
 		collection := service.NewCollectionService(deps.Config, deps.Cluster)
 		h.monitor.SetCollectTrigger(collection.TriggerCollection)
+		h.monitor.SetDirectCollectTrigger(collection.TriggerDirectCollection)
 	}
 	h.agentCollect = h.defaultAgentCollect()
 	return h
@@ -121,10 +122,11 @@ func (h *agentHandler) defaultAgentCollect() func(context.Context, string, strin
 		}
 		return h.monitor.TriggerCollect(ctx, rc, monitor.CollectParams{
 			From: from, To: to,
-			ClusterName: scope.ClusterName(),
-			JobID:       jobID,
-			RawJobID:    rawJobID,
-			Groups:      groups,
+			ClusterName:    scope.ClusterName(),
+			JobID:          jobID,
+			RawJobID:       rawJobID,
+			Groups:         groups,
+			AuthorizedJobs: scope.Jobs(),
 		})
 	}
 }
