@@ -10,6 +10,11 @@
 > 本文档只冻结对外可观察行为；行号均相对仓库根（如 `services/…` = `legacy/backend/services/…`）。
 > 消费者：前端 `joblens_front/frontend/src/domain/detailStream.ts`（v1/v2 union zod）与 Go 重写实现（Phase 2 + difftest 白名单依据）。
 
+> **IOPS 语义修复（2026-09-20）**：`read_iops`/`write_iops` 不再恒为 raw `[null]` /
+> bucket 0（逐条适配无法差分）。现由 Go 管线对相邻样本的 `job_total.syscr`/`syscw`
+> 累计计数器差分得出（对齐 `NewIoTransform.iopsFromCounters`），无更早前驱的样本
+> 保持 `null`。实现见 `backend/internal/detail/pipeline.go` 的 `pushIops`/`iopsColumn`。
+
 ## 1. 版本与兼容
 
 | 项 | 冻结值 | 引用 |
@@ -118,7 +123,7 @@ NDJSON 编码规则（`line()`）：`json.dumps({"type":…,"data":…}, ensure_
 | raw 稀疏树补丁（processes/fileIO 等嵌套明细） | 恒 `merge` | `raw` | `chart_id`、`representation:"raw"` | services/stream_detail.py:865-880 |
 
 bucket 载荷叶子形状：scalar/counter → `{min,max}`（无样本桶为 `null`，不得当 0）；histogram → 作业级行（已 diff-then-sum 合并，前端二次差分会趋零，必须原样消费）；detail → 单快照（last-wins 单 identity）。见 services/stream_detail.py:891-909。
-raw 路径 IOPS：`read_iops`/`write_iops` 叶子输出 `[null]`（键保留、不冒充 0）。见 services/stream_detail.py:26-28, 782-788。
+IOPS 叶子：`read_iops`/`write_iops` 由管线对相邻样本的 `job_total.syscr`/`syscw` 计数器差分得出（时间倒置/计数器回绕记 0）；无更早前驱的样本为 `null`（键保留、不冒充 0）。实现见 `backend/internal/detail/pipeline.go` 的 `pushIops`。
 
 ## 6. done 帧与终止语义
 
@@ -192,7 +197,7 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | bucket | epoch 对齐桶：`bucket_id = ts_ms // bucket_width_ms`、`bucket_start = bucket_id * width`（与查询窗口无关）；上游 Done 后按 bucket_id 升序重放，每桶恰好一次输出 | services/detail_buckets.py:96-113；services/stream_detail.py:17-18, 594-617 |
 | auto 判定 | 去重时间轴位置数 > `target_points` → bucket；前缀字节 ≥ `chart_buffer_bytes`(8 MiB) → 整图锁 raw（此后不再切分桶，超点数不报错）；上游 done 先于阈值 → raw；聚合分支点（已是桶粒度）直接锁 raw | services/stream_detail.py:327-332, 360-364, 376-377, 391-420 |
 | `tail_incomplete` | 尾桶 `bucket_end > to`（epoch ms 比较）→ 最后一个桶摘要标记 `tail_incomplete`，对应 section 尾批带 `tail_incomplete:true`；covered_until=尾桶起点 ISO | services/stream_detail.py:638-645, 700-703 |
-| since 语义 | since 之前样本不进入表示，仅作直方图窗口前驱（每流取最新） | services/stream_detail.py:240-243, 424-430 |
+| since 语义 | since 之前样本不进入表示，仅作窗口前驱（直方图每流取最新；IOPS 取更早相邻样本完成 syscr/syscw 差分） | services/stream_detail.py:240-243, 424-430；backend/internal/detail/pipeline.go `pushIops` |
 | 上游顺序 | TAP 按时间全局降序送达（升序破坏报 `raw_order`） | services/stream_detail.py:19, 308-310 |
 
 ## 10. 非确定字段与对拍（difftest）白名单
