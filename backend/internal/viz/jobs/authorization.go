@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/joblens/tap/internal/cluster"
@@ -41,6 +42,10 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 	name := rc.Name
 	if rc.Meta != nil {
 		tags = cluster.ResolveTags(rc.Meta, rc.Entry, req.Groups)
+		if req.IsAdmin {
+			// 管理员跨属主代查：组映射可能不含目标作业所在 schedd，取集群全量 tag。
+			tags = slices.Clone(rc.Meta.Tags)
+		}
 		if rc.Meta.Name != "" {
 			name = rc.Meta.Name
 		}
@@ -85,7 +90,11 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				}
 			}
 			if job.Owner != req.Username {
-				continue
+				if !req.IsAdmin {
+					continue
+				}
+				slog.Info("admin authorized foreign live job",
+					"username", req.Username, "cluster", name, "job_id", req.JobID, "owner", job.Owner)
 			}
 			scope.jobs = append(scope.jobs, job.Raw)
 			scope.historical = false
@@ -97,8 +106,15 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			if err != nil {
 				return nil, err
 			}
-			if grant == nil || grant.Owner != req.Username {
+			if grant == nil {
 				continue
+			}
+			if grant.Owner != req.Username {
+				if !req.IsAdmin {
+					continue
+				}
+				slog.Info("admin authorized foreign history job",
+					"username", req.Username, "cluster", name, "job_id", req.JobID, "owner", grant.Owner)
 			}
 		}
 		scope.tags = append(scope.tags, tag)

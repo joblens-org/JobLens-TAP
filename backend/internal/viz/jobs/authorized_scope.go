@@ -17,6 +17,9 @@ type JobAccessRequest struct {
 	JobID       string
 	Groups      []string
 	LiveOnly    bool
+	// IsAdmin 允许跨属主授权（管理员快照）：tag 取集群全量，live 与可信
+	// grant 的属主不匹配时放行；窗口仍以真实属主的 grant 为准。
+	IsAdmin bool
 }
 
 type JobTimeBounds struct {

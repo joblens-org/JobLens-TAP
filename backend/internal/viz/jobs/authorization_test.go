@@ -125,3 +125,71 @@ func TestAuthorizeJobSlurmRESTDAmbiguity(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+func TestAuthorizeJobAdminSeesForeignLiveJob(t *testing.T) {
+	svc, req, _ := authorizationFixture(t)
+	// live["a"] 属主为 alice；管理员（非属主）请求应放行。
+	req.Username = "ops-admin"
+	req.IsAdmin = true
+	scope, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.Historical() || !reflect.DeepEqual(scope.Tags(), []string{"a"}) {
+		t.Fatalf("scope tags=%v historical=%v", scope.Tags(), scope.Historical())
+	}
+	// 普通用户（非属主）仍不可见。
+	req.IsAdmin = false
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("non-admin err=%v", err)
+	}
+}
+
+func TestAuthorizeJobAdminSeesForeignHistory(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	// alice 以属主身份建立可信 grant。
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	delete(live, "a")
+	adminReq := req
+	adminReq.Username = "ops-admin"
+	adminReq.IsAdmin = true
+	history, err := svc.AuthorizeJob(context.Background(), adminReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 管理员读取他人历史：窗口沿用真实属主的可信 grant 窗口。
+	if !history.Historical() {
+		t.Fatal("history.Historical() want=true")
+	}
+	from, to, err := history.ClampWindow("", "")
+	if err != nil || from != "2026-09-20T10:00:00Z" || to != "2026-09-20T12:00:00Z" {
+		t.Fatalf("window=%s %s err=%v", from, to, err)
+	}
+	// 普通用户读取他人历史仍不可见。
+	adminReq.IsAdmin = false
+	if _, err := svc.AuthorizeJob(context.Background(), adminReq); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("non-admin err=%v", err)
+	}
+}
+
+func TestAuthorizeJobAdminResolvesAllTags(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	// live["b"] 为 bob 的作业；组 ga 只映射 tag a，普通解析看不到 b。
+	live["b"] = &scheduler.Job{JobID: "1.0", Owner: "bob", QueueTime: "2026-09-20T11:00:00Z", Raw: map[string]any{"jobId": "1.0"}}
+	req.Username = "ops-admin"
+	req.IsAdmin = true
+	req.Groups = []string{"ga"}
+	scope, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 管理员取全量 tag，b 上 bob 的作业同样授权。
+	if !reflect.DeepEqual(scope.Tags(), []string{"a", "b"}) {
+		t.Fatalf("tags=%v want=[a b]", scope.Tags())
+	}
+	if len(scope.Jobs()) != 2 {
+		t.Fatalf("jobs=%v want=2（a+b 各一条）", scope.Jobs())
+	}
+}
