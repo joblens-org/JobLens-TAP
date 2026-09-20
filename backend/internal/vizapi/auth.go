@@ -204,6 +204,8 @@ func (h *authHandler) externalStart(c *gin.Context) {
 	}
 	query := "state=" + url.QueryEscape(state) +
 		"&" + url.QueryEscape(redirectParam(viz)) + "=" + url.QueryEscape(callbackURL)
+	http.SetCookie(c.Writer, auth.SessionCookie("__Host-joblens_login_state", state, cookieSecure(h.deps), 300))
+	c.Header("Cache-Control", "no-store")
 	c.Redirect(http.StatusTemporaryRedirect, launchURL+separator+query)
 }
 
@@ -225,6 +227,11 @@ func (h *authHandler) externalCallback(c *gin.Context) {
 		abortDetail(c, http.StatusInternalServerError, "External auth exchange configuration is missing")
 		return
 	}
+	boundState, cookieErr := c.Cookie("__Host-joblens_login_state")
+	if cookieErr != nil || boundState != state {
+		abortDetail(c, http.StatusBadRequest, "Invalid or expired state")
+		return
+	}
 	nextPath, err := h.deps.Auth.ConsumeLoginState(c.Request.Context(), state)
 	if err != nil {
 		abortDetail(c, http.StatusInternalServerError, "internal error")
@@ -234,6 +241,7 @@ func (h *authHandler) externalCallback(c *gin.Context) {
 		abortDetail(c, http.StatusBadRequest, "Invalid or expired state")
 		return
 	}
+	h.clearCookie(c, "__Host-joblens_login_state")
 	user, err := h.exchangeTicket(c.Request.Context(), ticket)
 	if err != nil {
 		var exErr *ticketExchangeError
