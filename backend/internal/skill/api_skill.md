@@ -3,7 +3,7 @@
 本文不指定 skill 格式或安装目录。Agent 可在用户同意后按自身平台添加复用能力。
 JobLens 发布兼容基线为 `ver-0.3.3@e4239564`。
 自动拉取脚本与依赖预检方法见 `GET [BASE_URL]/api/v2/agent/[TOKEN]/guide`：
-保存其中 `joblens-fetch.py` 代码块后使用 Python 3.11+ 执行，默认先 GET，超量自动转 stream，
+保存其中 `joblens-fetch.py` 代码块后使用 Python 3.11+ 执行，默认 stream 增量解析，显式 auto 才先读兼容 JSON，
 stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/tap-result.json`。
 脚本仅用标准库；扩展需要第三方包时，先在执行脚本的同一 Python 环境检查导入，
 缺失则在隔离环境安装明确依赖并重新检查，再运行。不得修改系统 Python 或猜测依赖包名。
@@ -68,13 +68,15 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
    - 200 text/plain → 有效；404 `agent token not found` → 不存在；410 → 已过期/撤销（停止，请用户重新提供）。
 2. **检查数据覆盖区间**：`GET .../jobs/{cluster}/{job}/coverage` 返回窗口内有数据的 `from/to/count`（按采集器拆分）。
    `availability` 只回答授权窗口内是否有命中：`exists=false` 可能是作业已结束或窗口不匹配，**不代表没有历史数据**，
-   此时不要轮询、不要 collect，改用 coverage 的有数据区间读历史。
+   coverage 仅返回时间包络，不保证采样连续；两个接口均不能扩大授权，授权外目标须核实授权依据。
 3. **有数据**：读取 `.../stream`，用窄 `from/to` 时间窗逐段消费 NDJSON；只有完整 EOF 且 `done.complete=true, truncated=false` 才可声称完整。
-   优先使用原始 `data.*` 字段（stream 默认 flatten=true），本地分析；快捷字段只是子集。
+   `stop_reason=record_limit`（记录预算/`max_records`，缩窗有效）或 `upstream_partial`（wall-clock/上游部分失败）都表示截断，需缩窗重读并报告未覆盖范围。
+   按实际截断情况调整窄窗口，不把单次实测大小当作固定限额。优先使用原始 `data.*` 字段在本地分析。
 4. **无数据**：
    - 用户只读/仅分析历史：**不得** `POST /collect`；按 coverage 或用户给出的运行区间读历史，仍无则如实报告。
-   - 用户要求观测运行中作业的新数据：`POST .../collect`，每 10 秒轮询 availability，最多 5 分钟；仍无数据则如实报告可能原因
-     （采集器未启用/作业未运行/时间窗不匹配/写入延迟），不要反复触发。
+   - 用户要求观测运行中作业的新数据：先记录目标采集器最新时间，按需 POST collect；每 10 秒至多检查一次、最多 5 分钟。
+     最新时间推进且目标窄窗完整读到新样本才表示就绪；exists=true 可能仅来自历史，不能据此报告新采集成功。
+     每次调度器有效确认可推进授权上界，历史回退不能；上界不推进时报告限制，不反复触发。
 5. **输出**：把最终结果写入 `/tmp/tap-result.json`。
 
 ## 参数提取检查清单
@@ -83,7 +85,7 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 - `job`：原生 JobID（如 `172.0`），保持字符串形式。
 - `metric`：采集器别名，逗号分隔：`cpu,mem,name,io_bytes,metadata_ops` 等。
 - `interval`：`10s` / `1m` / `5m` / `1h`。
-- `from`/`to`：ISO8601；`from` 必须与 `to` 成对出现（stream 与兼容 JSON 接口）。
+- `from`/`to`：ISO8601，**同时提供或同时省略**（省略 = 整个授权窗口；只传其一 → 400）；窗口为闭区间 `[from,to]`，相邻窗口只在共享端点重复。
 - `collector`：stream 采集器筛选，逗号分隔；可用值 `cpumem,net,gpu,new_io_usage,fs_metadata`，省略表示全部。
 - `fields`：stream 当前不做字段投影，省略即可；记录载荷位于 `fields` 对象的带点 `data.*` 键。
 
@@ -121,11 +123,7 @@ curl -s "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/coverage"
 curl -N "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/stream?from=2026-05-10T08:00:00Z&to=2026-05-10T09:00:00Z&collector=cpumem"
 ```
 
-提取并落盘：
-
-```bash
-curl -s "... | jq '.data' > /tmp/tap-result.json
-```
+使用指南内嵌脚本校验 done 与 EOF 后原子落盘；不使用普通 jq 管道替代完整性校验或处理大整数。
 
 ---
 
@@ -139,6 +137,8 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 - 触发采集最多 2 并发；429 时按 `Retry-After` 退避，不放大并发补偿。
 - 采集不会补录启用前的历史；有历史数据不代表作业仍在运行。
 - 结果必须注明时间窗、单位与数据来源（历史/新触发）。
+- 查询完整、采样连续与作业生命周期完整是不同保证。候选身份为 (cluster, job, collector, host, UTC time)，仅消除相邻窗口边界的相同载荷，冲突记录保留。
+- collect 仅 best-effort 幂等，不承诺 exactly-once；指南与脚本用 guide ETag 重验证，字段口径另查 data-intro version。
 
 # 错误处理
 
@@ -188,7 +188,7 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 用户："172.0 有数据吗？没有就采集一下"
 **执行**：先 `GET .../jobs/<cluster>/172.0/coverage` 确定有数据的时间段；`exists=true` 直接按该区间读历史。
 `exists=false` 时再区分：用户只读则不得 collect，如实报告；用户要观测运行中作业的新数据才 `POST .../collect`，
-并轮询 availability 最多 5 分钟（作业已结束时不要轮询）。
+并检查目标采集器最新时间推进与目标新样本，最多 5 分钟（历史存在不代表新样本就绪）。
 
 ## 示例 3：导出全量原始数据
 
