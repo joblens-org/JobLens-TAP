@@ -120,7 +120,8 @@ type Service struct {
 
 	// collectTrigger 是 job_opt / agent collect 复用的单 tag 采集触发接缝；
 	// 由 SetCollectTrigger 注入（生产封装 service.CollectionService.TriggerCollection）。
-	collectTrigger CollectTriggerFunc
+	collectTrigger       CollectTriggerFunc
+	directCollectTrigger DirectCollectTriggerFunc
 }
 
 // NewService 构造监控数据服务：复用 Phase 1/2 的 QueryService 与 ES 单例管理器。

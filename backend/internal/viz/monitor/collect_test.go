@@ -38,6 +38,15 @@ type fakeTrigger struct {
 	respond     func(call triggerCall) (*model.TriggerCollectionResponse, error)
 }
 
+type directTriggerCall struct {
+	clusterName string
+	tag         string
+	jobID       string
+	collector   string
+	node        string
+	slot        string
+}
+
 // trigger 作为 CollectTriggerFunc 注入。
 func (f *fakeTrigger) trigger(_ context.Context, clusterName, clusterTag, jobID, collector string) (*model.TriggerCollectionResponse, error) {
 	call := triggerCall{clusterName: clusterName, tag: clusterTag, jobID: jobID, collector: collector}
@@ -67,6 +76,52 @@ func (f *fakeTrigger) snapshot() (calls []triggerCall, maxInFlight int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]triggerCall(nil), f.calls...), f.maxInFlight
+}
+
+func TestTriggerCollectUsesAuthorizedCondorHostWithoutScriptLookup(t *testing.T) {
+	// Given：授权阶段已从权威调度器取得 Condor RemoteHost。
+	svc, trigger := newCollectService(t, emptyAgg)
+	var directCalls []directTriggerCall
+	svc.SetDirectCollectTrigger(func(_ context.Context, req *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+		directCalls = append(directCalls, directTriggerCall{
+			clusterName: req.ClusterName,
+			tag:         req.ClusterTag,
+			jobID:       req.JobID,
+			collector:   req.Collector,
+			node:        req.Node,
+			slot:        req.Slot,
+		})
+		return &model.TriggerCollectionResponse{Status: "success", Message: "ok"}, nil
+	})
+
+	// When：触发该授权作业的采集。
+	result := svc.TriggerCollect(context.Background(), condorCluster("c", "schedd10"), CollectParams{
+		ClusterName: "c",
+		JobID:       "1.0",
+		RawJobID:    "1.0",
+		AuthorizedJobs: []map[string]any{{
+			"jobId":       "1.0",
+			"JobNodeList": "slot11@bws0991.ihep.ac.cn",
+		}},
+	})
+
+	// Then：直接调用 Agent 路径，旧脚本触发不得执行。
+	if result.Status != collectSuccessStatus {
+		t.Fatalf("status=%s msg=%s", result.Status, result.Msg)
+	}
+	if calls, _ := trigger.snapshot(); len(calls) != 0 {
+		t.Fatalf("script trigger calls=%v", calls)
+	}
+	if len(directCalls) != 1 {
+		t.Fatalf("direct calls=%v", directCalls)
+	}
+	call := directCalls[0]
+	if call.clusterName != "c" || call.tag != "schedd10" || call.jobID != "1.0" || call.node != "bws0991.ihep.ac.cn" || call.slot != "slot11" {
+		t.Fatalf("direct call=%+v", call)
+	}
+	if !strings.Contains(call.collector, "new_io_usage_collector") {
+		t.Fatalf("collectors=%q", call.collector)
+	}
 }
 
 // newCollectService 构造 Service：fake searcher 控制预检结果，并注入 fake 触发。

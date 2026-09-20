@@ -47,6 +47,8 @@ type CollectParams struct {
 	RawJobID any
 	// Groups 为用户组列表（用于 resolve_tags；nil 对齐 Python None/[]）。
 	Groups []string
+	// AuthorizedJobs 是授权阶段返回的权威调度器条目，供采集直达实际节点。
+	AuthorizedJobs []map[string]any
 }
 
 // CollectResult 对齐 trigger_collect 返回的 {status,msg,data}。
@@ -59,9 +61,15 @@ type CollectResult struct {
 // CollectTriggerFunc 是单 tag 采集触发接缝；生产封装 service.CollectionService.TriggerCollection。
 type CollectTriggerFunc func(ctx context.Context, clusterName, clusterTag, jobID, collector string) (*model.TriggerCollectionResponse, error)
 
+type DirectCollectTriggerFunc func(ctx context.Context, req *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error)
+
 // SetCollectTrigger 注入采集触发接缝（job_opt / agent collect 复用）。
 func (s *Service) SetCollectTrigger(fn CollectTriggerFunc) {
 	s.collectTrigger = fn
+}
+
+func (s *Service) SetDirectCollectTrigger(fn DirectCollectTriggerFunc) {
+	s.directCollectTrigger = fn
 }
 
 // TriggerCollect 对齐 collect_service.trigger_collect：预检幂等 + 串行逐 tag 触发。
@@ -97,6 +105,21 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 	)
 	// 串行逐 tag 触发（有界并发，避免无界 gather）。
 	for _, tag := range tags {
+		if req := directCollectRequest(rc.Type, p, tag, collectorsStr); req != nil && s.directCollectTrigger != nil {
+			resp, err := s.directCollectTrigger(ctx, req)
+			if err != nil {
+				lastError = err.Error()
+				continue
+			}
+			lastResponse = resp
+			lastEnvelope = map[string]any{"code": 0, "message": resp.Message, "data": resp}
+			if resp.Status == "failed" {
+				lastError = resp.Message
+				continue
+			}
+			successCount++
+			continue
+		}
 		if s.collectTrigger == nil {
 			lastError = "collect trigger unavailable"
 			continue
@@ -132,6 +155,28 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 		Status: collectSuccessStatus,
 		Msg:    fmt.Sprintf("collection triggered (%d/%d)", successCount, len(tags)),
 		Data:   data,
+	}
+}
+
+func directCollectRequest(clusterType string, p CollectParams, tag, collectors string) *model.DirectTriggerCollectionRequest {
+	if clusterType != "condor" || len(p.AuthorizedJobs) != 1 {
+		return nil
+	}
+	host, _ := p.AuthorizedJobs[0]["JobNodeList"].(string)
+	if host == "" {
+		return nil
+	}
+	slot, node, ok := strings.Cut(host, "@")
+	if !ok || slot == "" || node == "" {
+		return nil
+	}
+	return &model.DirectTriggerCollectionRequest{
+		ClusterName: p.ClusterName,
+		ClusterTag:  tag,
+		JobID:       p.JobID,
+		Collector:   collectors,
+		Node:        node,
+		Slot:        slot,
 	}
 }
 
