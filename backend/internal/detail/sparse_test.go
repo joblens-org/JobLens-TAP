@@ -129,6 +129,16 @@ func TestRootHistogramBudgetLinearInObservedRows(t *testing.T) {
 	}
 }
 
+func TestHistogramLeadingSlotsAreNullNotZero(t *testing.T) {
+	tree := NewSparseDetailTree(0, 100, 10, NewStateBudget(DefaultDetailLimits()))
+	mustAdd(t, tree, 50, map[string]any{"value": map[string]any{"read_hist": []any{[]any{7.0, 9.0}}}})
+	rows := tree.Build()["value"].(map[string]any)["read_hist"].([]any)
+	want := []any{nil, nil, nil, nil, nil, []any{7.0, 9.0}, []any{7.0, 9.0}, []any{7.0, 9.0}, []any{7.0, 9.0}, []any{7.0, 9.0}}
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows=%v, want leading nulls then forward fill %v", rows, want)
+	}
+}
+
 func TestWatermarkKeepsSameBucketLatestAndAcceptsDiscoveredFields(t *testing.T) {
 	tree := NewSparseDetailTree(0, 100, 2, NewStateBudget(DefaultDetailLimits()))
 	tree.Streaming = true

@@ -118,6 +118,11 @@ describe('histogramRows（task-1 结论：CUMULATIVE，按表示分叉）', () =
     expect(diffCumulativeHist([null, [5, 5], [6, 7], null, [8, 9]], 2)).toEqual([null, [1, 2], null, null])
   })
 
+  it('raw：前导 null（首个观测桶之前）不产生伪增量——增量拉取满量程尖峰回归', () => {
+    const withLeadingNulls: (number[] | null)[] = [null, null, [2, 4], [3, 6], [5, 9]]
+    expect(histogramRows(withLeadingNulls, 'raw', 2)).toEqual([null, null, [1, 2], [2, 3]])
+  })
+
   it('bucket：后端已 delta-merged，前端不得二次差分（原样消费）', () => {
     const bucketRows: (number[] | null)[] = [[2, 0], null, [3, 2]]
     expect(histogramRows(bucketRows, 'bucket', 2)).toEqual([[2, 0], null, [3, 2]])

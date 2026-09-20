@@ -125,6 +125,8 @@ NDJSON 编码规则（`line()`）：`json.dumps({"type":…,"data":…}, ensure_
 bucket 载荷叶子形状：scalar/counter → `{min,max}`（无样本桶为 `null`，不得当 0）；histogram → 作业级行（已 diff-then-sum 合并，前端二次差分会趋零，必须原样消费）；detail → 单快照（last-wins 单 identity）。见 services/stream_detail.py:891-909。
 IOPS 叶子：`read_iops`/`write_iops` 由管线对相邻样本的 `job_total.syscr`/`syscw` 计数器差分得出（时间倒置/计数器回绕记 0）；无更早前驱的样本为 `null`（键保留、不冒充 0）。实现见 `backend/internal/detail/pipeline.go` 的 `pushIops`。
 
+> **raw 直方图前导语义修复（2026-09-20）**：raw 表示下 `read_hist`/`write_hist`/`latency_hist` 在首个观测桶之前的网格槽位必须输出 `null`（此前误用 0，Python 遗留同缺陷）。0 会被前端 `diffCumulativeHist` 当作累积基准，把整份累积分布误算成单桶增量，热力图增量拉取时出现满量程竖条。首个观测之后仍前向填充（无样本期间累积值不变）。实现见 `backend/internal/detail/sparse.go` 的 `rows`。
+
 ## 6. done 帧与终止语义
 
 wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_detail.py:1028-1044，多 cluster 汇总见 services/detail_aggregation.py:44-67）：

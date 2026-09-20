@@ -370,17 +370,9 @@ func (t *SparseDetailTree) rows(leaf *Leaf, indices []int) []any {
 		}
 		return rows
 	}
-	first := leaf.Cells[0].Value
+	// 累积直方图首个观测桶之前无基线，必须输出 null（0 会被前端差分误算成满量尖峰）；
+	// 首个观测之后前向填充（无样本期间累积值不变）。
 	var last any
-	if firstList, ok := first.([]any); ok {
-		zero := make([]any, len(firstList))
-		for i := range zero {
-			zero[i] = 0.0
-		}
-		last = zero
-	} else {
-		last = []any{}
-	}
 	rows := make([]any, 0, len(indices))
 	for _, index := range indices {
 		if cell := leaf.Get(index); cell != nil {
