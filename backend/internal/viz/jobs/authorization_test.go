@@ -193,3 +193,39 @@ func TestAuthorizeJobAdminResolvesAllTags(t *testing.T) {
 		t.Fatalf("jobs=%v want=2（a+b 各一条）", scope.Jobs())
 	}
 }
+
+func TestAuthorizeJobAdminSkipsUnreachableTag(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	live["b"] = &scheduler.Job{JobID: "1.0", Owner: "bob", QueueTime: "2026-09-20T11:00:00Z", Raw: map[string]any{"jobId": "1.0"}}
+	inner := svc.LookupJobFunc
+	// tag b 的上游（如已下线 schedd）查询失败。
+	svc.LookupJobFunc = func(ctx context.Context, rc *ResolvedCluster, tag, id string) (*scheduler.Job, error) {
+		if tag == "b" {
+			return nil, errors.New("condor restd GET: HTTP 503")
+		}
+		return inner(ctx, rc, tag, id)
+	}
+	req.Username = "ops-admin"
+	req.IsAdmin = true
+	req.Groups = []string{"ga"}
+	// 管理员：故障 tag 降级跳过，其余 tag 命中仍可授权。
+	scope, err := svc.AuthorizeJob(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(scope.Tags(), []string{"a"}) {
+		t.Fatalf("tags=%v want=[a]", scope.Tags())
+	}
+	// 管理员且全部 tag 失败 → 不可见（fail-closed 拒绝，不越权）。
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
+		return nil, errors.New("condor restd GET: HTTP 503")
+	}
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("all-tags-down err=%v want=ErrJobNotVisible", err)
+	}
+	// 普通用户：单 tag 上游失败仍整体失败关闭（既有契约回归锁定）。
+	req.IsAdmin = false
+	if _, err := svc.AuthorizeJob(context.Background(), req); err == nil || errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("non-admin err=%v want=upstream error", err)
+	}
+}

@@ -61,6 +61,14 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 		observed := s.now().UTC()
 		job, err := s.LookupJobFunc(ctx, rc, tag, req.JobID)
 		if err != nil {
+			// 管理员全量 tag 是"尽力覆盖"语义：个别 schedd 下线时降级跳过，
+			// 最坏结果是该 tag 上的作业对管理员不可见（fail-closed 拒绝，不越权）；
+			// 普通用户维持整体失败关闭（上游故障不得回退到历史授权）。
+			if req.IsAdmin {
+				slog.Warn("admin authorization skipped unreachable tag",
+					"cluster", name, "tag", tag, "job_id", req.JobID, "error", err)
+				continue
+			}
 			return nil, fmt.Errorf("authorize job tag %q: %w", tag, err)
 		}
 		var grant *store.JobOwnershipGrant
