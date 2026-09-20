@@ -186,7 +186,7 @@ func (c *esAvailabilityCounter) CountWindow(ctx context.Context, window availabi
 		return nil, err
 	}
 	filters := make([]any, 0, len(jobFilters)+2)
-	filters = append(filters, map[string]any{"term": map[string]any{"cluster_name.keyword": clusterName}})
+	filters = append(filters, clusterNameFilter(clusterName))
 	if window.From != "" && window.To != "" {
 		filters = append(filters, map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": window.From, "lte": window.To}}})
 	}
@@ -211,6 +211,19 @@ func (c *esAvailabilityCounter) CountWindow(ctx context.Context, window availabi
 		return nil, err
 	}
 	return parseCollectorAggregation(result.Aggregations, collectorsList, c.registry), nil
+}
+
+// clusterNameFilter 匹配作业所属集群。写入端把集群名放在 job_info.cluster_name，
+// TAP 查询层（service.BuildRawQuery 等）统一按该路径过滤；历史上曾有顶层
+// cluster_name 文档，故两者取或，避免只匹配其一导致计数为 0 的漏计。
+func clusterNameFilter(clusterName string) map[string]any {
+	return map[string]any{"bool": map[string]any{
+		"should": []any{
+			map[string]any{"term": map[string]any{"job_info.cluster_name.keyword": clusterName}},
+			map[string]any{"term": map[string]any{"cluster_name.keyword": clusterName}},
+		},
+		"minimum_should_match": 1,
+	}}
 }
 
 // parseCollectorAggregation 把 ES `_index` 桶解析为「采集器 → 命中数」：

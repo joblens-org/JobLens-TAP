@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/joblens/tap/internal/collectors"
+	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/share"
 )
 
@@ -41,14 +42,13 @@ func (h *shareHandler) getJobData(c *gin.Context) {
 
 	input, err := h.relayInput(c, fromTime, toTime)
 	if err != nil {
-		// 集群不存在/内部解析失败：对齐 legacy 的兜底 502（token 不入日志）。
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
+		writeJobWindowError(c, err)
 		return
 	}
 
 	aggregated, err := share.AggregateJobData(c.Request.Context(), h.relaySource, input)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
+		writeJobWindowError(c, err)
 		return
 	}
 
@@ -61,6 +61,17 @@ func (h *shareHandler) getJobData(c *gin.Context) {
 		"generated_at":     relayGeneratedAt(),
 		"data":             aggregated,
 	})
+}
+
+// writeJobWindowError 统一映射数据读取的窗口错误：请求窗口与作业授权区间无交集
+// （或 from/to 无法解析）是永久参数错误 → 422，不可重试；其余按上游故障 502 输出
+// （保持既有 error/tap_message 响应体）。compat JSON、stream、coverage 共用。
+func writeJobWindowError(c *gin.Context, err error) {
+	if errors.Is(err, jobs.ErrInvalidJobWindow) {
+		abortDetail(c, http.StatusUnprocessableEntity, "requested window is invalid or does not overlap the authorized job window")
+		return
+	}
+	c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
 }
 
 // relayInput 只消费已授权 scope，不根据请求身份重新展开集群引用。

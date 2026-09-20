@@ -81,7 +81,7 @@ func TestDataIntroShape(t *testing.T) {
 		}
 	}
 	endpoints, ok := doc["endpoints"].([]any)
-	if !ok || len(endpoints) != 9 {
+	if !ok || len(endpoints) != 10 {
 		t.Fatalf("endpoints=%v", doc["endpoints"])
 	}
 }
@@ -99,6 +99,7 @@ func TestDataIntroDocumentsCurrentAgentSurface(t *testing.T) {
 		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":       {},
 		"POST /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":      {},
 		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/availability": {},
+		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/coverage":     {},
 	}
 
 	// When

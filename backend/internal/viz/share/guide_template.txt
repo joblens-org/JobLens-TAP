@@ -17,6 +17,9 @@ Base URL: {{BASE}}
 集群名和作业号必须来自用户或其已授权的调度器查询，不能猜测或遍历。
 历史数据可直接读取；仅在用户要求观测运行中作业且需要新数据时触发采集。
 采集不会补录启用前的数据；有历史数据不代表作业仍在运行。
+用户声明只读/仅分析历史时**不得** POST /collect（collect 是写操作，会写入 token 所属用户的监控历史）。
+读取历史前先用 GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/coverage 确定作业有数据的时间段，再按该区间构造 from/to。
+首选读取原始记录（stream 默认 flatten=true 的 data.* 全量字段）在本地分析：原始记录包含全部采集器字段与明细，快捷字段只是子集。
 
 首次读取本文，先简要向用户说明上述能力，然后明确询问：
 “是否添加一个通过 JobLens 查询作业资源使用情况的 skill，方便后续复用？”
@@ -78,24 +81,45 @@ Content-Type: application/json
   若上次实际已生效，重试会返回 already monitoring 且不重复触发采集。
 
 ## 2) Read job data / 读取作业数据（无需预创建链接）
-作业数据链接直接由集群名与作业号构造；可用性、流式与兼容 JSON 三类读取：
+作业数据链接直接由集群名与作业号构造；覆盖区间、可用性、流式与兼容 JSON 四类读取：
 
+- 覆盖区间（读取历史前先查，回答"作业有数据的时间段"）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/coverage?from=<ISO8601>&to=<ISO8601>
+  200 {"exists":true,"from":"<最早记录时间>","to":"<最晚记录时间>","count":N,
+       "collectors":{"cpumem":{"from":"...","to":"...","count":N},...},
+       "job_id":"...","cluster_name":"...","authorized_window":{"from":"...","to":"..."}}
+  from/to 可选且必须成对；不传时查询整个授权窗口。
+  exists=false 只表示授权窗口内没有命中：from/to 为 null、collectors 为空对象，不代表作业从未产生数据。
 - 可用性（轻量存在性检查）：
   GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability
   200 {"exists":true|false,"count":N,"job_id":"...","cluster_name":"..."}
-- 详情流（默认读取路径，NDJSON）：
+  口径：availability 只在**授权时间窗**（作业提交时间 ~ 最后一次确认存活时间）内计数，窗口不随当前时间推进。
+  作业已结束、窗口未覆盖到数据时 exists=false 是正常态，不能据此判定"无数据"或"作业不在运行"；
+  此时改用 coverage（或用户给出的运行区间）确定读取窗口。
+- 详情流（默认读取路径，NDJSON，推荐）：
   GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem
 - 兼容 JSON（旧客户端；大数据量优先用 stream）：
   GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>?from=<ISO8601>&to=<ISO8601>
   该接口返回全部采集器，collector/fields 参数不生效。
 
-- 404 token 不存在 / 410 token 过期或撤销 / 400 from 缺 to / 403 无已授权 tag / 429 并发超限 / 502 上游失败。
+- 404 token 不存在 / 410 token 过期或撤销 / 400 from 缺 to / 403 无已授权 tag / 422 参数校验失败 / 429 并发超限 / 502 上游失败。
 - stream 用 collector 选择采集器；没有 metric 参数，fields 当前不做投影，省略即可。
+- 记录偏好：优先消费原始记录并在本地按采集器分析。省略 collector 返回全部采集器；指定 collector 只取该采集器的原始 data.* 记录。原始记录含 UI 变换不会暴露的明细（每进程/每文件/每连接字段）。
+- 时间口径：请求 from/to 用 ISO8601（Z 或 +08:00 均可；"YYYY-MM-DD hh:mm:ss" 按 +08:00 解析）；记录 time 可能带本地时区偏移，跨主机对齐时先归一到同一时区或 epoch。原始记录身份为 collector+cluster+host+time。
 
 ### 流式读取（NDJSON）语义
 meta/records/done/error；逐行消费，不整包缓冲。
+- meta 帧：clusters（请求 cluster 参数去 tag、去重后的名字列表，可能与管理面逻辑名不同）、
+  indices（仅**首个**选中采集器的通配符索引，不是全部）、page_size（该采集器推荐页大小，
+  **不是单帧记录上限**：一个 records 帧的条数只受 max_records 约束，可大于 page_size）、
+  protocol_version、cursor_scope。
+- requests：max_records 可选，默认 100000、范围 1..100000，越界 422。
+- done 帧：complete、truncated、stop_reason、returned、cursor、failed_clusters。
+  stop_reason 仅两种取值：完整 = exhausted；截断 = upstream_partial。failed_clusters 当前恒为 []。
 只有完整 EOF 且 done.complete=true、truncated=false 才可推进覆盖水位。
 error、缺 done、取消或超限均不代表完整；原始数据不采样，整数不得转换成浮点。
+truncated 不只来自数据量大：页预算、墙钟预算或上游部分失败（stop_reason=upstream_partial）也会截断；
+缩窗重试后仍截断时，如实报告结果不完整，不要无限二分，也不要用高频重试补偿。
 当前 Agent stream 不提供可用游标续传：done.cursor 为空，POST {"cursor":"..."}
 只校验兼容请求形状，不推进读取位置。truncated=true 时缩小 from/to 时间窗重新 GET，
 合并相邻窗口时按 collector+cluster+host+time 去重；不得 POST cursor 重读同一范围冒充续传。
@@ -109,6 +133,7 @@ raw 身份为 collector+cluster+host+time；相同时间不同主机不可覆盖
 - 每条 record 的公共字段：cluster、collector、time、host、job；载荷在 fields
   （带点的 data.* 键），并可能有 cpu/mem/name/io_bytes 快捷字段。排序与去重以 time 为准；
   同一作业跨多个节点时先按 host 分组、对齐时间窗后再聚合，不能混合计算。
+- 本地分析优先使用 data.* 原始字段（含每进程/每文件/每连接明细），快捷字段只是子集。
 
 ## Error catalog / 错误一览
 幂等性：collect 为 best-effort 幂等触发，读取为只读可重复。
@@ -117,11 +142,19 @@ raw 身份为 collector+cluster+host+time；相同时间不同主机不可覆盖
 - 403 无已授权 tag：该作业不属于你的用户组路由，无法查询；不要重试。
 - 404 不存在：agent token 不存在（含已轮换）或作业/集群不存在；停止重试，向用户核实。
 - 410 过期/撤销：token 失效；停止操作，请用户重新提供凭证。
+- 422 参数校验失败：时间窗非法（from>=to 或格式错）、未知/弃用 collector（如 io）、非法 max_records；
+  或请求窗口与作业授权区间**无交集/非法**（compat JSON、stream、coverage 统一返回
+  detail="requested window is invalid or does not overlap the authorized job window"）——
+  属于永久参数错误，**不可重试**。先确定作业运行区间（问用户或查调度器，或用 coverage 探测），
+  再发起与其重叠的 from/to；不要反复重试或据此判定服务异常。
+- 502 上游失败：按上游故障退避重试（注意 422 的窗口错误已单独归类，不再是 502）。
 - 503 网关维护页（如“服务暂时不可用”）：来自站点网关而非本文端点，常见于
   后端重启窗口；请求可能已生效——稍候重试 collect 安全（幂等短路），
-  或直接查询 availability 确认数据是否出现，不要仅凭 503 断定触发失败。
+  或直接查询 availability/coverage 确认数据是否出现，不要仅凭 503 断定触发失败。
 - 429/5xx/超时：先做健康检查，退避后降并发重试；连续失败停止并报告上游异常。
+  其余 502（非 invalid window）按上游故障处理。
 - 网络/DNS/TLS 错误：服务不可达；报告用户，不要判定 token 非法。
+- 排障：响应头 X-Request-Id 可用于定位服务端日志，报障时请附带该值。
 
 ## Registered metric aliases / 注册指标别名（TAP /data/timeseries）
 {{FIELD_ALIASES}}
@@ -136,7 +169,11 @@ raw 身份为 collector+cluster+host+time；相同时间不同主机不可覆盖
 结论要能追溯到集群与作业号；字段缺失或为空时说明可能原因，不断言为零。
 
 ## Polling / 轮询建议
+先区分"等待新采集"与"读取历史"：读取历史不需要轮询——直接用 coverage 找有数据的区间，再读 stream。
+仅当用户要求观测**运行中**作业且需要新数据时才触发采集并轮询。
 触发后每10秒 GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability，最多5分钟；exists=true 后用自动拉取脚本按窄时间窗取数。
+availability 口径见 §2：exists=false 只说明授权窗口内无命中，作业已结束或窗口不匹配时都会 false，
+此时不要继续轮询、不要自动 collect，改用 coverage 或用户给出的运行区间读历史。
 availability 返回 exists/count，不读取 raw；不要用历史全量读取等待采集。
 collect 每 worker 默认最多2个在途，同一集群作业重复请求返回429与Retry-After；不是跨worker分布式锁。
 批量样本错峰轮询，总并发不超过 2；每次使用成对的窄 from/to 时间窗，
@@ -155,6 +192,7 @@ GET {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro/version
 版本一致则字段释义未变，直接沿用缓存；不一致则重新拉取本指南与完整文档再操作。
 版本是文档内容的 SHA-256 前缀，只随内容变化，与服务重启和时间无关。
 版本端点不可达时按服务不可达处理（见上文检查节），不要跳过比对直接假定文档最新。
+本地缓存指南/脚本/文档时放入用户授权的私密目录并定期清理：本文与全部 URL 内嵌 token，等同于凭证，不得写入日志、仓库或回答正文。
 
 ## API 手册（skill）
 GET {{BASE}}/api/v2/agent/{{TOKEN}}/skill

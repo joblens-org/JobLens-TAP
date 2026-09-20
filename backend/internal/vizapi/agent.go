@@ -12,6 +12,7 @@
 //	GET  /agent/:token/jobs/:cluster/:job     作业数据（原 share 面迁入）
 //	GET|POST /agent/:token/jobs/:cluster/:job/stream      作业详情流（原 share 面迁入）
 //	GET  /agent/:token/jobs/:cluster/:job/availability    数据可用性（原 share 面迁入）
+//	GET  /agent/:token/jobs/:cluster/:job/coverage        数据覆盖区间（有数据的时间段）
 //
 // token 即凭证（用户级访问令牌），标准 HTTP 语义：
 // 404 token 不存在 / 410 token 过期或撤销 / 400 参数错误 / 502 上游失败
@@ -147,6 +148,7 @@ func (h *agentHandler) register(rg *gin.RouterGroup) {
 	jobGroup.GET("/stream", h.share.jobStream)
 	jobGroup.POST("/stream", h.share.jobStream)
 	jobGroup.GET("/availability", h.share.jobAvailability)
+	jobGroup.GET("/coverage", h.share.jobCoverage)
 }
 
 // collect 对齐 agent_trigger_collect（agent.py:117-172）。

@@ -29,8 +29,9 @@ stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/
 | 需求 | 方法与路径 | 说明 |
 |------|-----------|------|
 | 触发采集 | `POST /collect` | body `{"cluster_name":"<cluster>","job_id":"<job>"}` |
-| 数据可用性 | `GET /jobs/{cluster}/{job}/availability` | 返回 `exists/count/job_id/cluster_name` |
-| 读取数据（流式，推荐） | `GET /jobs/{cluster}/{job}/stream?from=&to=&collector=` | NDJSON：meta/records/done/error；`fields` 当前不做投影 |
+| 数据可用性 | `GET /jobs/{cluster}/{job}/availability` | 返回 `exists/count/job_id/cluster_name`；仅授权窗口内计数，`exists=false` 不代表历史不存在 |
+| 数据覆盖区间 | `GET /jobs/{cluster}/{job}/coverage?from=&to=` | 返回窗口内有数据的时间段 `{exists,from,to,count,collectors,authorized_window}`；读取历史前先查 |
+| 读取数据（流式，推荐，默认 raw） | `GET /jobs/{cluster}/{job}/stream?from=&to=&collector=` | NDJSON：meta/records/done/error；`fields` 当前不做投影，载荷为原始 `data.*` 字段 |
 | 读取数据（兼容 JSON） | `GET /jobs/{cluster}/{job}?from=&to=` | `records` + `pagination` |
 | 完整字段释义 | `GET /data-intro` | 采集器口径与字段语义（含版本） |
 | 释义文档版本 | `GET /data-intro/version` | `{"document","version"}`；支持 If-None-Match/304 |
@@ -53,7 +54,7 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 |---------|---------|------|
 | 趋势、折线、时序、曲线、变化、peak | `GET /data/timeseries` 或 `GET /jobs/{c}/{j}/stream` | "看看 172.0 最近 1 小时 CPU 变化" |
 | 导出、原始数据、记录、列表 | `GET /jobs/{c}/{j}/stream` | "导出 172.0 全部 CPU 数据" |
-| 是否存在、在哪个集群、有没有数据 | `GET /jobs/{c}/{j}/availability` | "172.0 有数据吗？" |
+| 是否存在、有没有数据、数据时间段 | `GET /jobs/{c}/{j}/availability` 或 `GET /jobs/{c}/{j}/coverage` | "172.0 有数据吗 / 哪段时间有数据？" |
 | 采集、触发、抓数据 | `POST /collect` | "触发 172.0 的数据采集" |
 | 字段、有哪些指标、口径 | `GET /data-intro` | "cpu 字段是什么口径？" |
 
@@ -65,9 +66,15 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 
 1. **Token 校验**：`GET [BASE_URL]/api/v2/agent/[TOKEN]/guide`
    - 200 text/plain → 有效；404 `agent token not found` → 不存在；410 → 已过期/撤销（停止，请用户重新提供）。
-2. **检查数据可用性**：`GET .../jobs/{cluster}/{job}/availability`。
+2. **检查数据覆盖区间**：`GET .../jobs/{cluster}/{job}/coverage` 返回窗口内有数据的 `from/to/count`（按采集器拆分）。
+   `availability` 只回答授权窗口内是否有命中：`exists=false` 可能是作业已结束或窗口不匹配，**不代表没有历史数据**，
+   此时不要轮询、不要 collect，改用 coverage 的有数据区间读历史。
 3. **有数据**：读取 `.../stream`，用窄 `from/to` 时间窗逐段消费 NDJSON；只有完整 EOF 且 `done.complete=true, truncated=false` 才可声称完整。
-4. **无数据**：`POST .../collect` 触发采集，然后每 10 秒轮询 availability，最多 5 分钟；仍无数据则如实报告可能原因（采集器未启用/作业未运行/时间窗不匹配/写入延迟），不要反复触发。
+   优先使用原始 `data.*` 字段（stream 默认 flatten=true），本地分析；快捷字段只是子集。
+4. **无数据**：
+   - 用户只读/仅分析历史：**不得** `POST /collect`；按 coverage 或用户给出的运行区间读历史，仍无则如实报告。
+   - 用户要求观测运行中作业的新数据：`POST .../collect`，每 10 秒轮询 availability，最多 5 分钟；仍无数据则如实报告可能原因
+     （采集器未启用/作业未运行/时间窗不匹配/写入延迟），不要反复触发。
 5. **输出**：把最终结果写入 `/tmp/tap-result.json`。
 
 ## 参数提取检查清单
@@ -107,6 +114,9 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 # 可用性（访问令牌面）
 curl -s "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/availability"
 
+# 数据覆盖区间（读取历史前先查，返回有数据的时间段）
+curl -s "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/coverage"
+
 # 流式读取（NDJSON 逐行）
 curl -N "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/stream?from=2026-05-10T08:00:00Z&to=2026-05-10T09:00:00Z&collector=cpumem"
 ```
@@ -122,6 +132,8 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 # Constraints（约束）
 
 - 只调用本手册列出的端点；集群名与作业号必须来自用户或已授权的调度器查询，不能猜测或遍历。
+- 用户声明只读/仅分析历史时**不得** `POST /collect`（写操作，会写入监控历史）。
+- 本地分析优先消费原始 `data.*` 字段（stream 默认 flatten=true）：原始记录含每进程/每文件/每连接明细，比快捷字段与前端变换口径更完整。
 - 原始数据不采样；整数不得转浮点。
 - 逐行消费流式响应，不整包缓冲。
 - 触发采集最多 2 并发；429 时按 `Retry-After` 退避，不放大并发补偿。
@@ -136,7 +148,7 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 | 403 | 无已授权 tag | 不属于你的用户组路由；不要重试 |
 | 404 | 令牌不存在（含已轮换）/作业不存在 | 停止重试，向用户核实 |
 | 410 | 令牌过期/撤销 | 停止，请用户重新提供凭证 |
-| 422 | 流参数校验失败（时间窗/collector） | 修正参数 |
+| 422 | 参数校验失败（时间窗/collector/max_records；compat JSON/stream/coverage 窗口与授权区间无交集或非法） | 修正参数；窗口无交集时先确定运行区间，不可重试 |
 | 429 | 采集并发超限 | 按 Retry-After 退避 |
 | 502 | 上游采集/查询失败 | 稍后重试；连续失败报告上游异常 |
 | 503/超时 | 网关维护或不可达 | 报告服务不可达，不要判定令牌非法 |
@@ -174,7 +186,9 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 ## 示例 2：检查数据并触发采集
 
 用户："172.0 有数据吗？没有就采集一下"
-**执行**：先 `GET .../jobs/<cluster>/172.0/availability`；`exists=false` 时 `POST .../collect`，轮询 availability 最多 5 分钟。
+**执行**：先 `GET .../jobs/<cluster>/172.0/coverage` 确定有数据的时间段；`exists=true` 直接按该区间读历史。
+`exists=false` 时再区分：用户只读则不得 collect，如实报告；用户要观测运行中作业的新数据才 `POST .../collect`，
+并轮询 availability 最多 5 分钟（作业已结束时不要轮询）。
 
 ## 示例 3：导出全量原始数据
 

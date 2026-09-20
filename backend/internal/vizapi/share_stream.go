@@ -146,7 +146,7 @@ func (h *shareHandler) jobStream(c *gin.Context) {
 
 	input, err := h.relayInput(c, fromTime, toTime)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
+		writeJobWindowError(c, err)
 		return
 	}
 	input.Collectors = selected
@@ -167,7 +167,7 @@ func (h *shareHandler) jobStream(c *gin.Context) {
 
 	aggregated, err := share.AggregateJobData(c.Request.Context(), h.relaySource, input)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream TAP query failed", "tap_message": err.Error()})
+		writeJobWindowError(c, err)
 		return
 	}
 

@@ -196,3 +196,32 @@ func TestBuildAgentGuideTrimsBaseTrailingSlash(t *testing.T) {
 		t.Fatal("出现双斜杠 URL")
 	}
 }
+
+// TestBuildAgentGuidePinsCoverageAndRawGuidance：批次 A 修复与 coverage/raw 指引，
+// 防止后续回退（availability 窗口口径、invalid window 不可重试、stop_reason、
+// 原始字段目录、只读不得 collect）。
+func TestBuildAgentGuidePinsCoverageAndRawGuidance(t *testing.T) {
+	text := BuildAgentGuide("https://public.example", "agent-token")
+	for _, want := range []string{
+		"/coverage",
+		"authorized_window",
+		"授权时间窗",
+		"does not overlap the authorized job window",
+		"不可重试",
+		"upstream_partial",
+		"exhausted",
+		"max_records",
+		"X-Request-Id",
+		"不得",
+		"原始记录",
+		"data.process_data[].pid",
+		"data.job_total.read_mean",
+		"data.job_latency.read_hist",
+		"gpu_index",
+		"op_id",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guide 缺少 %q", want)
+		}
+	}
+}

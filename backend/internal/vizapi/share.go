@@ -65,6 +65,8 @@ type shareHandler struct {
 	relaySource share.RelaySource
 	// availabilityCounter 是 availability 单次聚合接缝（生产为 ES terms 聚合）。
 	availabilityCounter share.AvailabilityCounter
+	// coverageCounter 是 coverage 单次 min/max 聚合接缝（生产为 ES terms + min/max）。
+	coverageCounter share.CoverageCounter
 	// admission 是 availability 的并发准入（限额同 Viz.StreamAdmission*）。
 	admission *detail.Admission
 	// mappings 供 relay/stream 的 condor tag 解析。
@@ -79,6 +81,7 @@ func newShareHandler(deps ShareDeps) *shareHandler {
 		mappings:            loadClusterMappings(deps.Config),
 		relaySource:         &share.QueryRelaySource{Query: deps.Query},
 		availabilityCounter: newESAvailabilityCounter(deps.Query, deps.ESManager, deps.Config),
+		coverageCounter:     newESCoverageCounter(deps.Query, deps.ESManager, deps.Config),
 		admission:           detail.NewAdmission(admissionLimits(deps.Config)),
 	}
 	return h
