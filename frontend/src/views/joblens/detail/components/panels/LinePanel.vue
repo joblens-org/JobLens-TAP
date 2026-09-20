@@ -21,6 +21,7 @@ import type { PanelConfig } from '@/api/joblens'
 import { ioSeriesKeys, metricUnitSuffix, resolveIoView, type MetricUnit } from '@/domain/ioPanels'
 import { scaleNullable } from '@/domain/detailProjection'
 import { buildPanelLineSeries, isPairedBand, splitPairedBand } from '@/domain/representation'
+import { linePanelLayout } from '@/domain/linePanelLayout'
 
 const props = defineProps<{
   panel: PanelConfig
@@ -203,7 +204,7 @@ const chartOption = computed<EChartsOption>(() => {
 
   return {
     color: CHART_DEFAULT_COLORS,
-    legend: { type: 'scroll', data: legendData },
+    ...linePanelLayout(legendData),
     xAxis: { type: 'category', data: xData, axisLabel: { hideOverlap: true, interval: Math.max(0, Math.ceil(xData.length / 6) - 1) } },
     yAxis: buildYAxis(suffix, hasNegativeSeries),
     tooltip: {
