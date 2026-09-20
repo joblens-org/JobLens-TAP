@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,10 @@ import (
 
 	"github.com/joblens/tap/internal/model"
 )
+
+// updateGolden 行为变更（如 IOPS 差分修复）后重建 frames 夹具：
+// go test ./internal/detail -run TestGoldenReplay -update
+var updateGolden = flag.Bool("update", false, "用当前实现重建 golden frames")
 
 type goldenCase struct {
 	Name        string `json:"name"`
@@ -79,6 +84,12 @@ func TestGoldenReplay(t *testing.T) {
 				t.Fatalf("DetailStream: %v", err)
 			}
 			got := parseFrames(t, frames)
+			if *updateGolden {
+				if err := os.WriteFile(filepath.Join(goldenDir(), name+".frames.ndjson"), frames, 0o644); err != nil {
+					t.Fatalf("update golden: %v", err)
+				}
+				return
+			}
 			if len(got) != len(expected) {
 				t.Fatalf("frame count: got %d want %d", len(got), len(expected))
 			}
