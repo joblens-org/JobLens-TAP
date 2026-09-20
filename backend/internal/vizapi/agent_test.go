@@ -22,7 +22,7 @@ type collectCall struct {
 // makeAgentToken 建一个 Agent Token（默认 dev-user / dev-group）。
 func makeAgentToken(env *shareFaceEnv, ttlHours int) string {
 	env.t.Helper()
-	row, err := env.st.UpsertAgentToken(context.Background(), "dev-user", []string{"dev-group"}, ttlHours)
+	row, err := env.st.UpsertAgentToken(context.Background(), "dev-user", []string{"dev-group"}, ttlHours, false)
 	if err != nil {
 		env.t.Fatalf("UpsertAgentToken: %v", err)
 	}

@@ -160,7 +160,7 @@ func (h *agentHandler) collect(c *gin.Context) {
 		return
 	}
 	groups := share.ParseUserGroups(row.UserGroups)
-	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: job.ClusterName, Username: row.Username, JobID: job.JobID, Groups: groups, LiveOnly: true})
+	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: job.ClusterName, Username: row.Username, JobID: job.JobID, Groups: groups, LiveOnly: true, IsAdmin: row.IsAdmin})
 	if err != nil {
 		if errors.Is(err, jobs.ErrJobNotVisible) {
 			abortDetail(c, http.StatusForbidden, "job is not visible")
@@ -185,7 +185,7 @@ func (h *agentHandler) collect(c *gin.Context) {
 		return
 	}
 
-	recorded := h.ensureMonitorRecord(c.Request.Context(), row, job, groups)
+	recorded := h.ensureMonitorRecord(c.Request.Context(), row, job, groups, scope)
 	c.JSON(http.StatusOK, gin.H{
 		"status":   "accepted",
 		"message":  defaultIfEmpty(result.Msg, "collection triggered"),
@@ -214,15 +214,24 @@ func (h *agentHandler) guide(c *gin.Context) {
 
 // ensureMonitorRecord 对齐 _ensure_monitor_record（agent.py:41-71）：
 // 幂等写入 token 用户的监控历史；失败不影响已成功的采集结果，仅返回 false。
-func (h *agentHandler) ensureMonitorRecord(ctx context.Context, row *store.AgentToken, job agentJob, groups []string) bool {
+// 管理员跨属主触发时 owner 记调度器返回的真实属主（Raw 的 "owner" 键），
+// 避免监控历史归属到代查管理员名下。
+func (h *agentHandler) ensureMonitorRecord(ctx context.Context, row *store.AgentToken, job agentJob, groups []string, scope *jobs.AuthorizedJobScope) bool {
 	if h.addMonitorRecord == nil {
 		return false
 	}
+	owner := row.Username
+	for _, raw := range scope.Jobs() {
+		if text, ok := raw["owner"].(string); ok && text != "" {
+			owner = text
+			break
+		}
+	}
 	_, err := h.addMonitorRecord(ctx, records.AddParams{
 		Username: row.Username,
-		IsAdmin:  false,
+		IsAdmin:  row.IsAdmin,
 		JobInfo: map[string]any{
-			"owner": row.Username,
+			"owner": owner,
 			"jobId": job.JobID,
 			// agent 无调度器信息，startTime/nodeIp 留空（nodeIp 由 service 兜底）。
 			"startTime":        "",
