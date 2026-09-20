@@ -201,6 +201,17 @@ func requireAdminCSRF(c *gin.Context, deps AuthDeps) bool {
 	if _, ok := requireAdmin(c, deps); !ok {
 		return false
 	}
+	return validateSessionCSRF(c, deps)
+}
+
+func requireSessionCSRF(c *gin.Context, deps AuthDeps) bool {
+	if mode := modeOf(deps); mode == "dev" || mode == "disabled" {
+		return true
+	}
+	return validateSessionCSRF(c, deps)
+}
+
+func validateSessionCSRF(c *gin.Context, deps AuthDeps) bool {
 	if deps.Auth == nil {
 		// 无 auth store 无法校验 CSRF：admin 写路径 fail-closed。
 		abortDetail(c, http.StatusForbidden, "CSRF validation failed")

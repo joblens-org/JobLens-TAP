@@ -165,7 +165,7 @@ func cookieUsername(c *gin.Context, deps AuthDeps) (string, *store.SessionUser, 
 // getAgentToken 对齐 get_agent_token_endpoint（share.py:117-126）：无记录 data=null，
 // Cache-Control: no-store。
 func (h *shareHandler) getAgentToken(c *gin.Context) {
-	username, _, ok := cookieUsername(c, h.authDeps)
+	username, user, ok := cookieUsername(c, h.authDeps)
 	if !ok {
 		return
 	}
@@ -175,6 +175,10 @@ func (h *shareHandler) getAgentToken(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	if row != nil && row.IsAdmin && (user == nil || !user.IsAdmin) {
+		abortDetail(c, http.StatusForbidden, "Admin privileges required")
+		return
+	}
 	WriteOK(c, share.AgentTokenViewFrom(row), nil)
 }
 
@@ -182,6 +186,9 @@ func (h *shareHandler) getAgentToken(c *gin.Context) {
 // user_groups 一律取服务端 session 用户快照，忽略请求体（防越权）。
 // 管理员身份同样取会话快照固化进令牌；撤权须撤销或轮换令牌。
 func (h *shareHandler) upsertAgentToken(c *gin.Context) {
+	if !requireSessionCSRF(c, h.authDeps) {
+		return
+	}
 	username, user, ok := cookieUsername(c, h.authDeps)
 	if !ok {
 		return
@@ -203,6 +210,9 @@ func (h *shareHandler) upsertAgentToken(c *gin.Context) {
 
 // revokeAgentToken 对齐 revoke_agent_token_endpoint（share.py:152-159）：ok(None)。
 func (h *shareHandler) revokeAgentToken(c *gin.Context) {
+	if !requireSessionCSRF(c, h.authDeps) {
+		return
+	}
 	username, _, ok := cookieUsername(c, h.authDeps)
 	if !ok {
 		return
