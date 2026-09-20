@@ -121,10 +121,16 @@ func (e *shareFaceEnv) do(method, path string, body any, headers map[string]stri
 	return rec
 }
 
-// createAgentToken 建访问令牌（测试用），返回 token 串。
+// createAgentToken 建访问令牌（测试用，固定用户 alice / 非管理员），返回 token 串。
 func (e *shareFaceEnv) createAgentToken(groups []string, ttlHours int) string {
 	e.t.Helper()
-	row, err := e.st.UpsertAgentToken(context.Background(), "alice", groups, ttlHours)
+	return e.createAgentTokenAs("alice", groups, ttlHours, false)
+}
+
+// createAgentTokenAs 以指定用户名与管理员快照建访问令牌（测试用）。
+func (e *shareFaceEnv) createAgentTokenAs(username string, groups []string, ttlHours int, isAdmin bool) string {
+	e.t.Helper()
+	row, err := e.st.UpsertAgentToken(context.Background(), username, groups, ttlHours, isAdmin)
 	if err != nil {
 		e.t.Fatalf("UpsertAgentToken: %v", err)
 	}
