@@ -92,7 +92,7 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const shareUrl = ref('')
-const introUrl = ref('')
+const guideUrl = ref('')
 const expiresAt = ref('')
 const copied = ref(false)
 const rotating = ref(false)
@@ -114,16 +114,14 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-/** 复制给 AI 的指令文本：只含稳定骨架（任务 + 链接 + 凭证提示），口径细节由链接文档实时承载 */
+/** 复制给 AI 的指令文本：只含任务、凭证提示与两个链接（流程与 stream 链接由 guide 承载） */
 const shareText = computed(() => {
   if (!shareUrl.value) return ''
   return (
     `Analyze the resource usage of this HTC/HPC job (JobLens monitoring data, read-only).\n` +
-    `Read the field-semantics doc first. Check availability, then consume the NDJSON stream incrementally in a narrow time window. Verify done.complete and truncated; missing done is a failure.\n` +
-    `Docs: ${introUrl.value}\n` +
-    `Stream: ${shareUrl.value}/stream\n` +
-    `Availability: ${shareUrl.value}/availability\n` +
-    `Legacy JSON (compatibility only): ${shareUrl.value}\n` +
+    `Read the guide at the URL below and follow it.\n` +
+    `Guide: ${guideUrl.value}\n` +
+    `Job: ${shareUrl.value}\n` +
     (expiresAt.value ? `Access token expires at ${expiresAt.value}. ` : '') +
     `Keep the links private.`
   )
@@ -141,7 +139,7 @@ async function loadShare(): Promise<void> {
   } catch (err) {
     if (version !== requestVersion) return
     shareUrl.value = ''
-    introUrl.value = ''
+    guideUrl.value = ''
     expiresAt.value = ''
     showError(err, 'Failed to build share link')
   } finally {
@@ -153,7 +151,7 @@ function applyToken(data: AgentTokenData | null): void {
   tokenExists.value = Boolean(data?.token)
   copied.value = false
   shareUrl.value = ''
-  introUrl.value = ''
+  guideUrl.value = ''
   expiresAt.value = ''
   if (!data?.token) {
     emptyHint.value = 'No access token yet. Create one to share this job.'
@@ -171,7 +169,7 @@ function applyToken(data: AgentTokenData | null): void {
   const cluster = encodeURIComponent(props.clusterName)
   const job = encodeURIComponent(String(props.jobId))
   shareUrl.value = `${apiBase.value}/agent/${data.token}/jobs/${cluster}/${job}`
-  introUrl.value = `${apiBase.value}/agent/${data.token}/data-intro`
+  guideUrl.value = `${apiBase.value}/agent/${data.token}/guide`
   expiresAt.value = data.expires_at
 }
 
