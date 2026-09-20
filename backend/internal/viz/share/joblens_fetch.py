@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -21,11 +22,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import HTTPException, HTTPResponse
 from pathlib import Path
+from collections.abc import Callable, Iterable, Iterator
 from typing import Final, TypeAlias, final
 
 Json: TypeAlias = str | int | float | bool | None | list["Json"] | dict[str, "Json"]
 Record: TypeAlias = dict[str, Json]
 MAX_BYTES: Final = 128 * 1024 * 1024
+MAX_FRAME_BYTES: Final = 16 * 1024 * 1024
 MAX_REQUESTS: Final = 128
 MAX_DEPTH: Final = 16
 MAX_SECONDS: Final = 120
@@ -45,7 +48,7 @@ class Arguments(argparse.Namespace):
     from_time: str = ""
     to_time: str = ""
     output: str = "/tmp/tap-result.json"
-    mode: str = "auto"
+    mode: str = "stream"
     collector: str = ""
 
 
@@ -100,10 +103,10 @@ def flag(value: Json) -> bool:
     return value
 
 
-def stream_result(raw: bytes) -> tuple[list[Record], bool]:
+def stream_result(lines: Iterable[bytes]) -> tuple[list[Record], bool]:
     records: list[Record] = []
     started = finished = truncated = False
-    for line in raw.splitlines():
+    for line in lines:
         if not line.strip():
             continue
         frame = decode(line)
@@ -133,10 +136,32 @@ def stream_result(raw: bytes) -> tuple[list[Record], bool]:
                     raise FetchError("流未完整结束")
                 finished = True
             case _:
-                raise FetchError("流报告错误或未知消息")
+                # 带帧类型便于排障（当前实现流内不产生 error 帧，见指南）。
+                raise FetchError(f"流报告错误或未知消息: type={frame.get('type')!r}")
     if not finished:
         raise FetchError("流缺少结束消息")
     return records, truncated
+
+
+def response_lines(response: HTTPResponse, account: Callable[[int], None]) -> Iterator[bytes]:
+    while True:
+        line = response.readline(MAX_FRAME_BYTES + 1)
+        account(len(line))
+        if len(line) > MAX_FRAME_BYTES:
+            raise FetchError("流单帧字节预算耗尽")
+        if not line:
+            if getattr(response, "length", None) not in (None, 0):
+                raise FetchError("HTTP 响应被提前截断")
+            return
+        yield line
+
+
+def record_key(row: Record) -> str:
+    normalized = dict(row)
+    value = row.get("time")
+    if isinstance(value, str):
+        normalized["time"] = instant(value).isoformat()
+    return json.dumps(normalized, sort_keys=True, ensure_ascii=False)
 
 
 @final
@@ -162,7 +187,12 @@ class Fetcher:
                         urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
             self.opener.add_handler(handler)
 
-    def request(self, window: tuple[datetime, datetime], stream: bool) -> bytes:
+    def account(self, size: int) -> None:
+        self.bytes += size
+        if self.bytes > MAX_BYTES or time.monotonic() >= self.deadline:
+            raise FetchError("采集下载字节或时间预算耗尽")
+
+    def request(self, window: tuple[datetime, datetime], stream: bool) -> Iterator[bytes]:
         if self.requests >= MAX_REQUESTS or time.monotonic() >= self.deadline:
             raise FetchError("采集请求或时间预算耗尽")
         query = {"from": window[0].isoformat().replace("+00:00", "Z"),
@@ -173,48 +203,48 @@ class Fetcher:
         self.requests += 1
         response: HTTPResponse = self.opener.open(url, timeout=min(30, self.deadline - time.monotonic()))
         with response:
-            chunks: list[bytes] = []
+            if stream:
+                yield from response_lines(response, self.account)
+                return
             while True:
-                if time.monotonic() >= self.deadline:
-                    raise FetchError("采集时间预算耗尽")
                 chunk = response.read1(65536)
+                self.account(len(chunk))
                 if not chunk:
                     if response.length not in (None, 0):
                         raise FetchError("HTTP 响应被提前截断")
                     break
-                self.bytes += len(chunk)
-                if self.bytes > MAX_BYTES:
-                    raise FetchError("采集字节预算耗尽")
-                chunks.append(chunk)
-        return b"".join(chunks)
+                yield chunk
 
-    def stream(self, window: tuple[datetime, datetime], depth: int = 0) -> list[Record]:
-        records, truncated = stream_result(self.request(window, True))
+    def stream(self, window: tuple[datetime, datetime], depth: int = 0) -> Iterator[Record]:
+        with contextlib.closing(self.request(window, True)) as lines:
+            records, truncated = stream_result(lines)
         if not truncated:
-            return records
+            yield from records
+            return
+        del records
         start, end = window
         middle = start + (end - start) / 2
         if depth >= MAX_DEPTH or middle <= start or middle >= end:
             raise FetchError("切窗预算耗尽，结果仍被截断")
-        left = self.stream((start, middle), depth + 1)
-        right = self.stream((middle, end), depth + 1)
         # 仅消除切分边界的完全相同记录，并保留同一窗口内的重复次数。
-        overlaps = Counter(json.dumps(row, sort_keys=True) for row in left if at_boundary(row, middle))
-        for row in right:
-            key = json.dumps(row, sort_keys=True)
+        overlaps: Counter[str] = Counter()
+        for row in self.stream((start, middle), depth + 1):
+            if at_boundary(row, middle):
+                overlaps[record_key(row)] += 1
+            yield row
+        for row in self.stream((middle, end), depth + 1):
+            key = record_key(row) if at_boundary(row, middle) else ""
             if at_boundary(row, middle) and overlaps[key] > 0:
                 overlaps[key] -= 1
             else:
-                left.append(row)
-        return left
+                yield row
 
-    def fetch(self, window: tuple[datetime, datetime]) -> Record:
+    def fetch(self, window: tuple[datetime, datetime]) -> Iterator[Record]:
         records: list[Record] = []
         truncated = True
         if self.args.mode == "auto":
-            payload = decode(self.request(window, False))
-            if payload.get("code", 0) != 0:
-                raise FetchError("服务返回错误")
+            payload = decode(b"".join(self.request(window, False)))
+            # 兼容 JSON 为裸 JSON（无 code 包裹），data 缺失即协议错误。
             data = json_object(payload.get("data"))
             records = record_list(data.get("records"))
             pagination = json_object(data.get("pagination"))
@@ -224,11 +254,10 @@ class Fetcher:
             if total < len(records) or (not truncated and total != len(records)):
                 raise FetchError("分页计数不一致")
         if truncated:
-            records = self.stream(window)
-        filtered: list[Json] = [row for row in records if not self.args.collector
-                               or row.get("collector") == self.args.collector]
-        return {"records": filtered, "pagination": {"total": len(filtered), "has_more": False,
-                "truncated": False, "pages_fetched": self.requests}}
+            records.clear()
+        for row in self.stream(window) if truncated else records:
+            if not self.args.collector or row.get("collector") == self.args.collector:
+                yield row
 
 
 def at_boundary(row: Record, middle: datetime) -> bool:
@@ -241,13 +270,22 @@ def at_boundary(row: Record, middle: datetime) -> bool:
         return False
 
 
-def write_atomic(path: Path, payload: Record) -> None:
+def write_atomic(path: Path, records: Iterable[Record], pages: Callable[[], int] = lambda: 0) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            _ = handle.write("\n")
+            handle.write('{"records":[')
+            total = 0
+            for row in records:
+                if total:
+                    handle.write(",")
+                json.dump(row, handle, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+                total += 1
+            handle.write('],"pagination":')
+            json.dump({"total": total, "has_more": False, "truncated": False,
+                       "pages_fetched": pages()}, handle)
+            handle.write("}\n")
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -258,14 +296,16 @@ def main() -> int:
     for name in ("cluster", "job", "from", "to"):
         _ = parser.add_argument("--" + name, dest=name + "_time" if name in ("from", "to") else name, required=True)
     _ = parser.add_argument("--output", default="/tmp/tap-result.json")
-    _ = parser.add_argument("--mode", choices=("auto", "stream"), default="auto")
+    _ = parser.add_argument("--mode", choices=("auto", "stream"), default="stream")
     _ = parser.add_argument("--collector", default="")
     args = parser.parse_args(namespace=Arguments())
     try:
         window = (instant(args.from_time), instant(args.to_time))
         if window[0] >= window[1]:
             raise FetchError("时间范围必须递增")
-        write_atomic(Path(args.output), Fetcher(args).fetch(window))
+        fetcher = Fetcher(args)
+        with contextlib.closing(fetcher.fetch(window)) as records:
+            write_atomic(Path(args.output), records, lambda: fetcher.requests)
     except (FetchError, OSError, ValueError, HTTPException, RecursionError):
         # 不输出异常正文、远端错误体或 traceback，其中可能含凭据 URL。
         print("joblens-fetch: 采集失败（配置、网络、协议或预算错误）；原结果未替换", file=sys.stderr)

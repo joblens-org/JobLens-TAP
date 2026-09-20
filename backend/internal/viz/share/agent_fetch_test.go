@@ -51,6 +51,7 @@ func TestAgentFetchScript_uses_compatibility_get_when_result_complete(t *testing
 	}
 	outputPath := filepath.Join(tempDir, "tap-result.json")
 	cmd := exec.Command(python, scriptPath,
+		"--mode", "auto",
 		"--cluster", "cluster-a",
 		"--job", "123.0",
 		"--from", "2026-09-20T00:00:00Z",
@@ -117,7 +118,7 @@ func TestAgentFetchScript_falls_back_to_stream_when_get_is_truncated(t *testing.
 	}))
 	defer server.Close()
 
-	outputPath := runEmbeddedFetcher(t, python, server.URL, "2026-09-20T00:00:00Z", "2026-09-20T01:00:00Z")
+	outputPath := runEmbeddedFetcher(t, python, server.URL, "2026-09-20T00:00:00Z", "2026-09-20T01:00:00Z", "--mode", "auto")
 
 	// When
 	raw, err := os.ReadFile(outputPath)
@@ -203,7 +204,7 @@ func TestAgentFetchScript_splits_time_window_when_stream_is_truncated(t *testing
 		t.Fatalf("result=%s", raw)
 	}
 	gotRequests := requests.snapshot()
-	if len(gotRequests) != 4 {
+	if len(gotRequests) != 3 {
 		t.Fatalf("requests=%v", gotRequests)
 	}
 	for _, fragment := range []string{
@@ -216,7 +217,7 @@ func TestAgentFetchScript_splits_time_window_when_stream_is_truncated(t *testing
 	}
 }
 
-func runEmbeddedFetcher(t *testing.T, python, baseURL, fromTime, toTime string) string {
+func runEmbeddedFetcher(t *testing.T, python, baseURL, fromTime, toTime string, extra ...string) string {
 	t.Helper()
 	tempDir := t.TempDir()
 	scriptPath := filepath.Join(tempDir, "joblens_fetch.py")
@@ -231,6 +232,7 @@ func runEmbeddedFetcher(t *testing.T, python, baseURL, fromTime, toTime string) 
 		"--to", toTime,
 		"--output", outputPath,
 	)
+	cmd.Args = append(cmd.Args, extra...)
 	cmd.Env = append(os.Environ(),
 		"JOBLENS_BASE_URL="+baseURL,
 		"JOBLENS_TOKEN=test-token",
