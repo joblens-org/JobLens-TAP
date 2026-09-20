@@ -84,10 +84,16 @@ function withTimeBrush(option: EChartsOption): EChartsOption {
       xAxisIndex: 0,
       brushMode: 'single',
       brushType: 'lineX',
+      // 显式限定为横向选择：ECharts brush 预处理器在未声明 brush.toolbox 时
+      // 会注入默认按钮 ['rect','polygon','keep','clear']，在图表右上角渲染
+      // 矩形/圈选/保持/清除四个图标。此处只需时间轴滑选，故声明为 lineX。
+      toolbox: ['lineX'],
       transformable: false,
       removeOnClick: true,
       brushStyle: { borderWidth: 1, color: 'rgba(64, 158, 255, 0.14)', borderColor: '#409eff' },
     },
+    // 隐藏 toolbox：滑选已由 takeGlobalCursor 程序化激活，无需展示任何图标。
+    toolbox: { show: false },
   }
 }
 
