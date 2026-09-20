@@ -246,6 +246,33 @@ func TestGuideReturnsTokenEmbeddedDocument(t *testing.T) {
 	}
 }
 
+// TestGuideETagRevalidation：guide 返回内容 ETag；带 If-None-Match 且命中时 304
+// 无正文（no-store 下客户端仍可自行保存正文做重验证）。
+func TestGuideETagRevalidation(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", nil)
+	token := makeAgentToken(env, 720)
+	path := "/api/v2/agent/" + token + "/guide"
+	first := env.do(http.MethodGet, path, nil, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("status=%d", first.Code)
+	}
+	etag := first.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("guide 缺少 ETag")
+	}
+	if strings.Contains(etag, token) {
+		t.Fatalf("ETag 不得包含令牌: %q", etag)
+	}
+	revalidated := env.do(http.MethodGet, path, nil, map[string]string{"If-None-Match": etag})
+	if revalidated.Code != http.StatusNotModified || revalidated.Body.Len() != 0 {
+		t.Fatalf("304 status=%d body=%q", revalidated.Code, revalidated.Body.String())
+	}
+	mismatched := env.do(http.MethodGet, path, nil, map[string]string{"If-None-Match": `"stale"`})
+	if mismatched.Code != http.StatusOK || mismatched.Body.Len() == 0 {
+		t.Fatalf("mismatch status=%d", mismatched.Code)
+	}
+}
+
 // TestSkillReturnsManualWithToken 验证 /skill 返回与代码同源的 TAP 手册，
 // 并内嵌令牌（故 no-store）。
 func TestSkillReturnsManualWithToken(t *testing.T) {

@@ -24,6 +24,8 @@ package vizapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -210,12 +212,27 @@ func (h *agentHandler) skill(c *gin.Context) {
 }
 
 // guide 对齐 agent_guide（agent.py:214-231）：正文有意回显 token，
-// 故设置 Cache-Control: no-store。
+// 故设置 Cache-Control: no-store；同时给出内容 ETag 供 If-None-Match 重验证
+// （指南约 40KB 且含脚本与字段口径，304 可省一次全量传输）。
 func (h *agentHandler) guide(c *gin.Context) {
 	token := c.Param("token")
 	baseURL := h.share.publicBaseURL(c)
+	text := share.BuildAgentGuide(baseURL, token)
+	etag := `"` + guideETag(text) + `"`
 	c.Header("Cache-Control", "no-store")
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(share.BuildAgentGuide(baseURL, token)))
+	c.Header("ETag", etag)
+	if c.GetHeader("If-None-Match") == etag {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(text))
+}
+
+// guideETag 是指南内容的短哈希（SHA-256 前 16 位十六进制，与 data-intro 版本同风格）：
+// 只用于重验证，不泄漏正文与令牌。
+func guideETag(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // ensureMonitorRecord 对齐 _ensure_monitor_record（agent.py:41-71）：
