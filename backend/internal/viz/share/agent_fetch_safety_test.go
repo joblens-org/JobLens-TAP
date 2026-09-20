@@ -28,7 +28,7 @@ func executeFetcher(t *testing.T, baseURL string, extra []string) fetchExecution
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("python3 不可用", err)
 	}
 	path := filepath.Join(t.TempDir(), "output.json")
 	if err := os.WriteFile(path, []byte("previous-output"), 0o600); err != nil {
