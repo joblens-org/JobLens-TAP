@@ -132,3 +132,43 @@ func TestAuthorizeJobLateResponseCannotReplaceNewInstance(t *testing.T) {
 		t.Fatalf("saved=%+v err=%v", saved, err)
 	}
 }
+
+func TestAuthorizeJobLateResponseKeepsSameInstanceVisible(t *testing.T) {
+	// Given：同一作业实例的较新授权已经落库，较旧请求随后才返回。
+	svc, req, _ := authorizationFixture(t)
+	req.Groups = []string{"ga"}
+	key := store.JobGrantKey{ClusterName: "canonical", Tag: "a", JobID: "1.0"}
+	submitted := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
+	newer := store.JobOwnershipGrant{
+		JobGrantKey: key,
+		Owner:       "alice",
+		SubmittedAt: submitted,
+		VerifiedUntil: time.Date(2026, 9, 20, 12, 0, 0,
+			100_000_000, time.UTC),
+	}
+	if err := svc.store.SaveJobOwnershipGrant(context.Background(), newer); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC) }
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: submitted.Format(time.RFC3339)}, nil
+	}
+
+	// When：旧响应完成授权。
+	scope, err := svc.AuthorizeJob(context.Background(), req)
+
+	// Then：同 owner、同提交时间代表同一实例，不应被误判为不可见；grant 保留较新验证时间。
+	if err != nil {
+		t.Fatalf("same instance should remain visible: %v", err)
+	}
+	if scope.Historical() || len(scope.Tags()) != 1 || scope.Tags()[0] != "a" {
+		t.Fatalf("scope=%+v tags=%v", scope, scope.Tags())
+	}
+	saved, err := svc.store.GetJobOwnershipGrant(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved == nil || !saved.VerifiedUntil.Equal(newer.VerifiedUntil) {
+		t.Fatalf("saved=%+v", saved)
+	}
+}

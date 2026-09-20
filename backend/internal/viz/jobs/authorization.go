@@ -71,9 +71,17 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			if s.store != nil {
 				if err := s.store.SaveJobOwnershipGrant(ctx, *grant); err != nil {
 					if errors.Is(err, store.ErrStaleJobObservation) {
-						return nil, ErrJobNotVisible
+						current, currentErr := s.store.GetJobOwnershipGrant(ctx, key)
+						if currentErr != nil {
+							return nil, currentErr
+						}
+						if current == nil || current.Owner != grant.Owner || !current.SubmittedAt.Equal(grant.SubmittedAt) {
+							return nil, ErrJobNotVisible
+						}
+						grant = current
+					} else {
+						return nil, err
 					}
-					return nil, err
 				}
 			}
 			if job.Owner != req.Username {
