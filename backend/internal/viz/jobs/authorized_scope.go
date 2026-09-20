@@ -34,6 +34,7 @@ type AuthorizedJobScope struct {
 	tags       []string
 	bounds     map[string]JobTimeBounds
 	jobs       []map[string]any
+	owners     []string
 	historical bool
 }
 
@@ -41,6 +42,7 @@ func (s *AuthorizedJobScope) Username() string                    { return s.use
 func (s *AuthorizedJobScope) JobID() string                       { return s.jobID }
 func (s *AuthorizedJobScope) ClusterName() string                 { return s.cluster.Name }
 func (s *AuthorizedJobScope) Tags() []string                      { return slices.Clone(s.tags) }
+func (s *AuthorizedJobScope) Owners() []string                    { return slices.Clone(s.owners) }
 func (s *AuthorizedJobScope) Historical() bool                    { return s.historical }
 func (s *AuthorizedJobScope) TagBounds() map[string]JobTimeBounds { return maps.Clone(s.bounds) }
 func (s *AuthorizedJobScope) ResolvedCluster() *ResolvedCluster {

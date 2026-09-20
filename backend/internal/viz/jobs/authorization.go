@@ -126,6 +126,9 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			}
 		}
 		scope.tags = append(scope.tags, tag)
+		if !slices.Contains(scope.owners, grant.Owner) {
+			scope.owners = append(scope.owners, grant.Owner)
+		}
 		scope.bounds[tag] = JobTimeBounds{SubmittedAt: grant.SubmittedAt, VerifiedUntil: grant.VerifiedUntil}
 	}
 	if len(scope.tags) == 0 {

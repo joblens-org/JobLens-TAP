@@ -243,28 +243,26 @@ func (h *agentHandler) ensureMonitorRecord(ctx context.Context, row *store.Agent
 	if h.addMonitorRecord == nil {
 		return false
 	}
-	owner := row.Username
-	for _, raw := range scope.Jobs() {
-		if text, ok := raw["owner"].(string); ok && text != "" {
-			owner = text
-			break
+	for _, owner := range scope.Owners() {
+		_, err := h.addMonitorRecord(ctx, records.AddParams{
+			Username: row.Username,
+			IsAdmin:  row.IsAdmin,
+			JobInfo: map[string]any{
+				"owner": owner,
+				"jobId": job.JobID,
+				// agent 无调度器信息，startTime/nodeIp 留空（nodeIp 由 service 兜底）。
+				"startTime":        "",
+				"monitorStartTime": monitorStartTime(h.now()),
+			},
+			TgtUsername:    owner,
+			ClusterName:    job.ClusterName,
+			UserGroupsList: groups,
+		})
+		if err != nil {
+			return false
 		}
 	}
-	_, err := h.addMonitorRecord(ctx, records.AddParams{
-		Username: row.Username,
-		IsAdmin:  row.IsAdmin,
-		JobInfo: map[string]any{
-			"owner": owner,
-			"jobId": job.JobID,
-			// agent 无调度器信息，startTime/nodeIp 留空（nodeIp 由 service 兜底）。
-			"startTime":        "",
-			"monitorStartTime": monitorStartTime(h.now()),
-		},
-		TgtUsername:    "",
-		ClusterName:    job.ClusterName,
-		UserGroupsList: groups,
-	})
-	return err == nil
+	return true
 }
 
 // validateAgentJobBody 校验 {cluster_name, job_id} 请求体（对齐 agent.py:102-114）。
