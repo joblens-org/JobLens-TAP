@@ -61,6 +61,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateRecordColumns(); err != nil {
 		return err
 	}
+	if err := s.migrateAgentTokenAdminColumn(); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
@@ -108,6 +111,41 @@ func (s *Store) migrateRecordColumns() error {
 		if _, err := s.db.Exec(`ALTER TABLE job_monitor_records ADD COLUMN user_groups TEXT DEFAULT ''`); err != nil {
 			return fmt.Errorf("migrate user_groups: %w", err)
 		}
+	}
+	return nil
+}
+
+// migrateAgentTokenAdminColumn 旧库 agent_tokens 缺 is_admin 列时 ALTER 补齐，
+// 旧行默认 0（非管理员）；表不存在（全新库）时由 schema.sql 建全量列。
+func (s *Store) migrateAgentTokenAdminColumn() error {
+	rows, err := s.db.Query(`PRAGMA table_info(agent_tokens)`)
+	if err != nil {
+		return fmt.Errorf("read table_info: %w", err)
+	}
+	defer rows.Close()
+	hasAdmin := false
+	colCount := 0
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		colCount++
+		if name == "is_admin" {
+			hasAdmin = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if colCount == 0 || hasAdmin {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE agent_tokens ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`); err != nil {
+		return fmt.Errorf("migrate is_admin: %w", err)
 	}
 	return nil
 }

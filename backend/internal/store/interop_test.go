@@ -109,7 +109,7 @@ func TestGoWrittenDB_roundTrip(t *testing.T) {
 	})
 
 	// 多元素 + 中文组名：覆盖 canonical 编码的跨端契约（Python 侧复用验证见报告）
-	agent, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 24)
+	agent, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}

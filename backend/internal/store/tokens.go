@@ -18,18 +18,19 @@ type AgentToken struct {
 	Username    string
 	Token       string
 	UserGroups  string
+	IsAdmin     bool
 	CreatedAt   string
 	ExpiresAt   string
 	Revoked     bool
 	LastUsedAt  sql.NullString
 }
 
-const agentTokenColumns = `username, token, user_groups, created_at, expires_at,
+const agentTokenColumns = `username, token, user_groups, is_admin, created_at, expires_at,
 	revoked, last_used_at`
 
 func scanAgentToken(row scanner) (*AgentToken, error) {
 	var t AgentToken
-	err := row.Scan(&t.Username, &t.Token, &t.UserGroups, &t.CreatedAt,
+	err := row.Scan(&t.Username, &t.Token, &t.UserGroups, &t.IsAdmin, &t.CreatedAt,
 		&t.ExpiresAt, &t.Revoked, &t.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -41,8 +42,9 @@ func scanAgentToken(row scanner) (*AgentToken, error) {
 }
 
 // UpsertAgentToken 对照 Python upsert_agent_token：存在则轮换 token、更新
-// groups 与有效期并清撤销位，否则插入。
-func (s *Store) UpsertAgentToken(ctx context.Context, username string, userGroups []string, ttlHours int) (*AgentToken, error) {
+// groups 与有效期并清撤销位，否则插入。isAdmin 为创建/轮换时会话的
+// 管理员快照，数据面按快照放行，撤权须撤销或轮换令牌。
+func (s *Store) UpsertAgentToken(ctx context.Context, username string, userGroups []string, ttlHours int, isAdmin bool) (*AgentToken, error) {
 	canonical := canonicalUserGroups(userGroups)
 	now := s.now()
 	nowISO := pythonISO(now)
@@ -50,6 +52,10 @@ func (s *Store) UpsertAgentToken(ctx context.Context, username string, userGroup
 	token, err := tokenURLSafe(32)
 	if err != nil {
 		return nil, err
+	}
+	adminFlag := 0
+	if isAdmin {
+		adminFlag = 1
 	}
 	err = s.immTx(ctx, func(conn *sql.Conn) error {
 		var exists bool
@@ -59,16 +65,16 @@ func (s *Store) UpsertAgentToken(ctx context.Context, username string, userGroup
 				return err
 			}
 			_, err := conn.ExecContext(ctx, `
-				INSERT INTO agent_tokens (username, token, user_groups, created_at, expires_at)
-				VALUES (?, ?, ?, ?, ?)`,
-				username, token, canonical, nowISO, expiresISO)
+				INSERT INTO agent_tokens (username, token, user_groups, is_admin, created_at, expires_at)
+				VALUES (?, ?, ?, ?, ?, ?)`,
+				username, token, canonical, adminFlag, nowISO, expiresISO)
 			return err
 		}
 		_, err := conn.ExecContext(ctx, `
 			UPDATE agent_tokens
-			SET token = ?, user_groups = ?, created_at = ?, expires_at = ?, revoked = 0
+			SET token = ?, user_groups = ?, is_admin = ?, created_at = ?, expires_at = ?, revoked = 0
 			WHERE username = ?`,
-			token, canonical, nowISO, expiresISO, username)
+			token, canonical, adminFlag, nowISO, expiresISO, username)
 		return err
 	})
 	if err != nil {

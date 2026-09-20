@@ -240,7 +240,7 @@ func TestAgentToken_multiGroupNonASCII_writtenAsPythonCanonical(t *testing.T) {
 	// Given/When: 多元素 + 中文组名创建 agent token
 	s := mustOpenTemp(t)
 	ctx := context.Background()
-	at, err := s.UpsertAgentToken(ctx, "alice", []string{"g1", "g0", "中文组"}, 24)
+	at, err := s.UpsertAgentToken(ctx, "alice", []string{"g1", "g0", "中文组"}, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestAgentToken_multiGroupNonASCII_writtenAsPythonCanonical(t *testing.T) {
 func TestUpsertAgentToken_rotatesTokenAndClearsRevoke(t *testing.T) {
 	s := mustOpenTemp(t)
 	ctx := context.Background()
-	t1, err := s.UpsertAgentToken(ctx, "bob", []string{"g1", "g1"}, 24)
+	t1, err := s.UpsertAgentToken(ctx, "bob", []string{"g1", "g1"}, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestUpsertAgentToken_rotatesTokenAndClearsRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	// When: 再次 upsert
-	t2, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 48)
+	t2, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 48, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestUpsertAgentToken_rotatesTokenAndClearsRevoke(t *testing.T) {
 func TestAgentToken_getTouchRevoke(t *testing.T) {
 	s := mustOpenTemp(t)
 	ctx := context.Background()
-	created, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 24)
+	created, err := s.UpsertAgentToken(ctx, "bob", []string{"g1"}, 24, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,6 +314,77 @@ func TestAgentToken_getTouchRevoke(t *testing.T) {
 	got, err := s.GetAgentToken(ctx, "nobody")
 	if err != nil || got != nil {
 		t.Fatalf("expected nil: %v %+v", err, got)
+	}
+}
+
+func TestUpsertAgentToken_persistsAdminSnapshot(t *testing.T) {
+	s := mustOpenTemp(t)
+	ctx := context.Background()
+	// 管理员快照写入后，按 username / token 两种途径均可读回。
+	at, err := s.UpsertAgentToken(ctx, "root", []string{"g1"}, 24, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !at.IsAdmin {
+		t.Fatal("at.IsAdmin want=true")
+	}
+	byToken, err := s.GetAgentTokenByToken(ctx, at.Token)
+	if err != nil || byToken == nil || !byToken.IsAdmin {
+		t.Fatalf("byToken: %v %+v", err, byToken)
+	}
+	// 轮换为普通用户后快照随之更新（旧 token 失效由唯一性保证）。
+	at2, err := s.UpsertAgentToken(ctx, "root", []string{"g1"}, 24, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at2.IsAdmin {
+		t.Fatal("at2.IsAdmin want=false")
+	}
+	if at2.Token == at.Token {
+		t.Fatal("token should rotate")
+	}
+}
+
+func TestOpen_migratesAgentTokenAdminColumn(t *testing.T) {
+	// Given: 旧库 agent_tokens 无 is_admin 列且已有数据。
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE agent_tokens (
+		username TEXT PRIMARY KEY,
+		token TEXT NOT NULL UNIQUE,
+		user_groups TEXT NOT NULL DEFAULT '[]',
+		created_at TEXT NOT NULL,
+		expires_at TEXT NOT NULL,
+		revoked INTEGER NOT NULL DEFAULT 0,
+		last_used_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_tokens (username, token, user_groups, created_at, expires_at)
+		VALUES ('legacy', 'tok', '[]', '2026-01-01T00:00:00Z', '2030-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// When: 重新 Open 触发列迁移。
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	// Then: 旧令牌默认非管理员（安全默认），迁移后列可继续读写。
+	legacy, err := s.GetAgentToken(context.Background(), "legacy")
+	if err != nil || legacy == nil || legacy.Token != "tok" {
+		t.Fatalf("legacy: %v %+v", err, legacy)
+	}
+	if legacy.IsAdmin {
+		t.Fatal("旧令牌 is_admin 应默认 0")
+	}
+	if _, err := s.UpsertAgentToken(context.Background(), "legacy", []string{"g"}, 1, true); err != nil {
+		t.Fatalf("迁移后 upsert: %v", err)
 	}
 }
 
