@@ -67,14 +67,14 @@ curl -sS -G "http://<TAP>/data/raw/stream" \
 
 # 2) 两侧回放（同一 spec / 同一捕获帧）
 cd backend && go run ./cmd/detail-replay -spec /tmp/realdiff/spec.json -out /tmp/realdiff/go.ndjson
-cd legacy  && python3 -m backend.tools.replay_detail_stream replay \
+cd /tmp/joblens-python-reference/legacy && python3 -m backend.tools.replay_detail_stream replay \
   --spec /tmp/realdiff/spec.json --out /tmp/realdiff/py.ndjson
 
 # 3) 比对
-cd legacy && python3 -m backend.tools.replay_detail_stream compare-semantic \
+cd /tmp/joblens-python-reference/legacy && python3 -m backend.tools.replay_detail_stream compare-semantic \
   --go /tmp/realdiff/go.ndjson --py /tmp/realdiff/py.ndjson
 # 严格逐帧（批次边界也一致时）
-cd legacy && python3 -m backend.tools.replay_detail_stream compare \
+cd /tmp/joblens-python-reference/legacy && python3 -m backend.tools.replay_detail_stream compare \
   --go /tmp/realdiff/go.ndjson --py /tmp/realdiff/py.ndjson
 ```
 

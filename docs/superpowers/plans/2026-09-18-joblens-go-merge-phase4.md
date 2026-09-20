@@ -14,7 +14,7 @@
 - Phase 1（基础层）、Phase 2（detail 管线 + golden 26/26 + 真机对拍）、Phase 3（业务端点 + 路径合并 + 单体装配）全部落地。
 - 提交：T1 `00a9edb`、T2 `ed908ee`、T3 `563906b`、T4 `846bad5`、T5 `b310d0b`、T6 `14926ea`、T7 `7490811`、T8 `ac05c62`、T9 `a168c05`、T10 `8626183`、T11 `539944f`+`1752b8b`、T12.1 `e51cf5b`。
 - 交付物：`cmd/joblens` 单进程 = TAP 数据面（与 `cmd/server` 逐条镜像，零改动）+ 前端面 46 端点 + Agent 面 + auth 13 路由 + 可选 Grafana 适配（`JOBLENS_GRAFANA_ENABLED` 默认关）。
-- 部署现状：CI 三条测试线（`test-go` / `test-python` / `test-frontend`）+ 两个镜像（`build-backend-image` → `legacy/backend/Dockerfile`，即 Python；`build-frontend-image`）+ `trigger-deploy-pipeline`（main 触发部署项目）；`docker-compose.yml` 过渡期后端仍为 Python 镜像；前端经 `nginx/container.conf` 代理到 `joblens-backend:8000`。
+- 历史部署起点：CI 曾以 Python 镜像承载 visualization 后端；Phase 5 已切换 Go 单体并退役主线 Python 源码，最终状态见 `docs/status/legacy-retirement.md`。
 - `cmd/joblens` 监听 `TAP_PORT`（默认 `8080`，`internal/config/config.go:15`）；`legacy` 监听 `PORT`（默认 8000）。
 
 **红线**
@@ -309,7 +309,7 @@ go run ./cmd/difftest \
 > Phase 5（主计划 §10）删除 `cmd/tap`、`legacy/backend/`、过渡开关。Phase 4 只**准备**：清点引用、确定转档策略、确保 Go 已接管。**本 Task 不执行删除。**
 
 - [ ] **Step 11.1**：CI `test-python` 转档策略：`legacy/` 退役后从 `.gitlab-ci.yml` 移除 `test-python`；或提前将其从「基线门禁」降为「历史基线」（**待确认**）。当前 `test-python` 在 `legacy/` 下跑 pytest（`.gitlab-ci.yml` 第 27–33 行）。
-- [ ] **Step 11.2**：legacy 引用清理清单（Phase 5 执行，本阶段只清点）：`build-backend-image`（`-f legacy/backend/Dockerfile`）、`docker-compose.yml`（`dockerfile: legacy/backend/Dockerfile`）、README（Python 镜像/命令）、`backend/AGENTS.md`、`backend/deployments/*`、difftest 基线脚本。逐项确认 Go 接管路径。
+- [x] **Step 11.2**：legacy 运行引用已清理；历史源码、回放与生成工具按固定提交恢复，见 `docs/status/legacy-retirement.md`。
 - [ ] **Step 11.3**：`cmd/tap` / `cmd/server` 退役：确认 `cmd/joblens` 已接管 TAP 数据面（Task 8），且第三方无独立调用 `cmd/server` 的残留（**管理栈拓扑待确认**）。
 - [ ] **Step 11.4**：文档更新清单：README（后端镜像来源、构建命令）、`backend/AGENTS.md`（入口/CI）、`docker-compose.yml`、`nginx/`、`docs/contracts/`（如白名单有变更）。
 - [ ] **Step 11.5**：验收：退役前置清单全部满足且记录归档；不存在「删 legacy 后无 Go 替代」的引用。

@@ -218,7 +218,7 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | HTTP 出口集成契约 | 请求/响应头/错误形状 | backend/tests/test_stream_integration_contract.py |
 | v1 基线 fixtures（additive 注入源） | v1 兼容回归 | backend/tests/fixtures/detail_v1/*.ndjson |
 
-运行：`cd legacy && python3 -m pytest backend/tests/test_detail_protocol_v2.py -q`（本次执行 8 passed，2026-09-18）。
+历史运行记录：退役前曾在 Python 快照执行该测试并得到 8 passed（2026-09-18）；源码恢复见 `docs/status/legacy-retirement.md`。
 
 ## 12. 上游快照粒度决策（Phase 2 Task 6 增补，2026-09-18）
 
@@ -237,4 +237,3 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | 待补验证 | 真实 ES 的 routing 空/单值性能对比（分片裁剪影响）与 ≥2 tag 生产作业对拍 → Phase 2 Task 12 | — |
 
 **对外行为不变**：本节仅约束上游数据获取方式；NDJSON 帧、`done` 汇总（returned 求和/complete 取与/failed_clusters 并集）、错误码与白名单均不变。
-
