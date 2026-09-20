@@ -1,13 +1,12 @@
----
-name: joblens-agent-data
-description: >
-  当用户需要查询计算集群 Job 的 CPU/内存/IO/网络等采集指标时使用。
-  支持按 JobID 触发采集、读取时序与流式数据、检查数据可用性。
-  触发关键词：JobID（如 172.0）、集群名、CPU、内存、IO、指标查询、时序数据。
-metadata:
-  audience: users
-  api-version: v2
----
+# JobLens Agent 通用使用手册
+
+本文不指定 skill 格式或安装目录。Agent 可在用户同意后按自身平台添加复用能力。
+JobLens 发布兼容基线为 `ver-0.3.3@e4239564`。
+自动拉取脚本与依赖预检方法见 `GET [BASE_URL]/api/v2/agent/[TOKEN]/guide`：
+保存其中 `joblens-fetch.py` 代码块后使用 Python 3.11+ 执行，默认先 GET，超量自动转 stream，
+stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/tap-result.json`。
+脚本仅用标准库；扩展需要第三方包时，先在执行脚本的同一 Python 环境检查导入，
+缺失则在隔离环境安装明确依赖并重新检查，再运行。不得修改系统 Python 或猜测依赖包名。
 
 # Identity（身份）
 
@@ -31,7 +30,7 @@ metadata:
 |------|-----------|------|
 | 触发采集 | `POST /collect` | body `{"cluster_name":"<cluster>","job_id":"<job>"}` |
 | 数据可用性 | `GET /jobs/{cluster}/{job}/availability` | 返回 `exists/count/job_id/cluster_name` |
-| 读取数据（流式，推荐） | `GET /jobs/{cluster}/{job}/stream?from=&to=&collector=&fields=` | NDJSON：meta/records/done/error |
+| 读取数据（流式，推荐） | `GET /jobs/{cluster}/{job}/stream?from=&to=&collector=` | NDJSON：meta/records/done/error；`fields` 当前不做投影 |
 | 读取数据（兼容 JSON） | `GET /jobs/{cluster}/{job}?from=&to=` | `records` + `pagination` |
 | 完整字段释义 | `GET /data-intro` | 采集器口径与字段语义（含版本） |
 | 释义文档版本 | `GET /data-intro/version` | `{"document","version"}`；支持 If-None-Match/304 |
@@ -78,7 +77,8 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 - `metric`：采集器别名，逗号分隔：`cpu,mem,name,io_bytes,metadata_ops` 等。
 - `interval`：`10s` / `1m` / `5m` / `1h`。
 - `from`/`to`：ISO8601；`from` 必须与 `to` 成对出现（stream 与兼容 JSON 接口）。
-- `collector`/`fields`：按需限定采集器与字段（stream 接口）。
+- `collector`：stream 采集器筛选，逗号分隔；可用值 `cpumem,net,gpu,new_io_usage,fs_metadata`，省略表示全部。
+- `fields`：stream 当前不做字段投影，省略即可；记录载荷位于 `fields` 对象的带点 `data.*` 键。
 
 ## GET /data/timeseries 参数
 
@@ -108,7 +108,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 curl -s "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/availability"
 
 # 流式读取（NDJSON 逐行）
-curl -N "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/stream?from=2026-05-10T08:00:00Z&to=2026-05-10T09:00:00Z&collector=cpumem&fields=cpu,mem"
+curl -N "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/stream?from=2026-05-10T08:00:00Z&to=2026-05-10T09:00:00Z&collector=cpumem"
 ```
 
 提取并落盘：
@@ -160,6 +160,7 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 | 时间 | `time` | `@timestamp` | date |
 
 完整口径（单位、误差边界、采集方法）见 `GET .../data-intro`；字段存在性取决于部署启用的采集器。
+`net` 没有 metric 别名；读取网络原始记录使用 Agent stream 的 `collector=net`。
 
 ---
 
@@ -178,5 +179,5 @@ curl -s "... | jq '.data' > /tmp/tap-result.json
 ## 示例 3：导出全量原始数据
 
 用户："导出 172.0 这个月所有 CPU 数据"
-**执行**：`GET .../jobs/<cluster>/172.0/stream?from=<月初>&to=<now>&collector=cpumem&fields=cpu`，
+**执行**：`GET .../jobs/<cluster>/172.0/stream?from=<月初>&to=<now>&collector=cpumem`，
 按时间窗切段流式消费并落盘；`done.truncated=true` 时说明截断并缩窗重试。
