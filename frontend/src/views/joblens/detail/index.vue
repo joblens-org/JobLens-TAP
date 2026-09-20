@@ -272,6 +272,7 @@ async function refreshMonitorInfo(jobid: string | number | null = jobInfo.jobId)
   const data: JobIsMonitoredData = {
     jobId: String(jobid),
     cluster_name: clusterName,
+    ...(tgtUsername ? { target_username: tgtUsername } : {}),
   }
   if (heJobRealGroup.value) {
     data.user_groups = [heJobRealGroup.value]
@@ -400,6 +401,7 @@ async function ensureCollection(): Promise<void> {
     const opt: JobOptData = {
       cluster_name: clusterName,
       jobId: String(jobInfo.jobId),
+      ...(tgtUsername ? { target_username: tgtUsername } : {}),
       ...(groups ? { user_groups: groups } : {}),
     }
     void joblensJobOpt(opt).catch(() => {

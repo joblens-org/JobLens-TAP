@@ -159,6 +159,7 @@ async function collect(): Promise<void> {
     const res: any = await joblensJobOpt({
       cluster_name: clusterName,
       jobId,
+      ...(tgtUsername ? { target_username: tgtUsername } : {}),
       ...(realGroup ? { user_groups: [realGroup] } : {}),
     })
     if (res.status === '200' && res.data?.status !== 'failed') {

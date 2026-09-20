@@ -102,6 +102,7 @@ export interface UserGroupInfo {
 export interface JobOptData {
   cluster_name: string
   jobId: string
+  target_username?: string
   user_groups?: string[]
 }
 
@@ -158,6 +159,7 @@ export interface JobMonitorDataResponse {
 export interface JobIsMonitoredData {
   jobId: string
   cluster_name?: string
+  target_username?: string
   user_groups?: string[]
 }
 
