@@ -80,18 +80,25 @@ func (h *shareHandler) relayInput(c *gin.Context, fromTime, toTime string) (shar
 	if scope == nil {
 		return share.RelayInput{}, errors.New("authorized scope missing")
 	}
-	from, to, err := scope.ClampWindow(fromTime, toTime)
+	windows, err := scope.TagWindows(fromTime, toTime)
 	if err != nil {
 		return share.RelayInput{}, err
 	}
+	refs := make([]string, 0, len(windows))
+	byRef := make(map[string]share.CoverageWindow, len(windows))
+	for _, window := range windows {
+		refs = append(refs, window.ClusterRef)
+		byRef[window.ClusterRef] = share.CoverageWindow{From: window.From, To: window.To}
+	}
 	return share.RelayInput{
+		Windows:        byRef,
 		ClusterName:    scope.ClusterName(),
 		ClusterType:    scope.ResolvedCluster().Type,
-		AuthorizedRefs: scope.ClusterRefs(),
+		AuthorizedRefs: refs,
 		Tags:           scope.Tags(),
 		JobID:          scope.JobID(),
-		FromTime:       from,
-		ToTime:         to,
+		FromTime:       windows[0].From,
+		ToTime:         windows[0].To,
 		Collectors:     append([]string(nil), collectors.PluginOrder...),
 	}, nil
 }

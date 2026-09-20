@@ -178,6 +178,7 @@ type RelaySource interface {
 
 // RelayInput 是单次聚合的输入（集群路由已由调用方解析为 tags）。
 type RelayInput struct {
+	Windows map[string]CoverageWindow
 	// AuthorizedRefs 非 nil 时是授权服务给出的精确引用，禁止重新展开 tag；空切片表示无查询范围。
 	AuthorizedRefs []string
 	// ClusterName 为真实集群名（Manager 元数据 Name）。
@@ -295,15 +296,23 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 	}
 
 	for _, clusterRef := range ClusterRefs(in) {
+		from, to := in.FromTime, in.ToTime
+		if in.Windows != nil {
+			window, ok := in.Windows[clusterRef]
+			if !ok {
+				return nil, errors.New("authorized tag window missing")
+			}
+			from, to = window.From, window.To
+		}
 		specs := make([]service.BranchSpec, 0, len(in.Collectors))
 		for _, collector := range in.Collectors {
 			specs = append(specs, service.BranchSpec{
 				BranchID:  collector,
 				Collector: collector,
 				Job:       in.JobID,
-				From:      in.FromTime,
-				To:        in.ToTime,
-				FullRange: fullRange,
+				From:      from,
+				To:        to,
+				FullRange: fullRange && in.Windows == nil,
 				// 对齐 legacy /data/raw 默认 flatten=true；共享 PIT 层按此产出记录。
 				Flatten: true,
 			})

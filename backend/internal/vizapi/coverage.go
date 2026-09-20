@@ -66,7 +66,7 @@ func (h *shareHandler) jobCoverage(c *gin.Context) {
 		abortDetail(c, http.StatusForbidden, "no authorized tags")
 		return
 	}
-	from, to, err := scope.ClampWindow(fromTime, toTime)
+	windows, err := scope.TagWindows(fromTime, toTime)
 	if err != nil {
 		// 请求窗口与授权区间无交集（或 from/to 无法解析）：不是上游故障，重试无意义。
 		writeJobWindowError(c, err)
@@ -94,8 +94,11 @@ func (h *shareHandler) jobCoverage(c *gin.Context) {
 	defer cancel()
 
 	merged := map[string]share.CollectorCoverage{}
-	for _, ref := range clusterRefs {
-		coverages, err := h.coverageCounter.CoverageByCollector(ctx, ref, jobID, from, to, collectors.PluginOrder)
+	from, to := windows[0].From, windows[0].To
+	for _, window := range windows {
+		from = *earlier(&from, &window.From)
+		to = *later(&to, &window.To)
+		coverages, err := h.coverageCounter.CoverageByCollector(ctx, window.ClusterRef, jobID, window.From, window.To, collectors.PluginOrder)
 		if err != nil {
 			abortDetail(c, http.StatusBadGateway, "coverage upstream failed")
 			return

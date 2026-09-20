@@ -50,7 +50,7 @@ func (h *shareHandler) jobAvailability(c *gin.Context) {
 		abortDetail(c, http.StatusForbidden, "no authorized tags")
 		return
 	}
-	from, to, err := scope.ClampWindow("", "")
+	windows, err := scope.TagWindows("", "")
 	if err != nil {
 		abortDetail(c, http.StatusForbidden, "no authorized time window")
 		return
@@ -83,8 +83,8 @@ func (h *shareHandler) jobAvailability(c *gin.Context) {
 	defer cancel()
 
 	count := 0
-	for _, ref := range clusterNames {
-		counts, err := counter.CountWindow(ctx, availabilityWindow{ClusterRef: ref, JobID: jobID, From: from, To: to, Collectors: collectors.PluginOrder})
+	for _, window := range windows {
+		counts, err := counter.CountWindow(ctx, availabilityWindow{ClusterRef: window.ClusterRef, JobID: jobID, From: window.From, To: window.To, Collectors: collectors.PluginOrder})
 		if err != nil {
 			abortDetail(c, http.StatusBadGateway, "availability upstream failed")
 			return
