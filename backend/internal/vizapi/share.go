@@ -177,16 +177,19 @@ func (h *shareHandler) getAgentToken(c *gin.Context) {
 
 // upsertAgentToken 对齐 upsert_agent_token_endpoint（share.py:129-149）：
 // user_groups 一律取服务端 session 用户快照，忽略请求体（防越权）。
+// 管理员身份同样取会话快照固化进令牌；撤权须撤销或轮换令牌。
 func (h *shareHandler) upsertAgentToken(c *gin.Context) {
 	username, user, ok := cookieUsername(c, h.authDeps)
 	if !ok {
 		return
 	}
 	sessionGroups := []string{}
+	isAdmin := false
 	if user != nil {
 		sessionGroups = user.Groups
+		isAdmin = user.IsAdmin
 	}
-	row, err := h.deps.Store.UpsertAgentToken(c.Request.Context(), username, sessionGroups, h.agentTokenTTLHours())
+	row, err := h.deps.Store.UpsertAgentToken(c.Request.Context(), username, sessionGroups, h.agentTokenTTLHours(), isAdmin)
 	if err != nil {
 		abortDetail(c, http.StatusInternalServerError, "internal error")
 		return

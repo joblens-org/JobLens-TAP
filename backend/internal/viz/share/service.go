@@ -79,6 +79,7 @@ type AgentTokenView struct {
 	Username   string `json:"username"`
 	Token      string `json:"token"`
 	UserGroups string `json:"user_groups"`
+	IsAdmin    int64  `json:"is_admin"`
 	CreatedAt  string `json:"created_at"`
 	ExpiresAt  string `json:"expires_at"`
 	Revoked    int64  `json:"revoked"`
@@ -93,6 +94,9 @@ func AgentTokenViewFrom(t *store.AgentToken) any {
 	view := AgentTokenView{
 		Username: t.Username, Token: t.Token, UserGroups: t.UserGroups,
 		CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt,
+	}
+	if t.IsAdmin {
+		view.IsAdmin = 1
 	}
 	if t.Revoked {
 		view.Revoked = 1

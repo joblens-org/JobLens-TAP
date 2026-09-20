@@ -42,6 +42,10 @@ func TestAgentTokenLifecycle(t *testing.T) {
 	if secondRow["user_groups"] != `["dev-group"]` {
 		t.Fatalf("user_groups=%q", secondRow["user_groups"])
 	}
+	// 管理员会话（dev 模式 fallback 为管理员）的快照固化进令牌。
+	if numberValue(secondRow["is_admin"]) != 1 {
+		t.Fatalf("is_admin=%v want=1", secondRow["is_admin"])
+	}
 	if numberValue(secondRow["revoked"]) != 0 {
 		t.Fatalf("revoked=%v", secondRow["revoked"])
 	}
