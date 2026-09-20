@@ -173,6 +173,19 @@ type predecessor struct {
 	row []float64
 }
 
+// iopsPending 已完成适配、等待更早相邻样本到达的 IO 样本。syscr/syscw 为
+// 累计计数器，逐条适配只能得到首点 0；真实 IOPS 需要与更早样本差分。
+type iopsPending struct {
+	point    RawPoint
+	payloads map[string]map[string]any
+	stamp    float64
+	byteSize int
+	syscr    float64
+	syscw    float64
+	hasSyscr bool
+	hasSyscw bool
+}
+
 // ChartPipeline 单图单遍管线：Push 消费记录、Drain 出批末增量帧、Finish 收尾。
 type ChartPipeline struct {
 	chart    ChartRequest
@@ -191,6 +204,9 @@ type ChartPipeline struct {
 
 	rawLane *rawLane
 	budget  *StateBudget
+
+	pendingIO    map[string]*iopsPending
+	pendingOrder []string
 
 	axis        *BucketAxis
 	accumulator *ChartBucketAccumulator
@@ -245,6 +261,7 @@ func NewChartPipeline(chart ChartRequest, cfg PipelineConfig) (*ChartPipeline, e
 		positions:        map[float64]bool{},
 		rawLane:          &rawLane{count: count, gauges: map[[4]string]*GaugeSeries{}, trees: map[[3]string]*SparseDetailTree{}, opened: map[[4]string]bool{}, dirty: map[[3]string]map[int]bool{}},
 		budget:           budget,
+		pendingIO:        map[string]*iopsPending{},
 		stage:            map[int][]*stageEntry{},
 		histPredecessors: map[[2]string]predecessor{},
 	}
@@ -317,10 +334,18 @@ func (p *ChartPipeline) Push(point *RawPoint, raw map[string]any, byteSize int) 
 		source = RawPointToMap(point)
 	}
 	payloads := AdaptRawToMonitorData([]map[string]any{source})
+	if p.tracksIops(point) {
+		return p.pushIops(point, payloads, stamp, byteSize)
+	}
 	if stamp < p.lower {
 		p.recordPredecessors(payloads, stamp, point.Host)
 		return nil
 	}
+	return p.deliver(point, payloads, stamp, byteSize)
+}
+
+// deliver 按当前表示判定交付样本（前缀缓冲 / raw 车道 / 桶暂存）。
+func (p *ChartPipeline) deliver(point *RawPoint, payloads map[string]map[string]any, stamp float64, byteSize int) error {
 	switch p.decided {
 	case "":
 		return p.bufferPrefix(point, payloads, stamp, byteSize)
@@ -329,6 +354,107 @@ func (p *ChartPipeline) Push(point *RawPoint, raw map[string]any, byteSize int) 
 	default:
 		return p.feedStage(payloads, stamp, point.Host)
 	}
+}
+
+// tracksIops 仅 new_io_usage 的 job_io 图需要管线侧计数器差分。
+func (p *ChartPipeline) tracksIops(point *RawPoint) bool {
+	if point.Collector != "new_io_usage" {
+		return false
+	}
+	_, ok := p.chart.Outputs["job_io"]
+	return ok
+}
+
+// pushIops 延迟交付 new_io_usage 样本：样本到达时先与更早的挂起样本差分，
+// 得出挂起样本的 read_iops/write_iops 后再交付；当前样本成为新的挂起样本。
+// 无更早前驱（窗口内最旧样本）时保持 null，不冒充 0。
+func (p *ChartPipeline) pushIops(point *RawPoint, payloads map[string]map[string]any, stamp float64, byteSize int) error {
+	key := strings.Join([]string{point.Collector, point.Cluster, point.Host}, "\x1f")
+	syscr, hasSyscr := jobTotalCounter(point, "syscr")
+	syscw, hasSyscw := jobTotalCounter(point, "syscw")
+	if previous := p.pendingIO[key]; previous != nil {
+		delete(p.pendingIO, key)
+		if value, ok := iopsValue(previous.payloads); ok {
+			value["read_iops"] = iopsColumn(previous.syscr, previous.hasSyscr, syscr, hasSyscr, previous.stamp, stamp)
+			value["write_iops"] = iopsColumn(previous.syscw, previous.hasSyscw, syscw, hasSyscw, previous.stamp, stamp)
+		}
+		if err := p.deliver(&previous.point, previous.payloads, previous.stamp, previous.byteSize); err != nil {
+			return err
+		}
+	}
+	if stamp < p.lower {
+		p.recordPredecessors(payloads, stamp, point.Host)
+		return nil
+	}
+	clearIops(payloads)
+	if !containsStr(p.pendingOrder, key) {
+		p.pendingOrder = append(p.pendingOrder, key)
+	}
+	p.pendingIO[key] = &iopsPending{
+		point: *point, payloads: payloads, stamp: stamp, byteSize: byteSize,
+		syscr: syscr, syscw: syscw, hasSyscr: hasSyscr, hasSyscw: hasSyscw,
+	}
+	return nil
+}
+
+// flushIops 收尾交付全部挂起样本：它们没有更早的相邻样本，IOPS 保持 null。
+func (p *ChartPipeline) flushIops() error {
+	for _, key := range p.pendingOrder {
+		entry := p.pendingIO[key]
+		if entry == nil {
+			continue
+		}
+		if err := p.deliver(&entry.point, entry.payloads, entry.stamp, entry.byteSize); err != nil {
+			return err
+		}
+	}
+	p.pendingIO = map[string]*iopsPending{}
+	p.pendingOrder = nil
+	return nil
+}
+
+// iopsValue 定位 job_io payload 的 value 字典。
+func iopsValue(payloads map[string]map[string]any) (map[string]any, bool) {
+	payload := payloads["job_io"]
+	if payload == nil {
+		return nil, false
+	}
+	value, ok := payload["value"].(map[string]any)
+	return value, ok
+}
+
+// clearIops 置空单条样本的 IOPS 叶子（键保留）：逐条适配的首点 0 不是真实
+// 速率，真实值由 pushIops 在更早样本到达后注入。
+func clearIops(payloads map[string]map[string]any) {
+	value, ok := iopsValue(payloads)
+	if !ok {
+		return
+	}
+	value["read_iops"] = []any{nil}
+	value["write_iops"] = []any{nil}
+}
+
+// jobTotalCounter 读取 job_total 下的累计计数器（缺失/非数返回 false）。
+func jobTotalCounter(point *RawPoint, key string) (float64, bool) {
+	total, _ := point.Data["job_total"].(map[string]any)
+	if total == nil {
+		return 0, false
+	}
+	return pythonNumberStrict(total[key])
+}
+
+// iopsColumn 累计计数器差分 → 单点 IOPS 列；任一侧缺失时为 null，时间倒置/
+// 计数器回绕记 0（对齐 iopsFromCounters 的重置钳制）。
+func iopsColumn(newer float64, hasNewer bool, older float64, hasOlder bool, newerStamp, olderStamp float64) []any {
+	if !hasNewer || !hasOlder {
+		return []any{nil}
+	}
+	elapsed := newerStamp - olderStamp
+	delta := newer - older
+	if elapsed <= 0 || delta < 0 {
+		return []any{0.0}
+	}
+	return []any{delta / elapsed}
 }
 
 // PushAggregated 聚合分支注入：min/max 双流同 ts 是同一桶的两个聚合方向，不做快照去重。
@@ -382,6 +508,9 @@ func (p *ChartPipeline) Finish() ([]byte, error) {
 		return nil, nil
 	}
 	p.finished = true
+	if err := p.flushIops(); err != nil {
+		return nil, err
+	}
 	if p.decided == "" {
 		p.decided = RepresentationRaw
 	}
@@ -957,12 +1086,6 @@ func (p *ChartPipeline) feedRaw(point *RawPoint, payloads map[string]map[string]
 		payload := payloads[output]
 		if len(payload) == 0 || !pythonTruthy(payload["timestamp"]) {
 			continue
-		}
-		if output == "job_io" && point.Collector == "new_io_usage" {
-			if value, ok := payload["value"].(map[string]any); ok {
-				value["read_iops"] = []any{nil}
-				value["write_iops"] = []any{nil}
-			}
 		}
 		gauges := p.gaugeValues(output, payload)
 		entity := [3]string{output, point.Cluster, point.Host}

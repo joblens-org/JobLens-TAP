@@ -3,6 +3,7 @@ package detail
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -322,6 +323,175 @@ func TestPipelineCoveredUntilTailIsUTC(t *testing.T) {
 	want := isoFormatUTC(base + 2)
 	if got != want {
 		t.Fatalf("covered_until=%q, want %q (尾桶恒 UTC)", got, want)
+	}
+}
+
+// ioPoint 构造 new_io_usage 样本：job_total 携带 syscr/syscw 累计计数器。
+func ioPoint(ts string, syscr, syscw float64) *RawPoint {
+	return &RawPoint{
+		Collector: "new_io_usage",
+		Time:      ts,
+		Host:      "h1",
+		Cluster:   "c1",
+		Data: map[string]any{
+			"job_total": map[string]any{"syscr": syscr, "syscw": syscw},
+		},
+	}
+}
+
+func ioChart(mode string, from, to string, widthMS, targetPoints int) ChartRequest {
+	c := *baseChart()
+	c.ChartID = "chart_io"
+	c.Outputs = map[string]string{"job_io": "fileio"}
+	c.Mode = mode
+	c.From, c.To = from, to
+	if widthMS > 0 {
+		c.BucketWidthMS = intp2(widthMS)
+	} else {
+		c.BucketWidthMS = nil
+	}
+	c.TargetPoints = intp2(targetPoints)
+	return c
+}
+
+// ioSectionValue 取指定 output 的 section 帧 payload.value。
+func ioSectionValue(t *testing.T, chunks []byte, output string) map[string]any {
+	t.Helper()
+	for _, frame := range parseFrames(t, chunks) {
+		if frame["type"] != "section" {
+			continue
+		}
+		data, _ := frame["data"].(map[string]any)
+		if data["output"] != output {
+			continue
+		}
+		payload, _ := data["payload"].(map[string]any)
+		value, _ := payload["value"].(map[string]any)
+		return value
+	}
+	t.Fatalf("no %s section frame in %s", output, chunks)
+	return nil
+}
+
+func TestPipelineIopsDifferencedFromSyscallCounters(t *testing.T) {
+	// 4 个可见样本 + target 3：第 5 条到达时超过点数阈值 → auto 转 bucket。
+	// read_iops/write_iops 必须由相邻样本的 syscr/syscw 差分得出，而非逐条
+	// 适配的首点 0；最旧样本无更早前驱时为 null（不冒充 0）。
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(3)
+	p, err := NewChartPipeline(ioChart("auto", "1970-01-01T00:00:00Z", "1970-01-01T00:00:05Z", 1000, 3), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	samples := []struct {
+		at           float64
+		syscr, syscw float64
+	}{
+		{4, 50, 500}, {3, 40, 400}, {2, 30, 300}, {1, 20, 200}, {0, 10, 100},
+	}
+	for _, sample := range samples {
+		if err := p.Push(ioPoint(isoFormatUTC(sample.at), sample.syscr, sample.syscw), nil, 0); err != nil {
+			t.Fatalf("push %v: %v", sample.at, err)
+		}
+	}
+	if p.Representation() != RepresentationBucket {
+		t.Fatalf("representation=%q, want bucket", p.Representation())
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	value := ioSectionValue(t, chunks, "job_io")
+	rate := map[string]any{"min": 10.0, "max": 10.0}
+	wantRead := []any{nil, rate, rate, rate, rate}
+	if got := value["read_iops"]; !reflect.DeepEqual(got, wantRead) {
+		t.Fatalf("read_iops=%v, want %v", got, wantRead)
+	}
+	wantWrite := []any{nil, map[string]any{"min": 100.0, "max": 100.0}, map[string]any{"min": 100.0, "max": 100.0}, map[string]any{"min": 100.0, "max": 100.0}, map[string]any{"min": 100.0, "max": 100.0}}
+	if got := value["write_iops"]; !reflect.DeepEqual(got, wantWrite) {
+		t.Fatalf("write_iops=%v, want %v", got, wantWrite)
+	}
+}
+
+func TestPipelineRawIopsFromSyscallCounters(t *testing.T) {
+	// raw 网格 [0,4s) 每 1s 一格：t=3/2 的样本有更早后继 → 真实差分；t=1
+	// 在 Finish 仍挂起（无更早前驱）→ null。旧实现整列 null。
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(8)
+	p, err := NewChartPipeline(ioChart("raw", "1970-01-01T00:00:00Z", "1970-01-01T00:00:04Z", 0, 8), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	for _, sample := range []struct {
+		at           float64
+		syscr, syscw float64
+	}{{3, 30, 300}, {2, 20, 200}, {1, 10, 100}} {
+		if err := p.Push(ioPoint(isoFormatUTC(sample.at), sample.syscr, sample.syscw), nil, 0); err != nil {
+			t.Fatalf("push %v: %v", sample.at, err)
+		}
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	want := []any{nil, nil, 10.0, 10.0}
+	seen := 0
+	for _, frame := range parseFrames(t, chunks) {
+		if frame["type"] != "section" {
+			continue
+		}
+		data, _ := frame["data"].(map[string]any)
+		if data["output"] != "job_io" || data["aggregation"] != "min" {
+			continue
+		}
+		seen++
+		payload, _ := data["payload"].(map[string]any)
+		value, _ := payload["value"].(map[string]any)
+		if got := value["read_iops"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("read_iops=%v, want %v", got, want)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("job_io min frames=%d, want 1", seen)
+	}
+}
+
+func TestPipelineIopsUsesLookbackPredecessor(t *testing.T) {
+	// lower 之前的样本不交付，但仍作为更早前驱参与差分：t=2 的速率来自
+	// t=1（低于 since=2），而不是 null。
+	cfg := DefaultPipelineConfig()
+	cfg.MaxPoints = intp2(8)
+	cfg.Since = "1970-01-01T00:00:02Z"
+	p, err := NewChartPipeline(ioChart("raw", "1970-01-01T00:00:00Z", "1970-01-01T00:00:04Z", 0, 8), cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	for _, sample := range []struct {
+		at           float64
+		syscr, syscw float64
+	}{{3, 30, 300}, {2, 20, 200}, {1, 10, 100}} {
+		if err := p.Push(ioPoint(isoFormatUTC(sample.at), sample.syscr, sample.syscw), nil, 0); err != nil {
+			t.Fatalf("push %v: %v", sample.at, err)
+		}
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	want := []any{nil, nil, 10.0, 10.0}
+	for _, frame := range parseFrames(t, chunks) {
+		if frame["type"] != "section" {
+			continue
+		}
+		data, _ := frame["data"].(map[string]any)
+		if data["output"] != "job_io" || data["aggregation"] != "min" {
+			continue
+		}
+		payload, _ := data["payload"].(map[string]any)
+		value, _ := payload["value"].(map[string]any)
+		if got := value["read_iops"]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("read_iops=%v, want %v", got, want)
+		}
 	}
 }
 
