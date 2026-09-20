@@ -14,11 +14,13 @@
 import axios from 'axios'
 import type { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
 import { normalizeSuccess, normalizeError } from './adapter'
+import { getApiBaseUrl } from './runtimeConfig'
 
 /** 防止 401 重复重定向的模块级标记 */
 let isRedirecting = false
 
-// 站点部署前缀（Vite base，如 /joblens）。API 与 auth 经前端 nginx 在同前缀下反代到后端。
+// 站点部署前缀（Vite base，如 /joblens），仅用于登录跳转等站点内导航。
+// API 基址见 runtimeConfig.ts（运行时注入优先），auth 仍按此前缀拼装。
 const SITE_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
 
 /**
@@ -31,9 +33,9 @@ function getCsrfTokenSync(): string | null {
 
 /** 创建 Axios 实例 */
 const apiClient: AxiosInstance = axios.create({
-  // 默认 <base>/api/v2（base 为 Vite 部署前缀，如 /joblens）。
-  // 开发环境: 通过 Vite proxy 代理到本地后端；生产环境: 前端 nginx 在 /joblens 前缀下同源反代。
-  baseURL: import.meta.env.VITE_API_BASE_URL || `${SITE_BASE}/api/v2`,
+  // API 基址：运行时配置优先（部署仓经容器环境注入，如 /joblens/api/v2），
+  // 缺省回退 Vite base 推导的同源前缀；开发环境由 Vite proxy 代理到本地后端。
+  baseURL: getApiBaseUrl(),
   // 60 秒超时，与旧版 request.js 保持一致
   timeout: 60000,
   // 关键: 浏览器自动在所有同源请求中携带 cookie

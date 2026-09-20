@@ -1,6 +1,7 @@
 import { readDetailStream, DetailStreamError, type DetailEvent } from '@/domain/detailStream'
 import type { JobMonitorDataQuery } from './joblens'
 import { getCsrfTokenSync, startLogin } from './auth'
+import { getApiBaseUrl } from './runtimeConfig'
 
 /**
  * v2 图级查询描述（与后端 ChartRequest 契约对齐，todo #4）：
@@ -27,7 +28,7 @@ export async function* streamMonitorData(query: DetailQuery, signal: AbortSignal
   signal.addEventListener('abort', abort, { once: true })
   if (signal.aborted) abort()
   const deadline = setTimeout(() => controller.abort(new DetailStreamError('timeout')), 120000)
-  const base = import.meta.env.VITE_API_BASE_URL || `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api/v2`
+  const base = getApiBaseUrl()
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }
   const csrf = getCsrfTokenSync()
   if (csrf) headers['X-CSRF-Token'] = csrf
