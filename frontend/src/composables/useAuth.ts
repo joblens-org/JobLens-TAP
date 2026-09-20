@@ -74,7 +74,7 @@ export function useAuth() {
    * 流程:
    *   1. 获取认证模式 → /auth/mode
    *   2. 获取当前用户 → /auth/me
-   *   3. 如果是 external_ticket/legacy_compat 模式，初始化 CSRF token
+   *   3. 会话认证模式初始化 CSRF token
    */
   async function initialize(): Promise<void> {
     loading.value = true
@@ -87,8 +87,8 @@ export function useAuth() {
       // 2. 获取当前用户
       user.value = await getCurrentUser()
 
-      // 3. 如果是 external_ticket 或 legacy_compat 模式，初始化 CSRF token
-      if (authMode.value === 'external_ticket' || authMode.value === 'legacy_compat') {
+      // 会话写请求均需 CSRF；dev 模式的 CSRF 端点不可用。
+      if (authMode.value !== 'dev') {
         try {
           const token = await getCsrfToken()
           window.__csrfToken = token
