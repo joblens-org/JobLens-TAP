@@ -65,6 +65,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import { getApiBaseUrl } from '@/api/runtimeConfig'
 import { getAgentToken, upsertAgentToken, type AgentTokenData } from '@/api/share'
 import { showError } from '@/utils/errors'
 
@@ -105,8 +106,7 @@ const emptyHint = ref('Failed to build share link')
  * 公网 URL；浏览器是唯一可靠知道自身公网入口的一方。公式与 AgentApiDialog 一致。
  */
 const apiBase = computed(() => {
-  const base = import.meta.env.VITE_API_BASE_URL || '/joblens/api/v2'
-  return `${window.location.origin}${base}`
+  return `${window.location.origin}${getApiBaseUrl()}`
 })
 
 const visible = computed({

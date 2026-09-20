@@ -97,6 +97,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import { getApiBaseUrl } from '@/api/runtimeConfig'
 import {
   getAgentToken,
   revokeAgentToken,
@@ -142,10 +143,9 @@ const activeToken = computed<AgentTokenData | null>(() => {
   return current
 })
 
-/** API 公共前缀（dev/prod 均为 /api/v2，经 nginx 同源反代） */
+/** API 公共前缀（运行时注入，缺省 /joblens/api/v2，经 nginx 同源反代） */
 const apiBase = computed(() => {
-  const base = import.meta.env.VITE_API_BASE_URL || '/joblens/api/v2'
-  return `${window.location.origin}${base}`
+  return `${window.location.origin}${getApiBaseUrl()}`
 })
 
 /** Agent 使用指南链接：token 内嵌于路径，访问即校验合法性 */
