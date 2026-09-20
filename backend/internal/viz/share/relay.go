@@ -212,6 +212,10 @@ type Pagination struct {
 type Aggregate struct {
 	Records    []model.Record `json:"records"`
 	Pagination Pagination     `json:"pagination"`
+	// TruncationReason 仅供进程内流式协议区分截断原因（不进入 compat JSON）：
+	// record_limit = 页/记录预算或客户端 max_records 截断（缩窗有效）；
+	// upstream_partial = wall-clock 预算或上游部分失败（缩窗/重试都不保证完整）。
+	TruncationReason string `json:"-"`
 }
 
 // QueryRelaySource 是 RelaySource 的生产实现：基于 Phase 2 共享 PIT 的
@@ -271,15 +275,18 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 	defer cancel()
 
 	fullRange := in.FullRange()
+	truncationReason := ""
 	sink := func(page []model.Record) error {
 		if pagesFetched >= RelayPageCap {
 			truncated = true
+			truncationReason = "record_limit"
 			return errRelayTruncated
 		}
 		pagesFetched++
 		for i := range page {
 			if len(records) >= RelayRecordBudget {
 				truncated = true
+				truncationReason = "record_limit"
 				return errRelayTruncated
 			}
 			records = append(records, page[i])
@@ -304,6 +311,9 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 		err := src.Consume(streamCtx, clusterRef, specs, sink)
 		if errors.Is(err, errRelayTruncated) || errors.Is(err, context.DeadlineExceeded) {
 			truncated = true
+			if truncationReason == "" {
+				truncationReason = "upstream_partial"
+			}
 			break
 		}
 		if err != nil {
@@ -327,5 +337,6 @@ func AggregateJobData(ctx context.Context, src RelaySource, in RelayInput) (*Agg
 			Truncated:    truncated,
 			PagesFetched: pagesFetched,
 		},
+		TruncationReason: truncationReason,
 	}, nil
 }

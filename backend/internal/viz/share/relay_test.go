@@ -99,6 +99,9 @@ func TestTruncatesAtPageCap(t *testing.T) {
 	if len(agg.Records) != RelayPageCap {
 		t.Fatalf("records=%d want=%d", len(agg.Records), RelayPageCap)
 	}
+	if agg.TruncationReason != "record_limit" {
+		t.Fatalf("truncation_reason=%q want=record_limit", agg.TruncationReason)
+	}
 }
 
 // TestFullRangeSpecs 对齐 test_time_range_query_passes_from_to 的 full_range 分支：

@@ -125,6 +125,10 @@ func TestShareStreamTruncatedDone_has_empty_cursor(t *testing.T) {
 	if done["truncated"] != true || done["cursor"] != "" {
 		t.Fatalf("done=%v", done)
 	}
+	// 客户端 max_records 截断 → record_limit（区别于上游 wall-clock 的 upstream_partial）。
+	if done["stop_reason"] != "record_limit" {
+		t.Fatalf("stop_reason=%v want=record_limit", done["stop_reason"])
+	}
 }
 
 // TestShareStreamPostCursorCompatibility_does_not_expose_resume_cursor：POST 仅校验

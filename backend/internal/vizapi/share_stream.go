@@ -173,9 +173,11 @@ func (h *shareHandler) jobStream(c *gin.Context) {
 
 	records := aggregated.Records
 	truncated := aggregated.Pagination.Truncated
+	stopReason := shareStreamStopReason(aggregated.TruncationReason, truncated)
 	if len(records) > maxRecords {
 		records = records[:maxRecords]
 		truncated = true
+		stopReason = "record_limit"
 	}
 
 	writer := newNDJSONStreamWriter(c)
@@ -197,7 +199,7 @@ func (h *shareHandler) jobStream(c *gin.Context) {
 	_ = writeShareStreamFrame(writer, "done", shareStreamDone{
 		Complete:       !truncated,
 		Truncated:      truncated,
-		StopReason:     shareStreamStopReason(truncated),
+		StopReason:     stopReason,
 		Returned:       len(records),
 		Cursor:         "",
 		FailedClusters: []string{},
@@ -358,10 +360,15 @@ func (h *shareHandler) shareStreamCursorScope() string {
 	return shareStreamCursorScopeLocal
 }
 
-// shareStreamStopReason 对齐 done 终止语义：完整 → exhausted，否则 upstream_partial。
-func shareStreamStopReason(truncated bool) string {
-	if truncated {
-		return "upstream_partial"
+// shareStreamStopReason 对齐 done 终止语义：完整 → exhausted；截断按原因区分
+// record_limit（页/记录预算或客户端 max_records，缩窗有效）与 upstream_partial
+// （wall-clock 预算或上游部分失败，缩窗与重试均不保证完整）。
+func shareStreamStopReason(reason string, truncated bool) string {
+	if !truncated {
+		return "exhausted"
 	}
-	return "exhausted"
+	if reason == "record_limit" {
+		return "record_limit"
+	}
+	return "upstream_partial"
 }
