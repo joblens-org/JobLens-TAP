@@ -1,13 +1,3 @@
-// intro.go 公开静态介绍文档路由（Phase 3 Task 8）。
-//
-// 移植权威：legacy/backend/api/share.py L34-60。文档内容与 SHA-256 版本前缀由
-// internal/viz/share/intro.go 以 //go:embed 内嵌（与 Python 基线逐字节同源），
-// 本文件只负责 HTTP 语义：
-//
-//	GET /docs/data-intro          200 + Cache-Control: public, max-age=3600 + ETag
-//	GET /docs/data-intro/version  200 + Cache-Control: no-cache + ETag（极小探针）
-//
-// ETag 为 `"<DATA_INTRO_VERSION>"`；If-None-Match 命中返回 304（无正文）。
 package vizapi
 
 import (

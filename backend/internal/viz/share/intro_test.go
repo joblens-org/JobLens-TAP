@@ -3,11 +3,10 @@ package share
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
-// TestDataIntroVersionMatchesEmbeddedBytes 验证 Go 的规范序列化结果与内嵌
-// （Python 生成）的规范 JSON 逐字节一致，防止两端版本号漂移。
 func TestDataIntroVersionMatchesEmbeddedBytes(t *testing.T) {
 	if DataIntroVersion != embeddedIntroVersion() {
 		t.Fatalf("version=%s embedded=%s", DataIntroVersion, embeddedIntroVersion())
@@ -82,8 +81,59 @@ func TestDataIntroShape(t *testing.T) {
 		}
 	}
 	endpoints, ok := doc["endpoints"].([]any)
-	if !ok || len(endpoints) != 7 {
+	if !ok || len(endpoints) != 9 {
 		t.Fatalf("endpoints=%v", doc["endpoints"])
+	}
+}
+
+func TestDataIntroDocumentsCurrentAgentSurface(t *testing.T) {
+	// Given
+	doc := DataIntro()
+	wantEndpoints := map[string]struct{}{
+		"POST /api/v2/agent/{token}/collect":                          {},
+		"GET /api/v2/agent/{token}/guide":                             {},
+		"GET /api/v2/agent/{token}/skill":                             {},
+		"GET /api/v2/agent/{token}/data-intro":                        {},
+		"GET /api/v2/agent/{token}/data-intro/version":                {},
+		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}":              {},
+		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":       {},
+		"POST /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":      {},
+		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/availability": {},
+	}
+
+	// When
+	endpoints, ok := doc["endpoints"].([]any)
+	if !ok {
+		t.Fatalf("endpoints=%T", doc["endpoints"])
+	}
+	gotEndpoints := make(map[string]struct{}, len(endpoints))
+	for _, raw := range endpoints {
+		endpoint, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("endpoint=%T", raw)
+		}
+		path, _ := endpoint["path"].(string)
+		method, _ := endpoint["method"].(string)
+		gotEndpoints[method+" "+path] = struct{}{}
+	}
+
+	// Then
+	for endpoint := range wantEndpoints {
+		if _, exists := gotEndpoints[endpoint]; !exists {
+			t.Errorf("缺少当前端点 %s", endpoint)
+		}
+	}
+	for _, path := range []string{
+		"/api/v2/share/{token}/stream",
+		"/api/v2/share/{token}",
+		"/api/v2/docs/data-intro",
+		"/api/v2/docs/data-intro/version",
+	} {
+		for endpoint := range gotEndpoints {
+			if strings.HasSuffix(endpoint, " "+path) {
+				t.Errorf("仍包含已退役端点 %s", path)
+			}
+		}
 	}
 }
 

@@ -19,9 +19,8 @@ import (
 	"encoding/json"
 )
 
-// dataIntroJSON 是中英双语字段释义文档的**规范 JSON**（Python
-// json.dumps(DATA_INTRO, sort_keys=True, ensure_ascii=False, separators=(",",":"))），
-// 由 legacy/backend/share/intro.py 生成，保证 Go/Python 两端内容版本可比较。
+// dataIntroJSON 是中英双语字段释义文档。内容版本由解析后的规范 JSON 计算，
+// 文件自身无需承担运行时渲染逻辑。
 //
 //go:embed data_intro.json
 var dataIntroJSON []byte
@@ -29,9 +28,23 @@ var dataIntroJSON []byte
 // dataIntroDoc 是解析后的文档（只读；调用方不得修改）。
 var dataIntroDoc map[string]any
 
+type dataIntroLocale struct {
+	Collection string            `json:"collection"`
+	Fields     map[string]string `json:"fields"`
+}
+
+type dataIntroSourceDocument struct {
+	ZH dataIntroLocale `json:"zh"`
+}
+
+var dataIntroSource dataIntroSourceDocument
+
 func init() {
 	if err := json.Unmarshal(dataIntroJSON, &dataIntroDoc); err != nil {
 		panic("share: 解析内嵌 data_intro.json 失败: " + err.Error())
+	}
+	if err := json.Unmarshal(dataIntroJSON, &dataIntroSource); err != nil {
+		panic("share: 解析指南字段口径失败: " + err.Error())
 	}
 	DataIntroVersion = IntroVersion(dataIntroDoc)
 }
@@ -46,7 +59,7 @@ func DataIntro() map[string]any {
 // DataIntroVersion 是文档内容版本：规范 JSON 的 SHA-256 前 16 位十六进制。
 //
 // 版本只随文档内容变化，与进程重启、时间无关；Agent 缓存版本号即可判断本地
-// 文档是否过期（见 legacy/api/share.py 的 /docs/data-intro/version 端点）。
+// 文档是否过期（当前端点为 /api/v2/agent/{token}/data-intro/version）。
 // 在 init() 中赋值（依赖内嵌 JSON 已完成解析）。
 var DataIntroVersion string
 
@@ -70,9 +83,7 @@ func IntroVersion(payload any) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// embeddedIntroVersion 返回内嵌规范 JSON 原文字节的 SHA-256 前 16 位。
-// 供测试断言「Go 的规范序列化结果 == Python 生成的内嵌内容」，防止两端口径漂移。
 func embeddedIntroVersion() string {
-	sum := sha256.Sum256(dataIntroJSON)
+	sum := sha256.Sum256(bytes.TrimSuffix(dataIntroJSON, []byte("\n")))
 	return hex.EncodeToString(sum[:])[:16]
 }

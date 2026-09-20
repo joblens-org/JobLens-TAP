@@ -39,7 +39,7 @@ func TestDataIntroEndpoint(t *testing.T) {
 			t.Fatalf("%s fields=%v", locale, fields)
 		}
 	}
-	if endpoints, _ := body["endpoints"].([]any); len(endpoints) != 7 {
+	if endpoints, _ := body["endpoints"].([]any); len(endpoints) != 9 {
 		t.Fatalf("endpoints=%v", body["endpoints"])
 	}
 }
