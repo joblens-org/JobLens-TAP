@@ -1,0 +1,182 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/joblens/tap/internal/scheduler"
+)
+
+// AdminJob 的身份由集群、tag 和作业编号共同确定，不能按 JobID 跨源合并。
+type AdminJob struct {
+	ClusterName string   `json:"cluster_name"`
+	Tag         string   `json:"tag"`
+	ClusterType string   `json:"cluster_type"`
+	JobID       string   `json:"job_id"`
+	Owner       string   `json:"owner"`
+	Status      string   `json:"status"`
+	SubmittedAt string   `json:"submitted_at"`
+	Nodes       []string `json:"nodes"`
+	Slot        string   `json:"slot,omitempty"`
+}
+
+// AdminSource 单独报告每个实际调度数据源的状态与完整性。
+type AdminSource struct {
+	ClusterName string `json:"cluster_name"`
+	Tag         string `json:"tag"`
+	Status      string `json:"status"`
+	Error       string `json:"error,omitempty"`
+	Complete    bool   `json:"complete"`
+}
+
+// AdminSchedulerNode 只能注释注册中心已有节点，不能扩充节点全集。
+type AdminSchedulerNode struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// AdminClusterSnapshot 不提供局部数据的数值总量承诺。
+type AdminClusterSnapshot struct {
+	Jobs     []AdminJob
+	Nodes    []AdminSchedulerNode
+	Sources  []AdminSource
+	Complete bool
+}
+
+// QueryAdminCluster 绕过用户组和属主筛选，逐一读取集群明确配置的 tag。
+func (s *Service) QueryAdminCluster(ctx context.Context, name string) (AdminClusterSnapshot, error) {
+	rc, err := s.ResolveCluster(name)
+	if err != nil {
+		return AdminClusterSnapshot{}, err
+	}
+	tags := adminClusterTags(rc)
+	result := AdminClusterSnapshot{Jobs: []AdminJob{}, Nodes: []AdminSchedulerNode{}, Sources: []AdminSource{}, Complete: true}
+	if len(tags) == 0 {
+		result.Complete = false
+		result.Sources = append(result.Sources, AdminSource{ClusterName: rc.Name, Status: "error", Error: "cluster has no configured scheduler tags"})
+		return result, nil
+	}
+	type sourceResult struct {
+		snapshot scheduler.AdminSnapshot
+		source   AdminSource
+	}
+	results := make([]sourceResult, len(tags))
+	var wg sync.WaitGroup
+	semaphore := make(chan struct{}, 8)
+	for i, tag := range tags {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			entry := &results[i]
+			entry.source = AdminSource{ClusterName: rc.Name, Tag: tag, Status: "error"}
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				entry.source.Error = ctx.Err().Error()
+				return
+			}
+			provider, err := s.adminProvider(rc, tags, tag)
+			if err != nil {
+				entry.source.Error = err.Error()
+				return
+			}
+			entry.snapshot, err = provider.QueryAdmin(ctx)
+			if err != nil {
+				entry.source.Error = err.Error()
+				return
+			}
+			entry.source.Status, entry.source.Complete, entry.source.Error = entry.snapshot.Status, entry.snapshot.Complete, entry.snapshot.Error
+		}()
+	}
+	wg.Wait()
+	nodeStates := map[string]string{}
+	nodeRank := map[string]int{"unknown": 0, "idle": 1, "busy": 2, "unavailable": 3}
+	for _, entry := range results {
+		result.Sources = append(result.Sources, entry.source)
+		result.Complete = result.Complete && entry.source.Complete
+		for _, job := range entry.snapshot.Jobs {
+			result.Jobs = append(result.Jobs, adminScopedJob(rc, entry.source.Tag, job))
+		}
+		for _, node := range entry.snapshot.Nodes {
+			previous, ok := nodeStates[node.Name]
+			if !ok || nodeRank[node.State] > nodeRank[previous] {
+				nodeStates[node.Name] = node.State
+			}
+		}
+	}
+	for name, state := range nodeStates {
+		result.Nodes = append(result.Nodes, AdminSchedulerNode{Name: name, State: state})
+	}
+	sort.Slice(result.Nodes, func(i, j int) bool { return result.Nodes[i].Name < result.Nodes[j].Name })
+	sort.Slice(result.Jobs, func(i, j int) bool {
+		if result.Jobs[i].Tag != result.Jobs[j].Tag {
+			return result.Jobs[i].Tag < result.Jobs[j].Tag
+		}
+		return result.Jobs[i].JobID < result.Jobs[j].JobID
+	})
+	return result, nil
+}
+
+// LookupAdminJob 每次重新读取精确来源，不使用用户缓存、快照或历史授权。
+func (s *Service) LookupAdminJob(ctx context.Context, clusterName, tag, jobID string) (AdminJob, error) {
+	rc, err := s.ResolveCluster(clusterName)
+	if err != nil {
+		return AdminJob{}, err
+	}
+	tags := adminClusterTags(rc)
+	provider, err := s.adminProvider(rc, tags, tag)
+	if err != nil {
+		return AdminJob{}, err
+	}
+	job, err := provider.LookupAdminJob(ctx, jobID)
+	if err != nil {
+		return AdminJob{}, err
+	}
+	if job == nil || job.JobID != jobID || strings.TrimSpace(job.Owner) == "" {
+		return AdminJob{}, scheduler.ErrInvalidJobEvidence
+	}
+	submitted, err := parseJobTime(job.SubmittedAt)
+	if err != nil || submitted.After(s.now()) {
+		return AdminJob{}, scheduler.ErrInvalidJobEvidence
+	}
+	return adminScopedJob(rc, tag, *job), nil
+}
+
+func adminClusterTags(rc *ResolvedCluster) []string {
+	tags := slices.Clone(rc.Tags)
+	if rc.Meta != nil {
+		tags = slices.Clone(rc.Meta.Tags)
+	}
+	sort.Strings(tags)
+	return slices.Compact(tags)
+}
+
+func (s *Service) adminProvider(rc *ResolvedCluster, tags []string, tag string) (scheduler.AdminProvider, error) {
+	if strings.TrimSpace(tag) == "" || !slices.Contains(tags, tag) {
+		return nil, fmt.Errorf("admin scheduler tag is not configured for this cluster")
+	}
+	if rc.Type == "slurm" && s.vizConfig().SlurmBackend == "restd" && !s.slurmSourceBound(rc.Name, tags) {
+		return nil, fmt.Errorf("Slurm RESTD source is not uniquely bound to this cluster and tag")
+	}
+	if err := requirePool(s.vizConfig(), rc, "admin"); err != nil {
+		return nil, err
+	}
+	provider, err := providerForTag(s.vizConfig(), rc.Type, tag, rc.Entry)
+	if err != nil {
+		return nil, err
+	}
+	admin, ok := provider.(scheduler.AdminProvider)
+	if !ok {
+		return nil, fmt.Errorf("scheduler source does not support admin queries")
+	}
+	return admin, nil
+}
+
+func adminScopedJob(rc *ResolvedCluster, tag string, job scheduler.AdminJob) AdminJob {
+	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot}
+}

@@ -1,0 +1,306 @@
+import { expect, test, type Page } from '@playwright/test'
+import type { AdminJob, AdminNode, AdminOverview, BatchItem, CollectionBatch } from '../src/api/admin'
+
+test.setTimeout(30_000)
+
+const createdAt = '2026-09-23T01:00:00Z'
+const nodes: AdminNode[] = [{
+  id: 'registered-1', hostname: 'registered.example', cluster_names: ['cluster-a'], tags: ['cpu'], status: 'online', config_match: 'matched', scheduler_state: 'ready',
+  hardware: { cpu_model: 'AMD EPYC', cpu_arch: 'x86_64', physical_cores: 32, threads: 64, memory_bytes: 137438953472, system_memory_bytes: null, gpus: [], source: 'inventory' },
+  running_jobs: 1, last_sample_at: null, collection_status: 'no_samples', diagnostics: { rpc: { status: 'ok' }, collectors: { status: 'ok', data: { collectors: [] } }, writers: { status: 'unavailable', error: '接口不可用' } },
+}, {
+  id: 'registered-2', hostname: 'unknown.example', cluster_names: ['cluster-a'], tags: ['gpu'], status: 'unknown', config_match: 'missing',
+  hardware: { cpu_model: '', cpu_arch: '', physical_cores: null, threads: null, memory_bytes: null, system_memory_bytes: null, gpus: null, source: 'unknown' },
+  running_jobs: 0, last_sample_at: null, collection_status: 'unknown', diagnostics: { rpc: { status: 'unknown' }, collectors: { status: 'unknown' }, writers: { status: 'unknown' } },
+}]
+const jobs: AdminJob[] = [{
+  key: 'a-123', job_id: '123.0', cluster_name: 'cluster-a', cluster_type: 'condor', tag: 'cpu', owner: 'alice', status: 'RUNNING', submitted_at: createdAt,
+  nodes: ['registered.example', 'outside.example'], node_refs: [
+    { hostname: 'registered.example', node_id: 'registered-1', in_scope: true, collectors: { proc: { registration: 'missing', sample_status: 'no_samples' } } },
+    { hostname: 'outside.example', in_scope: false, collectors: {} },
+  ], metrics: { cpu_cores: 2, rss_bytes: 1048576, io_bytes_per_second: 2048 }, batch_eligible: true,
+}]
+const overview: AdminOverview = {
+  generated_at: createdAt, clusters: [{ name: 'cluster-a', display_name: '测试集群', type: 'condor', tags: ['cpu', 'gpu'] }], collectors: ['proc'], nodes, jobs, sources: [{ cluster_name: 'cluster-a', tag: 'cpu', status: 'ok', complete: true }],
+  summary: { registered_nodes: 2, config_known_nodes: 1, physical_cores: 32, threads: 64, memory_bytes: 137438953472, system_memory_bytes: null, gpu_count: 0, status_counts: { online: 1, unknown: 1 }, cpu_models: { 'AMD EPYC': 1 }, gpu_models: {}, job_status_counts: { RUNNING: 1 }, user_counts: { alice: 1 }, in_scope_instances: 1, sampled_instances: 0, coverage_complete: true },
+  top: { cpu: jobs, rss: jobs, io: jobs },
+}
+
+async function setup(page: Page, isAdmin = true) {
+  await page.route('**/joblens/auth/mode', route => route.fulfill({ json: { auth_mode: 'passwd' } }))
+  await page.route('**/joblens/auth/me', route => route.fulfill({ json: { username: 'admin', groups: [], identity: isAdmin ? ['admin'] : ['user'], permissions: [], is_admin: isAdmin } }))
+  await page.route('**/joblens/auth/csrf', route => route.fulfill({ json: { csrf_token: 'csrf-test-token' } }))
+  await page.route('**/api/v2/joblens/admin/overview*', route => route.fulfill({ json: { data: overview, meta: {} } }))
+  await page.route('**/api/v2/joblens/admin/collection-batches', route => route.fulfill({ json: { data: { items: [] }, meta: {} } }))
+  await page.route('**/api/v2/joblens/admin/nodes/registered-1', route => route.fulfill({ json: { data: { ...nodes[0], jobs }, meta: {} } }))
+  await page.route('**/api/v2/joblens/dashboards/job-detail-default', route => route.fulfill({ json: { status: '200', msg: 'ok', data: null } }))
+  await page.route('**/api/v2/joblens/collectors', route => route.fulfill({ json: { status: '200', msg: 'ok', data: { collectors: [] } } }))
+}
+
+test('注册节点总览、筛选和只读链接保持范围与未知配置语义', async ({ page }) => {
+  await setup(page)
+  await page.goto('/joblens/admin/overview')
+  await expect(page.getByRole('heading', { name: '资源与作业总览' })).toBeVisible()
+  const nodeTable = page.getByTestId('admin-node-table')
+  await expect(nodeTable.getByText('registered.example', { exact: true })).toBeVisible()
+  await expect(nodeTable.locator('tr').filter({ hasText: 'registered.example' })).toContainText('x86_64')
+  await expect(nodeTable.getByText('unknown.example', { exact: true })).toBeVisible()
+  await expect(nodeTable.getByText('outside.example', { exact: true })).toHaveCount(0)
+  await expect(nodeTable.locator('tr').filter({ hasText: 'unknown.example' })).toContainText('未知')
+  await page.getByLabel('最低内存（GiB）').fill('64')
+  await expect(nodeTable.getByText('unknown.example', { exact: true })).toHaveCount(0)
+  await expect(page.getByTestId('registered-nodes')).toHaveText('1')
+  await expect(page.getByTestId('admin-job-table').getByRole('link', { name: '只读查看' })).toHaveAttribute('href', /target_username=alice.*observe_only=1/)
+  await nodeTable.getByRole('button', { name: '诊断' }).click()
+  await expect(page.getByText('接口不可用', { exact: true })).toBeVisible()
+  await page.waitForFunction(() => !document.querySelector('[class*="-enter-active"], [class*="-leave-active"]'))
+  await page.screenshot({ path: '/tmp/joblens-admin-work/admin-node-drawer.png' })
+  await page.getByRole('button', { name: /Close|关闭此对话框/ }).click()
+  await page.getByRole('button', { name: '重置筛选' }).click()
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.waitForFunction(() => !document.querySelector('[class*="-enter-active"], [class*="-leave-active"]'))
+  await page.screenshot({ path: '/tmp/joblens-admin-work/admin-overview.png', fullPage: true })
+})
+
+test('多节点批次先预览范围外跳过项，明确提交后重试复用幂等键并保留服务器历史', async ({ page }) => {
+  await setup(page)
+  const writes: { body: Record<string, unknown>, csrf: string | undefined }[] = []
+  let saved: CollectionBatch | null = null
+  const items: BatchItem[] = jobs[0]!.node_refs.map(ref => ({ job_id: '123.0', tag: 'cpu', submitted_at: createdAt, owner: 'alice', hostname: ref.hostname, node_id: ref.node_id, collectors: ref.in_scope ? ['proc'] : [], status: ref.in_scope ? 'ready' : 'out_of_scope', message: ref.in_scope ? '将在注册节点启动采集' : '节点不在服务注册表，已跳过' }))
+  await page.route('**/api/v2/joblens/admin/collection-batches/preview', route => route.fulfill({ json: { data: { cluster_name: 'cluster-a', items }, meta: {} } }))
+  await page.route('**/api/v2/joblens/admin/collection-batches', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { data: { items: saved ? [saved] : [] }, meta: {} } })
+    writes.push({ body: route.request().postDataJSON(), csrf: route.request().headers()['x-csrf-token'] })
+    if (writes.length === 1) return route.fulfill({ status: 503, json: { detail: '临时不可用，请重试' } })
+    saved = { id: 'batch-1', cluster_name: 'cluster-a', actor: 'admin', created_at: createdAt, updated_at: createdAt, status: 'completed', items: items.map(item => item.node_id ? { ...item, status: 'sampled', sampled_at: createdAt } : item) }
+    return route.fulfill({ status: 202, json: { data: saved, meta: {} } })
+  })
+  await page.route('**/api/v2/joblens/admin/collection-batches/batch-1', route => route.fulfill({ json: { data: saved, meta: {} } }))
+  await page.goto('/joblens/admin/overview')
+  await page.getByRole('combobox', { name: '集群', exact: true }).press('Enter')
+  await page.getByRole('option', { name: '测试集群' }).click()
+  await page.getByLabel('选择作业 123.0').check()
+  await page.getByRole('button', { name: '预览批量采集' }).click()
+  await expect(page.getByText('节点不在服务注册表，已跳过')).toBeVisible()
+  expect(writes).toHaveLength(0)
+  await page.getByRole('button', { name: '确认提交采集' }).click()
+  await expect(page.getByText('临时不可用，请重试')).toBeVisible()
+  await page.getByRole('button', { name: '确认提交采集' }).click()
+  await expect(page.getByTestId('batch-status')).toContainText('已完成')
+  expect(writes).toHaveLength(2)
+  expect(writes[0]!.body).toEqual(writes[1]!.body)
+  expect(writes[1]!.csrf).toBe('csrf-test-token')
+  expect(writes[1]!.body).toMatchObject({ cluster_name: 'cluster-a', jobs: [{ tag: 'cpu', job_id: '123.0', submitted_at: createdAt }], idempotency_key: expect.any(String) })
+  expect(writes[1]!.body).not.toHaveProperty('nodes')
+  await page.reload()
+  await page.getByRole('button', { name: '批次历史' }).click()
+  await expect(page.getByRole('button', { name: 'batch-1' })).toBeVisible()
+})
+
+test('非管理员没有管理菜单且不能访问管理路由', async ({ page }) => {
+  await setup(page, false)
+  let overviewReads = 0
+  page.on('request', request => { if (request.url().includes('/api/v2/joblens/admin/overview')) overviewReads++ })
+  await page.goto('/joblens/admin/overview')
+  await expect(page).toHaveURL(/\/login\?next=/)
+  expect(overviewReads).toBe(0)
+  await page.goto('/joblens/detail?jobid=invalid')
+  await page.locator('.user-info').click()
+  await expect(page.getByRole('menuitem', { name: '资源与作业总览' })).toHaveCount(0)
+})
+
+test('隐藏页面停止总览刷新，重新可见后恢复', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  let reads = 0
+  await page.route('**/api/v2/joblens/admin/overview*', route => {
+    reads++
+    return route.fulfill({ json: { data: overview, meta: {} } })
+  })
+  await page.goto('/joblens/admin/overview')
+  await expect(page.getByTestId('registered-nodes')).toHaveText('2')
+  expect(reads).toBe(1)
+  await page.clock.fastForward(30_001)
+  await expect.poll(() => reads).toBe(2)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.clock.fastForward(90_000)
+  expect(reads).toBe(2)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => reads).toBe(3)
+})
+
+test('快速切换集群后迟到响应不能覆盖当前集群', async ({ page }) => {
+  await setup(page)
+  const allClusters = [...overview.clusters, { name: 'cluster-b', display_name: '第二集群', type: 'slurm', tags: ['cpu'] }]
+  let releaseA: (() => void) | undefined
+  let waitingA = false
+  let handledA = false
+  await page.route('**/api/v2/joblens/admin/overview*', async route => {
+    const cluster = new URL(route.request().url()).searchParams.get('cluster_name')
+    if (cluster === 'cluster-a') {
+      waitingA = true
+      await new Promise<void>(resolve => { releaseA = resolve })
+    }
+    const data = cluster === 'cluster-b' ? { ...overview, clusters: allClusters, nodes: [{ ...nodes[0]!, id: 'node-b', hostname: 'second.example', cluster_names: ['cluster-b'] }], jobs: [] } : { ...overview, clusters: allClusters }
+    await route.fulfill({ json: { data, meta: {} } })
+    if (cluster === 'cluster-a') handledA = true
+  })
+  await page.goto('/joblens/admin/overview')
+  await expect(page.getByTestId('registered-nodes')).toHaveText('2')
+  await page.getByRole('combobox', { name: '集群', exact: true }).press('Enter')
+  await page.getByRole('option', { name: '测试集群' }).click()
+  await expect.poll(() => waitingA).toBe(true)
+  await page.getByRole('combobox', { name: '集群', exact: true }).press('Enter')
+  await page.getByRole('option', { name: '第二集群' }).click()
+  await expect(page.getByTestId('admin-node-table')).toContainText('second.example')
+  releaseA?.()
+  await expect.poll(() => handledA).toBe(true)
+  await expect(page.getByTestId('admin-node-table')).toContainText('second.example')
+  await expect(page.getByTestId('registered-nodes')).toHaveText('1')
+})
+
+test('刷新发现作业已停止后撤销选择并关闭尚未提交的预览', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  let running = true
+  await page.route('**/api/v2/joblens/admin/overview*', route => route.fulfill({ json: { data: { ...overview, jobs: running ? jobs : [{ ...jobs[0], status: 'STOP', batch_eligible: false }] }, meta: {} } }))
+  await page.route('**/api/v2/joblens/admin/collection-batches/preview', route => route.fulfill({ json: { data: { cluster_name: 'cluster-a', items: [{ job_id: '123.0', tag: 'cpu', submitted_at: createdAt, owner: 'alice', hostname: 'registered.example', node_id: 'registered-1', collectors: ['proc'], status: 'ready', message: '可执行' }] }, meta: {} } }))
+  await page.goto('/joblens/admin/overview')
+  await expect(page.getByTestId('registered-nodes')).toHaveText('2')
+  await page.getByRole('combobox', { name: '集群', exact: true }).press('Enter')
+  await page.getByRole('option', { name: '测试集群' }).click()
+  await page.getByLabel('选择作业 123.0').check()
+  await page.getByRole('button', { name: '预览批量采集' }).click()
+  await expect(page.getByRole('button', { name: '确认提交采集' })).toBeEnabled()
+  running = false
+  await page.clock.fastForward(30_001)
+  await expect(page.getByRole('dialog', { name: '批量采集' })).not.toBeVisible()
+  await expect(page.getByRole('button', { name: '预览批量采集' })).toBeDisabled()
+})
+
+for (const terminal of ['completed', 'interrupted']) {
+  test(`活动批次轮询直到 ${terminal} 后停止`, async ({ page }) => {
+    await setup(page)
+    await page.clock.install()
+    let detailReads = 0
+    const batch: CollectionBatch = { id: 'persisted-batch', cluster_name: 'cluster-a', actor: 'admin', created_at: createdAt, updated_at: createdAt, status: 'waiting_samples', items: [{ job_id: '123.0', tag: 'cpu', submitted_at: createdAt, owner: 'alice', hostname: 'registered.example', node_id: 'registered-1', collectors: ['proc'], status: 'waiting_samples', message: '等待新样本', registered_at: createdAt }] }
+    await page.route('**/api/v2/joblens/admin/collection-batches', route => route.fulfill({ json: { data: { items: [batch] }, meta: {} } }))
+    await page.route('**/api/v2/joblens/admin/collection-batches/persisted-batch', route => {
+      detailReads++
+      if (detailReads > 1) batch.status = terminal
+      return route.fulfill({ json: { data: batch, meta: {} } })
+    })
+    await page.goto('/joblens/admin/overview')
+    await page.getByRole('button', { name: '批次历史' }).click()
+    await page.getByRole('button', { name: 'persisted-batch' }).click()
+    await expect(page.getByTestId('batch-status')).toHaveText('等待样本')
+    await page.clock.fastForward(5_001)
+    await expect(page.getByTestId('batch-status')).toHaveText(terminal === 'completed' ? '已完成' : '已中断')
+    expect(detailReads).toBe(2)
+    await page.clock.fastForward(20_000)
+    expect(detailReads).toBe(2)
+  })
+}
+
+test('节点抽屉每 60 秒刷新，页面隐藏或抽屉关闭时暂停', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  let reads = 0
+  await page.route('**/api/v2/joblens/admin/nodes/registered-1', route => {
+    reads++
+    return route.fulfill({ json: { data: { ...nodes[0], jobs, diagnostics: { ...nodes[0]!.diagnostics, rpc: { status: 'error', error: `诊断版本 ${reads}` } } }, meta: {} } })
+  })
+  await page.goto('/joblens/admin/overview')
+  await page.getByTestId('admin-node-table').locator('tr').filter({ hasText: 'registered.example' }).getByRole('button', { name: '诊断' }).click()
+  const drawer = page.getByRole('dialog', { name: '节点配置与诊断' })
+  await expect(drawer.getByText('诊断版本 1')).toBeVisible()
+  await page.clock.fastForward(60_001)
+  await expect(drawer.getByText('诊断版本 2')).toBeVisible({ timeout: 5_000 })
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.clock.fastForward(120_000)
+  expect(reads).toBe(2)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(drawer.getByText('诊断版本 3')).toBeVisible()
+  await drawer.getByRole('button', { name: /Close|关闭此对话框/ }).click()
+  await page.clock.fastForward(120_000)
+  expect(reads).toBe(3)
+})
+
+test('节点诊断请求在隐藏后取消，迟到结果不能覆盖恢复后的诊断', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  let reads = 0
+  let releaseStale: (() => void) | undefined
+  let staleHandled = false
+  await page.route('**/api/v2/joblens/admin/nodes/registered-1', async route => {
+    const read = ++reads
+    if (read === 2) await new Promise<void>(resolve => { releaseStale = resolve })
+    await route.fulfill({ json: { data: { ...nodes[0], jobs, diagnostics: { ...nodes[0]!.diagnostics, rpc: { status: 'error', error: `诊断版本 ${read}` } } }, meta: {} } })
+    if (read === 2) staleHandled = true
+  })
+  await page.goto('/joblens/admin/overview')
+  await page.getByTestId('admin-node-table').locator('tr').filter({ hasText: 'registered.example' }).getByRole('button', { name: '诊断' }).click()
+  const drawer = page.getByRole('dialog', { name: '节点配置与诊断' })
+  await expect(drawer.getByText('诊断版本 1')).toBeVisible()
+  await page.clock.fastForward(60_001)
+  await expect.poll(() => reads).toBe(2)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.clock.fastForward(120_000)
+  expect(reads).toBe(2)
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(drawer.getByText('诊断版本 3')).toBeVisible()
+  releaseStale?.()
+  await expect.poll(() => staleHandled).toBe(true)
+  await expect(drawer.getByText('诊断版本 3')).toBeVisible()
+  await expect(drawer.getByText('诊断版本 2')).toHaveCount(0)
+})
+
+test('采集器操作与写入器性能使用可读表格，扩展诊断默认折叠', async ({ page }) => {
+  await setup(page)
+  await page.setViewportSize({ width: 1280, height: 1200 })
+  await page.route('**/api/v2/joblens/admin/nodes/registered-1', route => route.fulfill({ json: { data: { ...nodes[0], jobs, collection_status: 'partial', diagnostics: {
+    rpc: { status: 'ok' },
+    collectors: { status: 'ok', data: { collectors: [{ name: 'cpumem_collector', scope: 'job', period_ms: 1000, state: 'scheduled', has_error: false, last_error: '', operations: {
+      init: { success_count: 1, error_count: 0, active_count: 0, last_duration_ms: 0.5 },
+      callback: { success_count: 9, error_count: 1, active_count: 0, last_duration_ms: 3.25 },
+      collect: { success_count: 8, error_count: 2, active_count: 1, last_duration_ms: 1.75 },
+      write: { success_count: 7, error_count: 3, active_count: 0, last_duration_ms: 0.25 },
+    } }], future_field: '扩展证据' } },
+    writers: { status: 'ok', data: { status: 'ok', writers_perf: [{ name: 'es_writer', call_cnt: 123, err_cnt: 4, mean_us: 2500, min_us: 500, max_us: 8000, variance: 100 }] } },
+  } }, meta: {} } }))
+  await page.goto('/joblens/admin/overview')
+  await page.getByTestId('admin-node-table').locator('tr').filter({ hasText: 'registered.example' }).getByRole('button', { name: '诊断' }).click()
+  const drawer = page.getByRole('dialog', { name: '节点配置与诊断' })
+  await expect(drawer.getByText('部分采样', { exact: true })).toBeVisible({ timeout: 5_000 })
+  const operations = drawer.getByTestId('collector-operation-table')
+  await expect(operations.getByRole('row').filter({ hasText: '回调' })).toContainText('3.25')
+  await expect(operations.getByRole('row').filter({ hasText: '采集' })).toContainText('1.75')
+  const writer = drawer.getByTestId('writer-perf-table').getByRole('row').filter({ hasText: 'es_writer' })
+  await expect(writer).toContainText('123')
+  await expect(writer).toContainText('2.5')
+  const raw = drawer.locator('details').filter({ hasText: '扩展证据' })
+  await expect(raw.locator('pre')).not.toBeVisible()
+  await raw.locator('summary').click()
+  await expect(raw.locator('pre')).toBeVisible()
+  await raw.locator('summary').click()
+  await drawer.locator('.el-drawer__body').evaluate(element => { element.scrollTop = 0 })
+  await page.screenshot({ path: '/tmp/joblens-admin-work/admin-node-performance.png' })
+})

@@ -5,6 +5,7 @@
   -->
   <div ref="dashboardElement" class="dashboard-container" v-loading="fullscreenLoading" element-loading-text="Loading..."
     element-loading-background="rgba(255, 255, 255, 0.7)">
+    <el-alert v-if="observeOnly" data-testid="observe-only-banner" title="只读查看：不会启动采集，也不会添加监控历史。" type="info" :closable="false" show-icon />
     <!-- 头部控制栏 -->
     <DetailHeaderControls
       :model-value="pickerRange"
@@ -12,6 +13,7 @@
       :jobId="jobInfo.jobId"
       :currentTime="currentTime"
       :isAdmin="isAdmin"
+      :observe-only="observeOnly"
       @change="handleTimeRangeChange"
       @editing="pause"
       @auto-refresh-change="handleAutoRefreshChange"
@@ -119,8 +121,9 @@ const route = useRoute()
 const router = useRouter()
 const { isAdmin } = useAuth()
 const jobId = (route.query.jobid as string) || ''
-const tgtUsername = (route.query.tgt_username as string) || ''
+const tgtUsername = (route.query.target_username as string) || (route.query.tgt_username as string) || ''
 const clusterName = (route.query.cluster_name as string) || ''
+const observeOnly = route.query.observe_only === '1'
 
 // ---- 响应式状态 ----
 const fullscreenLoading = ref(false)
@@ -316,6 +319,7 @@ async function handleFullRange(): Promise<void> {
 
 /** 添加作业到历史记录 */
 function addJobToHistory() {
+  if (observeOnly) return
   if (hasAddedToHistory.value) return
   hasAddedToHistory.value = true
 
@@ -387,6 +391,7 @@ async function refreshJobStatus(): Promise<void> {
 
 /** 打开页面时自动触发采集：仅 RUNNING 且尚未在监控中的作业，每次加载只触发一次。 */
 async function ensureCollection(): Promise<void> {
+  if (observeOnly) return
   if (autoCollectTriggered.value || jobInfo.status !== 'RUNNING' || !jobInfo.jobId) return
   autoCollectTriggered.value = true
   const groups = heJobRealGroup.value ? [heJobRealGroup.value] : undefined
@@ -603,6 +608,10 @@ onUnmounted(() => {
 
 /* ---- 多标签看板区域 ----
    看板内容撑满宽度 */
+.dashboard-container > .el-alert {
+  margin-bottom: var(--spacing-lg);
+}
+
 .detail-tabs {
   margin-top: var(--spacing-lg);
   border: 1px solid var(--border-color-lighter);

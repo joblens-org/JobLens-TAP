@@ -85,6 +85,8 @@ export function normalizeError(httpStatus: number, body: unknown): LegacyEnvelop
   let domainCode: string | undefined
   let message = ''
   if (body && typeof body === 'object') {
+    const detail = (body as Record<string, unknown>).detail
+    if (typeof detail === 'string') message = detail
     const err = (body as Record<string, unknown>).error
     if (err && typeof err === 'object') {
       const e = err as Record<string, unknown>

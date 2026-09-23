@@ -47,6 +47,9 @@
         <!-- 下拉菜单项 -->
         <template #dropdown>
           <el-dropdown-menu>
+            <el-dropdown-item v-if="isAdmin" command="admin-overview">
+              资源与作业总览
+            </el-dropdown-item>
             <el-dropdown-item v-if="isAdmin" command="layout">
               Edit Layout
             </el-dropdown-item>
@@ -103,7 +106,9 @@ function handleTitleClick() {
 
 /** 用户下拉菜单命令分发 */
 function handleUserMenuCommand(command: string): void {
-  if (command === 'layout') {
+  if (command === 'admin-overview' && isAdmin.value) {
+    router.push('/joblens/admin/overview')
+  } else if (command === 'layout') {
     router.push('/joblens/dashboard-layout')
   } else if (command === 'logout') {
     emit('logout-click')

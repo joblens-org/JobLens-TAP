@@ -15,7 +15,7 @@
     <!-- 右侧: 分享按钮 + 时间范围选择器 + 实时时钟 -->
     <div class="time-section">
       <el-button
-        v-if="isAdmin"
+        v-if="isAdmin && !observeOnly"
         text
         data-testid="debug-btn"
         @click="emit('debug-click')"
@@ -23,6 +23,7 @@
         Debug
       </el-button>
       <el-button
+        v-if="!observeOnly"
         type="primary"
         plain
         data-testid="share-btn"
@@ -82,12 +83,14 @@ const props = withDefaults(
     modelValue?: [string, string] | null
     /** 当前用户是否管理员（决定是否显示 Debug 入口） */
     isAdmin?: boolean
+    observeOnly?: boolean
     autoRefresh?: boolean
   }>(),
   {
     jobId: null,
     currentTime: '',
     isAdmin: false,
+    observeOnly: false,
     autoRefresh: false,
   }
 )

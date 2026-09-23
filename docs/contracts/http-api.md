@@ -1,5 +1,8 @@
 # JobLens 前端 HTTP API 契约（v1 冻结 + v2 变更注记）
 
+管理员资源与作业总览新增接口见 [admin-overview.md](admin-overview.md)：前缀
+`/api/v2/joblens/admin`，要求管理员会话，POST 额外校验 CSRF。
+
 > **契约 v2 变更（2026-09-19，公网收敛）**：
 > - 认证列全面收紧：前端面端点（含原公共端点 `query_clusters`/`collectors`/`job_opt`/详情流）
 >   一律要求有效会话（fail-closed）；豁免面见 `auth-storage.md` 的 v2 注记。

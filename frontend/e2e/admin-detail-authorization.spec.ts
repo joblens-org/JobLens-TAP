@@ -58,6 +58,7 @@ test('详情页管理员代查会把目标用户传给监控状态与自动采�
   await mockSharedDetailDependencies(page)
   const monitoringPayloads = await capturePayloads(page, '/joblens/job_is_monitoring')
   const collectPayloads = await capturePayloads(page, '/joblens/job_opt')
+  const historyPayloads = await capturePayloads(page, '/joblens/monitor_record')
   await page.route('**/api/v2/joblens/job_is_exist', route => route.fulfill({ json: {
     status: '200', msg: 'job exist', data: [{
       jobId: JOB_ID, owner: TARGET_USERNAME, jobStatus: 'RUNNING',
@@ -78,6 +79,7 @@ test('详情页管理员代查会把目标用户传给监控状态与自动采�
   await page.goto(detailURL('detail'))
   await expect.poll(() => monitoringPayloads.length).toBeGreaterThan(0)
   await expect.poll(() => collectPayloads.length).toBeGreaterThan(0)
+  await expect.poll(() => historyPayloads.length).toBe(1)
 
   // Then
   expect(monitoringPayloads[0]).toEqual(expect.objectContaining({
@@ -92,6 +94,48 @@ test('详情页管理员代查会把目标用户传给监控状态与自动采�
     target_username: TARGET_USERNAME,
     user_groups: [USER_GROUP],
   }))
+})
+
+test('管理总览只读查看及刷新详情不会启动采集或写入监控历史', async ({ page }) => {
+  await mockSharedDetailDependencies(page)
+  const writes: string[] = []
+  const reads: Record<string, unknown>[] = []
+  const monitoringPayloads = await capturePayloads(page, '/joblens/job_is_monitoring')
+  const streamPayloads = await capturePayloads(page, '/joblens/job_monitor_data/stream')
+  await page.route('**/api/v2/joblens/job_is_exist', route => {
+    reads.push(route.request().postDataJSON())
+    return route.fulfill({ json: { status: '200', msg: 'ok', data: [{
+      jobId: JOB_ID, owner: TARGET_USERNAME, jobStatus: 'RUNNING',
+      jobStartTime: '2026-09-20 10:40:21', JobNodeList: 'slot11@node.example',
+    }] } })
+  })
+  await page.route('**/api/v2/joblens/job_is_monitoring', route => route.fulfill({ json: {
+    status: '200', msg: 'ok', data: { is_monitoring: false, time_diff: null },
+  } }))
+  for (const endpoint of ['job_opt', 'monitor_record']) {
+    await page.route(`**/api/v2/joblens/${endpoint}`, route => {
+      writes.push(endpoint)
+      return route.fulfill({ json: { status: '200', msg: 'ok', data: null } })
+    })
+  }
+  const query = new URLSearchParams({ jobid: JOB_ID, cluster_name: CLUSTER_NAME, target_username: TARGET_USERNAME, real_group: USER_GROUP, observe_only: '1' })
+  await page.goto(`/joblens/detail?${query}`)
+  await expect(page.locator('.job-id-value')).toHaveText(JOB_ID)
+  await expect(page.locator('.el-loading-mask')).toHaveCount(0)
+  expect(writes).toEqual([])
+  await expect.poll(() => streamPayloads.length).toBeGreaterThan(0)
+  await page.getByTestId('full-range-btn').click()
+  await expect.poll(() => monitoringPayloads.length).toBeGreaterThan(0)
+  await expect(page.getByTestId('observe-only-banner')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.job-id-value')).toHaveText(JOB_ID)
+  await expect(page.locator('.el-loading-mask')).toHaveCount(0)
+  await expect.poll(() => streamPayloads.length).toBeGreaterThan(1)
+  expect(reads.length).toBeGreaterThan(1)
+  for (const payload of [...reads, ...monitoringPayloads, ...streamPayloads]) {
+    expect(payload).toMatchObject({ jobId: JOB_ID, cluster_name: CLUSTER_NAME, target_username: TARGET_USERNAME, user_groups: [USER_GROUP] })
+  }
+  expect(writes).toEqual([])
 })
 
 test('调试页管理员代查会把目标用户传给手动采集', async ({ page }) => {

@@ -43,6 +43,9 @@ describe('normalizeSuccess', () => {
 
 // normalizeError：HTTP 4xx/5xx 错误体 {error:{code,message}} → 旧 {status,msg,data}
 describe('normalizeError', () => {
+  it('preserves admin API detail errors so rejected batch previews explain their failure', () => {
+    expect(normalizeError(409, { detail: '当前选择已失效' }).msg).toBe('当前选择已失效')
+  })
   it('JOB_NOT_EXIST (http 404) → legacy J01', () => {
     const out = normalizeError(404, { error: { code: 'JOB_NOT_EXIST', message: 'gone' } })
     expect(out.status).toBe('J01')

@@ -53,6 +53,12 @@ const routes: RouteRecordRaw[] = [
     component: JoblensLayout,
     children: [
       {
+        path: 'admin/overview',
+        name: 'AdminOverview',
+        component: () => import('@/views/joblens/admin/index.vue'),
+        meta: { title: '资源与作业总览', requireAdmin: true }
+      },
+      {
         path: '',
         name: 'JobList',
         component: JobListPage,

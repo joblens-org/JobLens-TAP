@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/joblens/tap/internal/admin"
 
 	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/cluster"
@@ -105,9 +106,10 @@ func wireClusterMappings(cfg *config.Config, clusterMgr *cluster.Manager) error 
 // Store 与 Auth 是同一 SQLite 文件的两个独立连接池：store 承载作业元数据，
 // auth 承载会话/访问码。关闭必须幂等（测试与优雅退出可能重复调用）。
 type appHandles struct {
-	Router *gin.Engine
-	Store  *store.Store
-	Auth   *auth.Store
+	Router     *gin.Engine
+	Store      *store.Store
+	Auth       *auth.Store
+	AdminClose func()
 
 	closeOnce sync.Once
 	closeErr  error
@@ -120,6 +122,9 @@ func (h *appHandles) Close() error {
 	}
 	h.closeOnce.Do(func() {
 		var errs []error
+		if h.AdminClose != nil {
+			h.AdminClose()
+		}
 		if h.Auth != nil {
 			if err := h.Auth.Close(); err != nil {
 				errs = append(errs, err)
@@ -194,13 +199,14 @@ func assemble(cfg *config.Config) (*appHandles, error) {
 		return nil, fmt.Errorf("打开认证存储失败: %w", err)
 	}
 
-	router, err := buildRouter(cfg, clusterMgr, esMgr, st, authSt)
+	var closeAdmin func()
+	router, err := buildRouter(cfg, clusterMgr, esMgr, st, authSt, &closeAdmin)
 	if err != nil {
 		_ = authSt.Close()
 		_ = st.Close()
 		return nil, err
 	}
-	return &appHandles{Router: router, Store: st, Auth: authSt}, nil
+	return &appHandles{Router: router, Store: st, Auth: authSt, AdminClose: closeAdmin}, nil
 }
 
 // buildRouter 构造完整路由：TAP 数据面（公网收敛后仅 health + timeseries）+
@@ -211,7 +217,7 @@ func assemble(cfg *config.Config) (*appHandles, error) {
 //   - /data/timeseries 挂 TAPAuth（Bearer 访问令牌 + IP 白名单，未授权不裸奔）；
 //   - health 双入口（/health 与 /api/v2/joblens/health）共用同一实现；
 //   - AuthMiddleware 为 fail-closed（豁免表见 vizapi.isExemptPath）。
-func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *repository.ClientManager, st *store.Store, authSt *auth.Store) (*gin.Engine, error) {
+func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *repository.ClientManager, st *store.Store, authSt *auth.Store, adminClosers ...*func()) (*gin.Engine, error) {
 	corsOrigins, err := vizapi.CORSAllowedOriginsFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("CORS 配置非法: %w", err)
@@ -290,6 +296,16 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	})
 
 	// —— 前端面（T7 仪表盘与采集器元数据）——
+	adminSvc := admin.New(admin.Dependencies{
+		RegistryURL: cfg.ServiceRegistryURL, InventoryPath: os.Getenv("JOBLENS_ADMIN_INVENTORY_PATH"),
+		Config: cfg, Store: st, Clusters: jobsSvc.ListClusters, Scheduler: jobsSvc.QueryAdminCluster,
+		Lookup: jobsSvc.LookupAdminJob, ReadSamples: admin.NewSampleReader(cfg, esMgr, clusterMgr),
+	})
+	if len(adminClosers) > 0 && adminClosers[0] != nil {
+		*adminClosers[0] = adminSvc.Close
+	}
+	vizapi.RegisterAdminRoutes(apiV2.Group("/joblens/admin"), vizapi.AdminDeps{Service: adminSvc, Config: cfg, Store: st, Auth: authSt})
+
 	// 对照 legacy main.py：dashboard_router/collector_router 挂 prefix=/api/v2/joblens。
 	vizapi.RegisterDashboardRoutes(apiV2.Group("/joblens"), vizapi.DashboardDeps{
 		Config: cfg,

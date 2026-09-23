@@ -126,3 +126,20 @@ CREATE TABLE IF NOT EXISTS auth_login_throttle (
     fails        INTEGER NOT NULL DEFAULT 0,
     locked_until REAL
 );
+
+-- 管理员批次及逐节点结果检查点；幂等键按操作者隔离。
+CREATE TABLE IF NOT EXISTS admin_batches (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    cluster_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload TEXT NOT NULL CHECK (json_valid(payload)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (actor, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_batches_created
+ON admin_batches(created_at DESC, id DESC);
