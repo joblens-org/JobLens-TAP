@@ -89,14 +89,15 @@ type Summary struct {
 	CoverageComplete  bool           `json:"coverage_complete"`
 }
 type Overview struct {
-	GeneratedAt string             `json:"generated_at"`
-	Clusters    []jobs.ClusterInfo `json:"clusters"`
-	Collectors  []string           `json:"collectors"`
-	Nodes       []Node             `json:"nodes"`
-	Jobs        []Job              `json:"jobs"`
-	Sources     []jobs.AdminSource `json:"sources"`
-	Summary     Summary            `json:"summary"`
-	Top         map[string][]Job   `json:"top"`
+	JobFilter   jobs.AdminJobFilter `json:"job_filter"`
+	GeneratedAt string              `json:"generated_at"`
+	Clusters    []jobs.ClusterInfo  `json:"clusters"`
+	Collectors  []string            `json:"collectors"`
+	Nodes       []Node              `json:"nodes"`
+	Jobs        []Job               `json:"jobs"`
+	Sources     []jobs.AdminSource  `json:"sources"`
+	Summary     Summary             `json:"summary"`
+	Top         map[string][]Job    `json:"top"`
 }
 type Sample struct {
 	ClusterName, Tag, JobID, Host, Step, Collector, Owner string
@@ -111,7 +112,7 @@ type Dependencies struct {
 	Store         *store.Store
 	HTTPClient    *http.Client
 	Clusters      func() []jobs.ClusterInfo
-	Scheduler     func(context.Context, string) (jobs.AdminClusterSnapshot, error)
+	Scheduler     func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error)
 	Lookup        func(context.Context, string, string, string) (jobs.AdminJob, error)
 	ReadSamples   func(context.Context, string, []jobs.AdminJob, time.Time) ([]Sample, error)
 	Now           func() time.Time

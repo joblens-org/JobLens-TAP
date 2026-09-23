@@ -43,6 +43,8 @@ export interface AdminJob {
   submitted_at: string
   nodes: string[]
   slot?: string
+  hepjob_job_type?: string
+  hepjob_real_group?: string
   node_refs: {
     hostname: string
     node_id?: string
@@ -55,6 +57,7 @@ export interface AdminJob {
 }
 
 export interface AdminOverview {
+  job_filter?: AdminJobFilters
   generated_at: string
   clusters: { name: string, display_name: string, type: string, tags: string[] }[]
   collectors: string[]
@@ -119,12 +122,17 @@ export interface BatchPreview {
 
 const base = '/joblens/admin'
 
-export function getAdminOverview(clusterName?: string, signal?: AbortSignal): Promise<AdminOverview> {
-  return apiClient.get(`${base}/overview`, { params: clusterName ? { cluster_name: clusterName } : {}, signal }).then(unwrapData<AdminOverview>)
+export interface AdminJobFilters {
+  hepjob_job_type?: string
+  hepjob_real_group?: string
 }
 
-export function getAdminNode(id: string, signal?: AbortSignal): Promise<AdminNode & { jobs: AdminJob[] }> {
-  return apiClient.get(`${base}/nodes/${encodeURIComponent(id)}`, { signal }).then(unwrapData<AdminNode & { jobs: AdminJob[] }>)
+export function getAdminOverview(params: AdminJobFilters & { cluster_name?: string } = {}, signal?: AbortSignal): Promise<AdminOverview> {
+  return apiClient.get(`${base}/overview`, { params, signal }).then(unwrapData<AdminOverview>)
+}
+
+export function getAdminNode(id: string, signal?: AbortSignal, filters: AdminJobFilters = {}): Promise<AdminNode & { jobs: AdminJob[] }> {
+  return apiClient.get(`${base}/nodes/${encodeURIComponent(id)}`, { params: filters, signal }).then(unwrapData<AdminNode & { jobs: AdminJob[] }>)
 }
 
 export function previewCollectionBatch(request: BatchRequest): Promise<BatchPreview> {

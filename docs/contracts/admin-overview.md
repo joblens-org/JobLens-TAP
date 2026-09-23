@@ -24,6 +24,12 @@
 | GET `/collection-batches` | 最近 100 个批次；后台活动批次扫描不受此限制 |
 | GET `/collection-batches/{id}` | 操作者、逐节点状态、采集器、确认时间及截止时间 |
 
+`/overview`、`/jobs`、`/nodes` 和 `/nodes/{id}` 支持可选参数 `hepjob_job_type`（ClassAd `HepJob_JobType`）与 `hepjob_real_group`（ClassAd `HepJob_RealGroup`）。每个参数仅接受一个值，去除首尾空白后区分大小写精确匹配；两项同时提供时取交集，缺失对应属性的作业不匹配，空值不限制。每项最多 256 字节 UTF-8，不接受控制字符或重复参数，非法输入返回 422。
+
+例如：`GET /api/v2/joblens/admin/overview?cluster_name=compute&hepjob_job_type=simulation&hepjob_real_group=juno`。Condor RESTD 的 `constraint` 和 CLI 的 `-constraint` 在调度查询时应用条件，并投影返回两个属性；ES 只查询筛选后的作业。应用 ClassAd 筛选时跳过非 Condor 作业来源，标记 `not_applicable`；不将这些属性映射为 Slurm account/name。
+
+作业响应增加 `hepjob_job_type`、`hepjob_real_group`，未提供时为空字符串；总览的 `job_filter` 回显实际条件。ClassAd 所属组与调度器 `tag` 独立，作业身份、只读下钻和批量采集仍使用原有 tag。运行作业数、样本状态与排名表示筛选范围内的结果。页面点击“查询作业”或按回车提交条件，URL 保存已应用的条件及集群，刷新保留条件；“重置筛选”清空两项。节点详情沿用当前 ClassAd 条件。
+
 预检请求：
 
 ```json
@@ -43,6 +49,8 @@
 批内及跨批合计最多两路下发，同一 Agent 保持串行。SQLite 保存操作者、幂等身份与结果。外部写入前保存 `dispatching`；不确定响应先重新读取登记，不自动重试 add。重启后未确认操作标为中断，已确认登记继续观察；作业离开调度队列后仍按批次保存的身份检查 ES。
 
 ## 刷新与统计口径
+
+总览缓存只复用集群和 ClassAd 条件都相同的结果；每个集群最多保留最近一组条件，避免任意筛选值导致缓存无限增长。
 
 总览共享缓存 30 秒、节点运行诊断 60 秒、硬件一小时。后台有界队列收集节点诊断，首屏可能显示待诊断；前端不直接遍历 Agent。默认样本窗口 15 分钟，新鲜度为 `max(60 秒, 3 × 周期)`。RPC、采集执行、Writer 性能和 ES 新鲜度分别呈现；空闲不是故障，Writer 调用成功不等于 ES 已确认写入。
 

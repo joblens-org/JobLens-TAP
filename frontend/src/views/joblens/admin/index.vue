@@ -50,6 +50,18 @@
         <el-button @click="resetFilters">重置筛选</el-button>
       </section>
 
+      <form class="classad-filters" aria-label="Condor 作业筛选" @submit.prevent="applyClassAdFilters">
+        <label>作业类型（HepJob_JobType）
+          <el-input v-model="classAdDraft.hepJobType" aria-label="HepJob_JobType" placeholder="输入完整值，留空不限" maxlength="256" clearable />
+        </label>
+        <label>所属组（HepJob_RealGroup）
+          <el-input v-model="classAdDraft.hepRealGroup" aria-label="HepJob_RealGroup" placeholder="输入完整值，留空不限" maxlength="256" clearable />
+        </label>
+        <el-button native-type="submit" type="primary">查询作业</el-button>
+        <p class="classad-note">仅适用于 Condor 作业；区分大小写精确匹配，同时填写时须满足两个条件。</p>
+      </form>
+      <p v-if="classAdActive" class="capacity-note" data-testid="classad-scope">已应用：HepJob_JobType = {{ filters.hepJobType || '不限' }}，HepJob_RealGroup = {{ filters.hepRealGroup || '不限' }}。运行作业数、采样状态及排名仅统计匹配作业。</p>
+
       <section class="summary" aria-label="当前筛选统计">
         <article><span>注册节点</span><strong data-testid="registered-nodes">{{ stats.registeredNodes }}</strong><small>已知配置 {{ stats.configKnownNodes }} · 未知 {{ stats.unknownConfigNodes }}</small></article>
         <article><span>物理核 / 线程</span><strong>{{ formatCapacity(stats.physicalCores) }} <em>/ {{ formatCapacity(stats.threads) }}</em></strong><small>已知硬件容量小计</small></article>
@@ -79,7 +91,7 @@
           <el-table-column prop="memory" label="内存容量" min-width="150" sortable="custom"><template #default="{ row }"><div>配置 {{ formatBytes(row.hardware.memory_bytes) }}</div><small class="muted">可见 {{ formatBytes(row.hardware.system_memory_bytes) }}</small></template></el-table-column>
           <el-table-column label="GPU" min-width="140"><template #default="{ row }">{{ gpuText(row) }}</template></el-table-column>
           <el-table-column label="配置来源 / 匹配" min-width="135"><template #default="{ row }"><div>{{ statusLabel(row.hardware.source) }}</div><small class="muted">{{ statusLabel(row.config_match) }}</small></template></el-table-column>
-          <el-table-column prop="running_jobs" label="运行作业" width="110" sortable="custom" />
+          <el-table-column prop="running_jobs" :label="classAdActive ? '匹配的运行作业' : '运行作业'" min-width="130" sortable="custom" />
           <el-table-column label="采集 / 最近样本" min-width="165"><template #default="{ row }"><div>{{ sampleStatusLabel(row.collection_status) }}</div><small class="muted">{{ time(row.last_sample_at) }}</small></template></el-table-column>
           <el-table-column label="诊断" width="80" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="drawerNodeId = row.id">诊断</el-button></template></el-table-column>
         </el-table>
@@ -111,6 +123,8 @@
           </el-table-column>
           <el-table-column prop="job_id" label="作业 ID" min-width="140" sortable="custom" />
           <el-table-column prop="owner" label="用户" min-width="110" sortable="custom" />
+          <el-table-column prop="hepjob_job_type" label="HepJob_JobType" min-width="165" sortable="custom"><template #default="{ row }">{{ row.hepjob_job_type || '未提供' }}</template></el-table-column>
+          <el-table-column prop="hepjob_real_group" label="HepJob_RealGroup" min-width="180" sortable="custom"><template #default="{ row }">{{ row.hepjob_real_group || '未提供' }}</template></el-table-column>
           <el-table-column label="集群 / 标签" min-width="155"><template #default="{ row }">{{ row.cluster_name }}<br><small class="muted">{{ row.tag }}</small></template></el-table-column>
           <el-table-column prop="status" label="状态" width="110" sortable="custom"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
           <el-table-column label="节点" min-width="195"><template #default="{ row }"><div v-for="node in row.node_refs" :key="node.hostname">{{ node.hostname }} <small v-if="!node.in_scope" class="muted">范围外</small></div></template></el-table-column>
@@ -122,7 +136,7 @@
         </el-table>
         <el-pagination v-model:current-page="jobPage" :page-size="20" :total="filtered.jobs.length" layout="total, prev, pager, next" />
       </section>
-      <NodeDrawer :node-id="drawerNodeId" @close="drawerNodeId = ''" />
+      <NodeDrawer :node-id="drawerNodeId" :job-filters="classAdQuery" @close="drawerNodeId = ''" />
       <BatchDrawer :open="batchOpen" :request="batchRequest" @close="batchOpen = false" @submission-started="batchCommitted = true" @submitted="loadOverview" />
     </div>
   </el-config-provider>
@@ -130,6 +144,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { getAdminOverview, type AdminJob, type AdminNode, type AdminOverview, type BatchRequest } from '@/api/admin'
 import { filterOverview, formatBytes, formatCapacity, gpuCount, nodeMemory, observationRoute, sampleStatusLabel, selectBatchJobs, statusLabel, summarizeOverview, type OverviewFilters } from '@/domain/adminOverview'
@@ -137,12 +152,18 @@ import BatchDrawer from './BatchDrawer.vue'
 import NodeDrawer from './NodeDrawer.vue'
 import Rankings from './Rankings.vue'
 
+const route = useRoute()
+const router = useRouter()
+function queryValue(key: string): string { return typeof route.query[key] === 'string' ? route.query[key].trim() : '' }
 const overview = ref<AdminOverview | null>(null)
 const clusters = ref<AdminOverview['clusters']>([])
 const loading = ref(false)
 const error = ref('')
 const visible = ref(document.visibilityState === 'visible')
-const filters = reactive<OverviewFilters>({ cluster: '', cpuModel: '', minMemoryGiB: undefined, gpuModel: '', tag: '', nodeId: '', jobStatus: '', owner: '', search: '' })
+const filters = reactive<OverviewFilters>({ cluster: queryValue('cluster_name'), cpuModel: '', minMemoryGiB: undefined, gpuModel: '', tag: '', nodeId: '', jobStatus: '', owner: '', search: '', hepJobType: queryValue('hepjob_job_type'), hepRealGroup: queryValue('hepjob_real_group') })
+const classAdDraft = reactive({ hepJobType: filters.hepJobType || '', hepRealGroup: filters.hepRealGroup || '' })
+const classAdActive = computed(() => Boolean(filters.hepJobType || filters.hepRealGroup))
+const classAdQuery = computed(() => ({ hepjob_job_type: filters.hepJobType || undefined, hepjob_real_group: filters.hepRealGroup || undefined }))
 const filtered = computed(() => filterOverview(overview.value?.nodes ?? [], overview.value?.jobs ?? [], filters))
 const stats = computed(() => summarizeOverview(filtered.value.nodes, filtered.value.jobs))
 const unknownGPUCount = computed(() => filtered.value.nodes.filter(node => gpuCount(node) == null).length)
@@ -202,7 +223,17 @@ function openHistory() {
   batchOpen.value = true
 }
 function resetFilters() {
-  Object.assign(filters, { cpuModel: '', minMemoryGiB: undefined, gpuModel: '', tag: '', nodeId: '', jobStatus: '', owner: '', search: '' })
+  Object.assign(classAdDraft, { hepJobType: '', hepRealGroup: '' })
+  Object.assign(filters, { cpuModel: '', minMemoryGiB: undefined, gpuModel: '', tag: '', nodeId: '', jobStatus: '', owner: '', search: '', hepJobType: '', hepRealGroup: '' })
+}
+function applyClassAdFilters() {
+  const next = { hepJobType: classAdDraft.hepJobType.trim(), hepRealGroup: classAdDraft.hepRealGroup.trim() }
+  Object.assign(classAdDraft, next)
+  if (next.hepJobType === filters.hepJobType && next.hepRealGroup === filters.hepRealGroup) {
+    void loadOverview()
+  } else {
+    Object.assign(filters, next)
+  }
 }
 watch(filtered, () => {
   if (batchOpen.value && batchRequest.value && !batchCommitted.value && batchRequest.value.jobs.some(requested => !selectedJobs.value.some(job => job.job_id === requested.job_id && job.tag === requested.tag && job.submitted_at === requested.submitted_at))) {
@@ -231,7 +262,7 @@ async function loadOverview() {
   loading.value = true
   error.value = ''
   try {
-    const result = await getAdminOverview(filters.cluster || undefined, signal)
+    const result = await getAdminOverview({ cluster_name: filters.cluster || undefined, ...classAdQuery.value }, signal)
     if (current !== generation) return
     overview.value = result
     clusters.value = [...new Map([...clusters.value, ...result.clusters].map(cluster => [cluster.name, cluster])).values()]
@@ -241,9 +272,19 @@ async function loadOverview() {
     if (current === generation) loading.value = false
   }
 }
-watch(() => filters.cluster, () => {
+watch(() => [route.query.cluster_name, route.query.hepjob_job_type, route.query.hepjob_real_group], () => {
+  if (route.name !== 'AdminOverview') return
+  const next = { cluster: queryValue('cluster_name'), hepJobType: queryValue('hepjob_job_type'), hepRealGroup: queryValue('hepjob_real_group') }
+  if (next.cluster === filters.cluster && next.hepJobType === filters.hepJobType && next.hepRealGroup === filters.hepRealGroup) return
+  Object.assign(filters, next)
+  Object.assign(classAdDraft, { hepJobType: next.hepJobType, hepRealGroup: next.hepRealGroup })
+})
+watch(() => [filters.cluster, filters.hepJobType, filters.hepRealGroup], () => {
   selectedKeys.value = []
   filters.nodeId = ''
+  drawerNodeId.value = ''
+  overview.value = null
+  void router.replace({ query: { ...route.query, cluster_name: filters.cluster || undefined, ...classAdQuery.value } })
   void loadOverview()
 })
 function visibilityChanged() {
@@ -287,6 +328,9 @@ h1 { margin: 0; font-size: 27px; letter-spacing: -0.5px; }
 .filters label { font-size: 12px; display: flex; flex-direction: column; gap: 8px; color: var(--el-text-color-regular); }
 .filters input[type=number] { width: 100%; box-sizing: border-box; border: 1px solid var(--el-border-color); border-radius: 4px; height: 32px; padding: 0 11px; color: var(--el-text-color-regular); }
 .filters input:focus { outline: 1px solid var(--el-color-primary); }
+.classad-filters { display: grid; grid-template-columns: repeat(2, minmax(180px, 1fr)) auto; align-items: end; gap: 12px 16px; margin-bottom: 18px; padding: 16px 18px; background: white; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; }
+.classad-filters label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--el-text-color-regular); }
+.classad-note { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--el-text-color-secondary); }
 .summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .summary article { background: white; border: 1px solid var(--el-border-color-lighter); border-top: 3px solid var(--el-color-primary-light-5); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 9px; }
 .summary span { font-size: 12px; color: var(--el-text-color-secondary); }
@@ -317,5 +361,5 @@ input:disabled { cursor: not-allowed; }
 a { color: var(--el-color-primary); text-decoration: none; }
 @media (max-width: 1350px) { .summary { grid-template-columns: repeat(3, 1fr); } .filters { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 900px) { .admin-overview { padding: 16px; } .page-heading { flex-direction: column; } .header-actions { flex-wrap: wrap; } .refresh-status { text-align: left; } .section-heading { align-items: flex-start; flex-wrap: wrap; } }
-@media (max-width: 600px) { .summary { grid-template-columns: repeat(2, 1fr); } .filters { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .summary { grid-template-columns: repeat(2, 1fr); } .filters, .classad-filters { grid-template-columns: 1fr; } }
 </style>

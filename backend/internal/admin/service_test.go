@@ -39,11 +39,11 @@ func TestOverviewUsesOnlyRegistryNodesAndDeduplicatesCapacity(t *testing.T) {
 		http.Error(w, "unavailable", 503)
 	}))
 	defer upstream.Close()
-	svc := New(Dependencies{RegistryURL: upstream.URL, InventoryPath: path, Clusters: func() []jobs.ClusterInfo { return []jobs.ClusterInfo{{Name: "c", Type: "condor", Tags: []string{"t"}}} }, Scheduler: func(context.Context, string) (jobs.AdminClusterSnapshot, error) {
+	svc := New(Dependencies{RegistryURL: upstream.URL, InventoryPath: path, Clusters: func() []jobs.ClusterInfo { return []jobs.ClusterInfo{{Name: "c", Type: "condor", Tags: []string{"t"}}} }, Scheduler: func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error) {
 		return jobs.AdminClusterSnapshot{Complete: true, Jobs: []jobs.AdminJob{{ClusterName: "c", ClusterType: "condor", Tag: "t", JobID: "1.0", Owner: "alice", Status: "RUNNING", SubmittedAt: "2026-09-23 10:00:00", Nodes: []string{"node1", "not-deployed"}}}}, nil
 	}, Now: func() time.Time { return time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC) }})
 	defer svc.Close()
-	got, err := svc.Overview(context.Background(), "")
+	got, err := svc.Overview(context.Background(), "", jobs.AdminJobFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestOverviewUsesOnlyRegistryNodesAndDeduplicatesCapacity(t *testing.T) {
 	if len(got.Jobs) != 1 || len(got.Jobs[0].NodeRefs) != 2 || got.Jobs[0].NodeRefs[1].InScope {
 		t.Fatalf("lost out-of-scope instance: %+v", got.Jobs)
 	}
-	node, _, e := svc.Node(context.Background(), got.Nodes[0].ID)
+	node, _, e := svc.Node(context.Background(), got.Nodes[0].ID, jobs.AdminJobFilter{})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -16,8 +16,9 @@ import (
 )
 
 type snapshotCache struct {
-	at    time.Time
-	value Overview
+	at     time.Time
+	value  Overview
+	filter jobs.AdminJobFilter
 }
 type Service struct {
 	deps            Dependencies
@@ -127,11 +128,14 @@ func (s *Service) applyCached(n *Node) {
 	n.Hardware = mergeHardware(n.Hardware, h.hardware)
 }
 
-func (s *Service) Overview(ctx context.Context, clusterName string) (Overview, error) {
+func (s *Service) Overview(ctx context.Context, clusterName string, filter jobs.AdminJobFilter) (Overview, error) {
+	if err := filter.Validate(); err != nil {
+		return Overview{}, err
+	}
 	s.ensureWorkers()
 	s.snapshotMu.Lock()
 	defer s.snapshotMu.Unlock()
-	if c, ok := s.snapshots[clusterName]; ok && s.now().Sub(c.at) < 30*time.Second {
+	if c, ok := s.snapshots[clusterName]; ok && c.filter == filter && s.now().Sub(c.at) < 30*time.Second {
 		return cloneOverview(c.value), nil
 	}
 	services, err := s.listServices(ctx)
@@ -139,6 +143,7 @@ func (s *Service) Overview(ctx context.Context, clusterName string) (Overview, e
 		return Overview{}, err
 	}
 	out := Overview{GeneratedAt: s.now().UTC().Format(time.RFC3339Nano), Clusters: s.clusters(), Collectors: append([]string{}, Collectors...), Nodes: s.registryNodes(services), Jobs: []Job{}, Sources: []jobs.AdminSource{{Status: "ok", Tag: "registry", Complete: true}}, Top: map[string][]Job{}}
+	out.JobFilter = filter
 	// snapshotMu 保护跨集群共享的只读清单及错误缓存。
 	if !s.inventoryLoaded || s.now().Sub(s.inventoryAt) >= time.Hour {
 		s.inventory, s.inventoryErr = LoadInventory(s.deps.InventoryPath)
@@ -170,7 +175,7 @@ func (s *Service) Overview(ctx context.Context, clusterName string) (Overview, e
 			out.Sources = append(out.Sources, jobs.AdminSource{ClusterName: c.Name, Status: "unavailable", Error: "Scheduler is not configured"})
 			continue
 		}
-		snap, e := s.deps.Scheduler(ctx, c.Name)
+		snap, e := s.deps.Scheduler(ctx, c.Name, filter)
 		if e != nil {
 			complete = false
 			out.Sources = append(out.Sources, jobs.AdminSource{ClusterName: c.Name, Status: "error", Error: e.Error()})
@@ -238,7 +243,8 @@ func (s *Service) Overview(ctx context.Context, clusterName string) (Overview, e
 		}
 		out.Top[metric] = list
 	}
-	s.snapshots[clusterName] = snapshotCache{s.now(), out}
+	// 每个集群只保留最近一组条件，避免任意筛选值无限扩张缓存。
+	s.snapshots[clusterName] = snapshotCache{at: s.now(), value: out, filter: filter}
 	return cloneOverview(out), nil
 }
 
@@ -254,8 +260,8 @@ func cloneOverview(o Overview) Overview {
 	}
 	return result
 }
-func (s *Service) Node(ctx context.Context, id string) (Node, []Job, error) {
-	o, e := s.Overview(ctx, "")
+func (s *Service) Node(ctx context.Context, id string, filter jobs.AdminJobFilter) (Node, []Job, error) {
+	o, e := s.Overview(ctx, "", filter)
 	if e != nil {
 		return Node{}, nil, e
 	}

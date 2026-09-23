@@ -15,6 +15,7 @@ const nodes: AdminNode[] = [{
 }]
 const jobs: AdminJob[] = [{
   key: 'a-123', job_id: '123.0', cluster_name: 'cluster-a', cluster_type: 'condor', tag: 'cpu', owner: 'alice', status: 'RUNNING', submitted_at: createdAt,
+  hepjob_job_type: 'sim', hepjob_real_group: 'juno',
   nodes: ['registered.example', 'outside.example'], node_refs: [
     { hostname: 'registered.example', node_id: 'registered-1', in_scope: true, collectors: { proc: { registration: 'missing', sample_status: 'no_samples' } } },
     { hostname: 'outside.example', in_scope: false, collectors: {} },
@@ -24,6 +25,110 @@ const overview: AdminOverview = {
   generated_at: createdAt, clusters: [{ name: 'cluster-a', display_name: '测试集群', type: 'condor', tags: ['cpu', 'gpu'] }], collectors: ['proc'], nodes, jobs, sources: [{ cluster_name: 'cluster-a', tag: 'cpu', status: 'ok', complete: true }],
   summary: { registered_nodes: 2, config_known_nodes: 1, physical_cores: 32, threads: 64, memory_bytes: 137438953472, system_memory_bytes: null, gpu_count: 0, status_counts: { online: 1, unknown: 1 }, cpu_models: { 'AMD EPYC': 1 }, gpu_models: {}, job_status_counts: { RUNNING: 1 }, user_counts: { alice: 1 }, in_scope_instances: 1, sampled_instances: 0, coverage_complete: true },
   top: { cpu: jobs, rss: jobs, io: jobs },
+}
+
+test('ClassAd 筛选提交后查询上游，自动刷新及节点详情保留条件，重置后恢复全部作业', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  const list: AdminJob[] = [jobs[0]!, { ...jobs[0]!, key: 'a-124', job_id: '124.0', hepjob_real_group: 'other' }, { ...jobs[0]!, key: 'a-125', job_id: '125.0', hepjob_job_type: 'analysis' }]
+  const queries: URLSearchParams[] = []
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes('/admin/')) writes.push(request.url())
+  })
+  await page.route('**/api/v2/joblens/admin/overview*', route => {
+    const query = new URL(route.request().url()).searchParams
+    queries.push(query)
+    const selected = list.filter(job => (!query.get('hepjob_job_type') || job.hepjob_job_type === query.get('hepjob_job_type')) && (!query.get('hepjob_real_group') || job.hepjob_real_group === query.get('hepjob_real_group')))
+    return route.fulfill({ json: { data: { ...overview, jobs: selected }, meta: {} } })
+  })
+  let nodeQuery: URLSearchParams | undefined
+  await page.route('**/api/v2/joblens/admin/nodes/registered-1*', route => {
+    nodeQuery = new URL(route.request().url()).searchParams
+    return route.fulfill({ json: { data: { ...nodes[0], jobs }, meta: {} } })
+  })
+  await page.goto('/joblens/admin/overview')
+  await expect(page.getByLabel('HepJob_JobType', { exact: true })).toBeVisible({ timeout: 2_000 })
+  const table = page.getByTestId('admin-job-table')
+  await expect(table.getByRole('link', { name: '只读查看' })).toHaveCount(3)
+  await page.getByRole('combobox', { name: '集群', exact: true }).press('Enter')
+  await page.getByRole('option', { name: '测试集群' }).click()
+  await expect.poll(() => queries.length).toBe(2)
+  await page.getByLabel('选择作业 123.0').check()
+  await page.getByLabel('HepJob_JobType', { exact: true }).fill(' sim ')
+  await page.getByLabel('HepJob_RealGroup', { exact: true }).fill('juno')
+  expect(queries).toHaveLength(2)
+  await page.getByRole('button', { name: '查询作业', exact: true }).click()
+  await expect(table.getByRole('link', { name: '只读查看' })).toHaveCount(1)
+  expect(queries.at(-1)?.get('hepjob_job_type')).toBe('sim')
+  expect(queries.at(-1)?.get('hepjob_real_group')).toBe('juno')
+  await expect(table).toContainText('sim')
+  await expect(table).toContainText('juno')
+  await expect(table.getByRole('link', { name: '只读查看' })).toHaveAttribute('href', /real_group=cpu/)
+  await expect(page.getByLabel('选择作业 123.0')).not.toBeChecked()
+  await expect(page.getByTestId('registered-nodes')).toHaveText('2')
+  await expect(page).toHaveURL(/hepjob_job_type=sim/)
+  const beforeRefresh = queries.length
+  await page.clock.fastForward(30_001)
+  await expect.poll(() => queries.length).toBe(beforeRefresh + 1)
+  expect(queries.at(-1)?.get('hepjob_real_group')).toBe('juno')
+  await page.getByTestId('admin-node-table').locator('tr').filter({ hasText: 'registered.example' }).getByRole('button', { name: '诊断' }).click()
+  await expect(page.getByRole('dialog', { name: '节点配置与诊断' }).getByRole('heading', { name: 'registered.example' })).toBeVisible()
+  expect(nodeQuery?.get('hepjob_job_type')).toBe('sim')
+  expect(nodeQuery?.get('hepjob_real_group')).toBe('juno')
+  await page.getByRole('dialog', { name: '节点配置与诊断' }).getByRole('button', { name: /Close|关闭此对话框/ }).click()
+  await page.getByRole('button', { name: '重置筛选' }).click()
+  await expect(table.getByRole('link', { name: '只读查看' })).toHaveCount(3)
+  await expect(page.getByLabel('HepJob_JobType', { exact: true })).toHaveValue('')
+  expect(queries.at(-1)?.has('hepjob_job_type')).toBe(false)
+  expect(queries.at(-1)?.has('hepjob_real_group')).toBe(false)
+  expect(writes).toEqual([])
+})
+
+test('ClassAd 筛选链接和整页刷新从第一次请求起保留条件', async ({ page }) => {
+  await setup(page)
+  const queries: URLSearchParams[] = []
+  await page.route('**/api/v2/joblens/admin/overview*', route => {
+    queries.push(new URL(route.request().url()).searchParams)
+    return route.fulfill({ json: { data: overview, meta: {} } })
+  })
+  await page.goto('/joblens/admin/overview?cluster_name=cluster-a&hepjob_job_type=sim&hepjob_real_group=juno')
+  await expect(page.getByTestId('admin-job-table').getByRole('link', { name: '只读查看' })).toHaveCount(1)
+  expect(queries[0]?.get('hepjob_job_type')).toBe('sim')
+  expect(queries[0]?.get('hepjob_real_group')).toBe('juno')
+  await page.reload()
+  await expect(page.getByLabel('HepJob_JobType', { exact: true })).toHaveValue('sim')
+  await expect.poll(() => queries.length).toBe(2)
+  expect(queries.every(query => query.get('hepjob_job_type') === 'sim' && query.get('hepjob_real_group') === 'juno')).toBe(true)
+})
+
+for (const overviewPath of ['/joblens/admin/overview', '/joblens/admin/overview/']) {
+  test(`同页导航与浏览器返回同步 ClassAd 条件并撤销旧作业选择（${overviewPath}）`, async ({ page }) => {
+    await setup(page)
+    const queries: URLSearchParams[] = []
+    await page.route('**/api/v2/joblens/admin/overview*', route => {
+      queries.push(new URL(route.request().url()).searchParams)
+      return route.fulfill({ json: { data: overview, meta: {} } })
+    })
+    await page.goto(`${overviewPath}?cluster_name=cluster-a&hepjob_job_type=sim&hepjob_real_group=juno`)
+    await page.getByLabel('选择作业 123.0').check()
+    await page.locator('.user-info').click()
+    await page.getByRole('menuitem', { name: '资源与作业总览' }).click()
+    await expect(page.getByLabel('HepJob_JobType', { exact: true })).toHaveValue('', { timeout: 2_000 })
+    await expect(page.getByLabel('HepJob_RealGroup', { exact: true })).toHaveValue('')
+    await expect.poll(() => queries.length).toBe(2)
+    expect(queries[1]?.has('hepjob_job_type')).toBe(false)
+    expect(queries[1]?.has('hepjob_real_group')).toBe(false)
+    await expect(page.getByLabel('选择作业 123.0')).not.toBeChecked()
+    await expect(page.getByLabel('选择作业 123.0')).toBeDisabled()
+    await page.goBack()
+    await expect(page.getByLabel('HepJob_JobType', { exact: true })).toHaveValue('sim')
+    await expect(page.getByLabel('HepJob_RealGroup', { exact: true })).toHaveValue('juno')
+    await expect.poll(() => queries.length).toBe(3)
+    expect(queries[2]?.get('hepjob_job_type')).toBe('sim')
+    expect(queries[2]?.get('hepjob_real_group')).toBe('juno')
+    await expect(page.getByLabel('选择作业 123.0')).not.toBeChecked()
+  })
 }
 
 async function setup(page: Page, isAdmin = true) {

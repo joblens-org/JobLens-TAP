@@ -45,7 +45,7 @@ func TestQueryAdminClusterUsesConfiguredTagsAndKeepsIdenticalIDs(t *testing.T) {
 		rc.Entry.GroupScheddMap = map[string]string{"admins": "only-for-group"}
 		return rc, nil
 	}
-	result, err := svc.QueryAdminCluster(context.Background(), "c")
+	result, err := svc.QueryAdminCluster(context.Background(), "c", AdminJobFilter{})
 	if err != nil || result.Complete || len(result.Jobs) != 2 || len(result.Sources) != 3 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -99,9 +99,20 @@ func TestQueryAdminClusterDoesNotUseFallbackWhenTagsMissing(t *testing.T) {
 		rc.Entry.FallbackSchedd = "fallback"
 		return rc, nil
 	}
-	result, err := svc.QueryAdminCluster(context.Background(), "c")
+	result, err := svc.QueryAdminCluster(context.Background(), "c", AdminJobFilter{})
 	if err != nil || result.Complete || len(result.Sources) != 1 || result.Sources[0].Error == "" {
 		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+func TestAdminClassAdFilterSkipsSlurmWithoutQuerying(t *testing.T) {
+	svc := NewService(&config.Config{}, nil, nil)
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) {
+		return &ResolvedCluster{Name: "slurm", Type: "slurm", Tags: []string{"tag"}}, nil
+	}
+	result, err := svc.QueryAdminCluster(context.Background(), "slurm", AdminJobFilter{RealGroup: "juno"})
+	if err != nil || !result.Complete || len(result.Jobs) != 0 || len(result.Sources) != 1 || result.Sources[0].Status != "not_applicable" {
+		t.Fatalf("ClassAd filter must not query Slurm: %+v err=%v", result, err)
 	}
 }
 
@@ -131,7 +142,7 @@ func TestAdminSlurmSourceRequiresSingletonIncludingHiddenClusters(t *testing.T) 
 				t.Fatal(err)
 			}
 			svc := NewService(&config.Config{Viz: config.VizConfig{SlurmBackend: "restd", SlurmRestdBaseURL: server.URL, HiddenClusters: []string{"hidden"}}}, manager, nil)
-			result, err := svc.QueryAdminCluster(context.Background(), "first")
+			result, err := svc.QueryAdminCluster(context.Background(), "first", AdminJobFilter{})
 			if err != nil {
 				t.Fatal(err)
 			}

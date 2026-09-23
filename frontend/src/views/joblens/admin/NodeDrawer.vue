@@ -55,9 +55,12 @@
           </details>
         </section>
         <h3>关联作业（{{ node.jobs.length }}）</h3>
+        <p v-if="jobFilters?.hepjob_job_type || jobFilters?.hepjob_real_group" class="muted">仅显示符合当前 HepJob 筛选条件的关联作业及样本状态。</p>
         <el-table :data="node.jobs" size="small" empty-text="暂无关联作业">
           <el-table-column prop="job_id" label="作业" min-width="120" />
           <el-table-column prop="owner" label="用户" min-width="100" />
+          <el-table-column label="HepJob_JobType" min-width="155"><template #default="{ row }">{{ row.hepjob_job_type || '未提供' }}</template></el-table-column>
+          <el-table-column label="HepJob_RealGroup" min-width="165"><template #default="{ row }">{{ row.hepjob_real_group || '未提供' }}</template></el-table-column>
           <el-table-column label="状态"><template #default="{ row }">{{ statusLabel(row.status) }}</template></el-table-column>
           <el-table-column label="查看"><template #default="{ row }"><router-link :to="observationRoute(row)">只读查看</router-link></template></el-table-column>
         </el-table>
@@ -68,11 +71,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { getAdminNode, type AdminJob, type AdminNode } from '@/api/admin'
+import { getAdminNode, type AdminJob, type AdminNode, type AdminJobFilters } from '@/api/admin'
 import { formatBytes, formatCapacity, observationRoute, sampleStatusLabel, statusLabel } from '@/domain/adminOverview'
 import { collectorDiagnostics, writerDiagnostics } from '@/domain/adminDiagnostics'
 
-const props = defineProps<{ nodeId: string }>()
+const props = defineProps<{ nodeId: string, jobFilters?: AdminJobFilters }>()
 const emit = defineEmits<{ close: [] }>()
 const node = ref<(AdminNode & { jobs: AdminJob[] }) | null>(null)
 const loading = ref(false)
@@ -101,7 +104,7 @@ async function refreshNode() {
   loading.value = true
   error.value = ''
   try {
-    const result = await getAdminNode(props.nodeId, signal)
+    const result = await getAdminNode(props.nodeId, signal, props.jobFilters)
     if (current === generation) node.value = result
   } catch (reason) {
     if (current === generation && !signal.aborted) error.value = reason instanceof Error ? reason.message : '节点诊断加载失败'
@@ -112,7 +115,7 @@ async function refreshNode() {
     }
   }
 }
-watch(() => props.nodeId, () => {
+watch(() => [props.nodeId, props.jobFilters?.hepjob_job_type, props.jobFilters?.hepjob_real_group], () => {
   stopRefresh()
   node.value = null
   error.value = ''

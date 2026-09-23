@@ -193,7 +193,7 @@ func TestNamespaceRouteAndObservationCacheUseSelectedEndpoint(t *testing.T) {
 
 func TestSelectedOverviewKeepsRegisteredHostInScopeWithoutNamespace(t *testing.T) {
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
-	svc := New(Dependencies{RegistryURL: "http://registry", Now: func() time.Time { return now }, Clusters: func() []jobs.ClusterInfo { return []jobs.ClusterInfo{{Name: "c", Type: "condor", Tags: []string{"t"}}} }, Scheduler: func(context.Context, string) (jobs.AdminClusterSnapshot, error) {
+	svc := New(Dependencies{RegistryURL: "http://registry", Now: func() time.Time { return now }, Clusters: func() []jobs.ClusterInfo { return []jobs.ClusterInfo{{Name: "c", Type: "condor", Tags: []string{"t"}}} }, Scheduler: func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error) {
 		return jobs.AdminClusterSnapshot{Complete: true, Jobs: []jobs.AdminJob{{ClusterName: "c", ClusterType: "condor", Tag: "t", JobID: "1.0", Owner: "alice", Status: "RUNNING", SubmittedAt: now.Add(-time.Hour).Format(time.RFC3339), Nodes: []string{"node"}}}}, nil
 	}, HTTPClient: &http.Client{Transport: associationTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == "/services" {
@@ -205,7 +205,7 @@ func TestSelectedOverviewKeepsRegisteredHostInScopeWithoutNamespace(t *testing.T
 		return associationResponse(`{"status":"ok"}`), nil
 	})}})
 	defer svc.Close()
-	overview, err := svc.Overview(context.Background(), "c")
+	overview, err := svc.Overview(context.Background(), "c", jobs.AdminJobFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestOverviewCachesInventoryAndErrorsForOneHour(t *testing.T) {
 				return associationResponse(`{"status":"ok"}`), nil
 			})}})
 			defer svc.Close()
-			first, err := svc.Overview(context.Background(), "")
+			first, err := svc.Overview(context.Background(), "", jobs.AdminJobFilter{})
 			if err != nil || len(first.Nodes) != 1 || first.Nodes[0].Hardware.CPUModel != tc.want {
 				t.Fatalf("initial=%+v err=%v", first, err)
 			}
@@ -245,12 +245,12 @@ func TestOverviewCachesInventoryAndErrorsForOneHour(t *testing.T) {
 				t.Fatal(err)
 			}
 			seconds.Store(start + 31)
-			cached, err := svc.Overview(context.Background(), "")
+			cached, err := svc.Overview(context.Background(), "", jobs.AdminJobFilter{})
 			if err != nil || cached.Nodes[0].Hardware.CPUModel != tc.want {
 				t.Fatalf("inventory/error reloaded before TTL: %+v err=%v", cached, err)
 			}
 			seconds.Store(start + 3601)
-			fresh, err := svc.Overview(context.Background(), "")
+			fresh, err := svc.Overview(context.Background(), "", jobs.AdminJobFilter{})
 			if err != nil || fresh.Nodes[0].Hardware.CPUModel != "replacement" {
 				t.Fatalf("inventory not refreshed after TTL: %+v err=%v", fresh, err)
 			}

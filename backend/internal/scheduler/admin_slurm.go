@@ -10,7 +10,10 @@ import (
 	"strings"
 )
 
-func (p *SlurmRestdProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, error) {
+func (p *SlurmRestdProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
+	if filter.Active() {
+		return AdminSnapshot{}, fmt.Errorf("HepJob ClassAd filters apply only to Condor jobs")
+	}
 	endpoint := strings.TrimRight(p.baseURL, "/") + "/slurm/" + p.apiVersion
 	data, err := adminHTTPGet(ctx, p.client, endpoint+"/jobs")
 	if err != nil {
@@ -44,7 +47,10 @@ func (p *SlurmRestdProvider) LookupAdminJob(ctx context.Context, id string) (*Ad
 	return adminUniqueJob(jobs, id)
 }
 
-func (p *SlurmCLIProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, error) {
+func (p *SlurmCLIProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
+	if filter.Active() {
+		return AdminSnapshot{}, fmt.Errorf("HepJob ClassAd filters apply only to Condor jobs")
+	}
 	if strings.TrimSpace(p.cluster) == "" {
 		return AdminSnapshot{}, fmt.Errorf("Slurm admin query requires an exact cluster")
 	}

@@ -13,16 +13,20 @@ import (
 
 // AdminJob 的身份由集群、tag 和作业编号共同确定，不能按 JobID 跨源合并。
 type AdminJob struct {
-	ClusterName string   `json:"cluster_name"`
-	Tag         string   `json:"tag"`
-	ClusterType string   `json:"cluster_type"`
-	JobID       string   `json:"job_id"`
-	Owner       string   `json:"owner"`
-	Status      string   `json:"status"`
-	SubmittedAt string   `json:"submitted_at"`
-	Nodes       []string `json:"nodes"`
-	Slot        string   `json:"slot,omitempty"`
+	ClusterName  string   `json:"cluster_name"`
+	Tag          string   `json:"tag"`
+	ClusterType  string   `json:"cluster_type"`
+	JobID        string   `json:"job_id"`
+	Owner        string   `json:"owner"`
+	Status       string   `json:"status"`
+	SubmittedAt  string   `json:"submitted_at"`
+	Nodes        []string `json:"nodes"`
+	Slot         string   `json:"slot,omitempty"`
+	HepJobType   string   `json:"hepjob_job_type"`
+	HepRealGroup string   `json:"hepjob_real_group"`
 }
+
+type AdminJobFilter = scheduler.AdminJobFilter
 
 // AdminSource 单独报告每个实际调度数据源的状态与完整性。
 type AdminSource struct {
@@ -48,13 +52,21 @@ type AdminClusterSnapshot struct {
 }
 
 // QueryAdminCluster 绕过用户组和属主筛选，逐一读取集群明确配置的 tag。
-func (s *Service) QueryAdminCluster(ctx context.Context, name string) (AdminClusterSnapshot, error) {
+func (s *Service) QueryAdminCluster(ctx context.Context, name string, filter AdminJobFilter) (AdminClusterSnapshot, error) {
+	if err := filter.Validate(); err != nil {
+		return AdminClusterSnapshot{}, err
+	}
 	rc, err := s.ResolveCluster(name)
 	if err != nil {
 		return AdminClusterSnapshot{}, err
 	}
 	tags := adminClusterTags(rc)
 	result := AdminClusterSnapshot{Jobs: []AdminJob{}, Nodes: []AdminSchedulerNode{}, Sources: []AdminSource{}, Complete: true}
+	if filter.Active() && rc.Type != "condor" {
+		// ClassAd 筛选不映射为 Slurm account/name，也不查询不适用的来源。
+		result.Sources = append(result.Sources, AdminSource{ClusterName: rc.Name, Status: "not_applicable", Complete: true})
+		return result, nil
+	}
 	if len(tags) == 0 {
 		result.Complete = false
 		result.Sources = append(result.Sources, AdminSource{ClusterName: rc.Name, Status: "error", Error: "cluster has no configured scheduler tags"})
@@ -85,7 +97,7 @@ func (s *Service) QueryAdminCluster(ctx context.Context, name string) (AdminClus
 				entry.source.Error = err.Error()
 				return
 			}
-			entry.snapshot, err = provider.QueryAdmin(ctx)
+			entry.snapshot, err = provider.QueryAdmin(ctx, filter)
 			if err != nil {
 				entry.source.Error = err.Error()
 				return
@@ -178,5 +190,5 @@ func (s *Service) adminProvider(rc *ResolvedCluster, tags []string, tag string) 
 }
 
 func adminScopedJob(rc *ResolvedCluster, tag string, job scheduler.AdminJob) AdminJob {
-	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot}
+	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot, HepJobType: job.HepJobType, HepRealGroup: job.HepRealGroup}
 }

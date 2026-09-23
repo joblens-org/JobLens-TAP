@@ -65,6 +65,22 @@ describe('admin overview cohorts', () => {
     expect(result.jobs.map(j => j.key)).toEqual(['1'])
   })
 
+  it('combines exact ClassAd fields independently of scheduler tags and keeps the node inventory', () => {
+    const list = [
+      job('1', { hepjob_job_type: 'sim', hepjob_real_group: 'juno' }),
+      job('2', { hepjob_job_type: 'sim', hepjob_real_group: 'other' }),
+      job('3', { hepjob_job_type: 'Sim', hepjob_real_group: 'juno' }),
+      job('4'),
+    ]
+    expect(filterOverview([known, unknown], list, { hepJobType: 'sim' }).jobs.map(j => j.key)).toEqual(['1', '2'])
+    expect(filterOverview([known, unknown], list, { hepRealGroup: 'juno' }).jobs.map(j => j.key)).toEqual(['1', '3'])
+    const result = filterOverview([known, unknown], list, { hepJobType: 'sim', hepRealGroup: 'juno', tag: 'cpu' })
+    expect(result.jobs.map(j => j.key)).toEqual(['1'])
+    expect(result.nodes.map(n => n.id)).toEqual(['n1', 'n2'])
+    expect(filterOverview([known, unknown], list, {}).jobs).toHaveLength(4)
+    expect(observationRoute(list[0]!).query.real_group).toBe('cpu')
+  })
+
   it('unknown GPU configuration does not mean a configured GPU count of zero', () => {
     expect(filterOverview([known, unknown], [], { gpuModel: '__none__' }).nodes.map(n => n.id)).toEqual(['n1'])
     expect(filterOverview([known, unknown], [], { gpuModel: '__unknown__' }).nodes.map(n => n.id)).toEqual(['n2'])

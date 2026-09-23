@@ -10,6 +10,8 @@ export interface OverviewFilters {
   jobStatus?: string
   owner?: string
   search?: string
+  hepJobType?: string
+  hepRealGroup?: string
 }
 
 export function hasConfiguration(node: AdminNode): boolean {
@@ -47,6 +49,8 @@ export function filterOverview(nodes: AdminNode[], jobs: AdminJob[], filters: Ov
     if (filters.tag && job.tag !== filters.tag) return false
     if (filters.jobStatus && job.status !== filters.jobStatus) return false
     if (filters.owner && job.owner !== filters.owner) return false
+    if (filters.hepJobType && job.hepjob_job_type !== filters.hepJobType) return false
+    if (filters.hepRealGroup && job.hepjob_real_group !== filters.hepRealGroup) return false
     if (filters.search && !`${job.job_id} ${job.owner}`.toLowerCase().includes(filters.search.toLowerCase().trim())) return false
     return !restrictNodes || job.node_refs.some(ref => ref.in_scope && ref.node_id && ids.has(ref.node_id))
   })

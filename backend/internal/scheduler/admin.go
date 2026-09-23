@@ -16,18 +16,20 @@ import (
 
 // AdminProvider 独立承载跨属主查询；普通 Provider 的用户过滤契约不变。
 type AdminProvider interface {
-	QueryAdmin(context.Context) (AdminSnapshot, error)
+	QueryAdmin(context.Context, AdminJobFilter) (AdminSnapshot, error)
 	LookupAdminJob(context.Context, string) (*AdminJob, error)
 }
 
 // AdminJob 保留权威调度身份和全部执行节点，供管理员查询与采集复核使用。
 type AdminJob struct {
-	JobID       string
-	Owner       string
-	Status      string
-	SubmittedAt string
-	Nodes       []string
-	Slot        string
+	JobID        string
+	Owner        string
+	Status       string
+	SubmittedAt  string
+	Nodes        []string
+	Slot         string
+	HepJobType   string
+	HepRealGroup string
 }
 
 // AdminNode 仅提供调度状态注释，不定义注册中心的节点全集。
@@ -178,6 +180,8 @@ func adminCondorJob(raw map[string]any) (AdminJob, error) {
 		status = "SUSPENDED"
 	}
 	job := AdminJob{JobID: fmt.Sprintf("%d.%d", safeInt(raw["clusterid"]), safeInt(raw["procid"])), Owner: strValue(raw["owner"]), Status: status, SubmittedAt: submitted, Nodes: []string{}}
+	job.HepJobType, _ = raw["hepjob_jobtype"].(string)
+	job.HepRealGroup, _ = raw["hepjob_realgroup"].(string)
 	hosts := strings.FieldsFunc(strValue(raw["remotehost"]), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
 	for _, host := range hosts {
 		slot, node, ok := strings.Cut(host, "@")

@@ -57,7 +57,7 @@ func (h *batchHarness) dependencies() Dependencies {
 			defer h.mu.Unlock()
 			return h.job, nil
 		},
-		Scheduler: func(context.Context, string) (jobs.AdminClusterSnapshot, error) {
+		Scheduler: func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
 			return jobs.AdminClusterSnapshot{Complete: true, Jobs: []jobs.AdminJob{h.job}}, nil

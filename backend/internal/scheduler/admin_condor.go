@@ -8,14 +8,18 @@ import (
 	"strings"
 )
 
-const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,RemoteHost"
+const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,RemoteHost,HepJob_JobType,HepJob_RealGroup"
 
-func (p *CondorRestdProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, error) {
+func (p *CondorRestdProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
+	constraint, err := filter.condorConstraint()
+	if err != nil {
+		return AdminSnapshot{}, err
+	}
 	limit, err := adminCondorLimit()
 	if err != nil {
 		return AdminSnapshot{}, err
 	}
-	jobs, err := p.adminJobs(ctx, "true", limit)
+	jobs, err := p.adminJobs(ctx, constraint, limit)
 	if err != nil {
 		return AdminSnapshot{}, err
 	}
@@ -25,7 +29,7 @@ func (p *CondorRestdProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, er
 	if nodeErr == nil {
 		nodes, nodeErr = adminCondorNodes(data, true)
 	}
-	return adminCondorSnapshot(jobs, nodes, nodeErr, limit), nil
+	return filterAdminSnapshot(adminCondorSnapshot(jobs, nodes, nodeErr, limit), filter), nil
 }
 
 func (p *CondorRestdProvider) LookupAdminJob(ctx context.Context, id string) (*AdminJob, error) {
@@ -61,7 +65,11 @@ func (p *CondorRestdProvider) adminJobs(ctx context.Context, constraint string, 
 	return adminMapJobs(raws, adminCondorJob)
 }
 
-func (p *CondorCLIProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, error) {
+func (p *CondorCLIProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
+	constraint, err := filter.condorConstraint()
+	if err != nil {
+		return AdminSnapshot{}, err
+	}
 	if strings.TrimSpace(p.schedd) == "" {
 		return AdminSnapshot{}, fmt.Errorf("Condor admin query requires an exact schedd")
 	}
@@ -70,6 +78,9 @@ func (p *CondorCLIProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, erro
 		return AdminSnapshot{}, err
 	}
 	args := []string{"-allusers", "-json", "-attributes", adminCondorProjection}
+	if filter.Active() {
+		args = append(args, "-constraint", constraint)
+	}
 	if limit > 0 {
 		args = append(args, "-limit", strconv.Itoa(limit))
 	}
@@ -86,7 +97,7 @@ func (p *CondorCLIProvider) QueryAdmin(ctx context.Context) (AdminSnapshot, erro
 	if nodeErr == nil {
 		nodes, nodeErr = adminCondorNodes(data, false)
 	}
-	return adminCondorSnapshot(jobs, nodes, nodeErr, limit), nil
+	return filterAdminSnapshot(adminCondorSnapshot(jobs, nodes, nodeErr, limit), filter), nil
 }
 
 func (p *CondorCLIProvider) LookupAdminJob(ctx context.Context, id string) (*AdminJob, error) {

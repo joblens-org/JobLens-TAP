@@ -33,7 +33,7 @@ func TestAdminCondorEnumeratesAllOwnersAndPreservesSlot(t *testing.T) {
 	}))
 	defer server.Close()
 	provider := NewCondorRestdProvider(server.URL, "schedd-a", server.Client()).WithPool("pool-a")
-	result, err := provider.QueryAdmin(context.Background())
+	result, err := provider.QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || !result.Complete || result.Status != "ok" || len(result.Jobs) != 2 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -60,7 +60,7 @@ func TestAdminCondorTruncationAndUnknownLimitsAreIncomplete(t *testing.T) {
 				_, _ = w.Write([]byte(`[{"classad":{"clusterid":7,"procid":0,"owner":"alice","qdate":1700000000,"jobstatus":2}}]`))
 			}))
 			defer server.Close()
-			result, err := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool").QueryAdmin(context.Background())
+			result, err := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool").QueryAdmin(context.Background(), AdminJobFilter{})
 			if err != nil || result.Complete || result.Status != tc.status || result.Error == "" || len(result.Jobs) != 1 {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}
@@ -77,7 +77,7 @@ func TestAdminCondorNodeFailurePreservesJobsWithPartialStatus(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"classad":{"clusterid":7,"procid":0,"owner":"alice","qdate":1700000000,"jobstatus":2}}]`))
 	}))
 	defer server.Close()
-	result, err := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool").QueryAdmin(context.Background())
+	result, err := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool").QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || result.Complete || result.Status != "partial" || result.Error == "" || len(result.Jobs) != 1 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -128,7 +128,7 @@ func TestAdminSlurmExpandsEveryNodeAndKeepsTerminalStates(t *testing.T) {
 	}))
 	defer server.Close()
 	p := NewSlurmRestdProvider(server.URL, "", server.Client())
-	result, err := p.QueryAdmin(context.Background())
+	result, err := p.QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || !result.Complete || len(result.Jobs) != 1 {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -178,7 +178,7 @@ func TestAdminQueryDoesNotWidenOrdinaryOwnerFilter(t *testing.T) {
 	}))
 	defer server.Close()
 	p := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool")
-	if result, err := p.QueryAdmin(context.Background()); err != nil || len(result.Jobs) != 2 {
+	if result, err := p.QueryAdmin(context.Background(), AdminJobFilter{}); err != nil || len(result.Jobs) != 2 {
 		t.Fatalf("admin=%+v err=%v", result, err)
 	}
 	got, err := p.GetUserJobs(context.Background(), Query{Username: "alice"})
@@ -222,11 +222,11 @@ func TestAdminCLIUsesAllUsersAndBoundSources(t *testing.T) {
 			return nil, errors.New("unexpected command")
 		}
 	}
-	condor, err := NewCondorCLIProvider().WithSchedd("schedd-a").WithPool("pool-a").QueryAdmin(context.Background())
+	condor, err := NewCondorCLIProvider().WithSchedd("schedd-a").WithPool("pool-a").QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || !condor.Complete || len(condor.Jobs) != 1 || condor.Jobs[0].Owner != "bob" {
 		t.Fatalf("condor=%+v err=%v", condor, err)
 	}
-	slurm, err := NewSlurmCLIProvider().WithCluster("slurm-a").WithSlurmConf("/etc/slurm-a.conf").QueryAdmin(context.Background())
+	slurm, err := NewSlurmCLIProvider().WithCluster("slurm-a").WithSlurmConf("/etc/slurm-a.conf").QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || !slurm.Complete || len(slurm.Jobs) != 1 || !reflect.DeepEqual(slurm.Jobs[0].Nodes, []string{"node1", "node2"}) {
 		t.Fatalf("slurm=%+v err=%v", slurm, err)
 	}
