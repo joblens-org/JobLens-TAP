@@ -145,9 +145,13 @@ func TestAgentHTTPAuthorizationLifecycle(t *testing.T) {
 	if len(source.refs) != 1 || source.refs[0] != "c:mine" {
 		t.Fatalf("refs=%v", source.refs)
 	}
+	advanced, err := env.st.GetJobOwnershipGrant(context.Background(), store.JobGrantKey{ClusterName: "c", Tag: "mine", JobID: "owned"})
+	if err != nil || advanced == nil {
+		t.Fatalf("grant=%+v err=%v", advanced, err)
+	}
 	for _, spec := range source.specs {
-		if spec.FullRange || spec.From != grant.SubmittedAt.Format("2006-01-02T15:04:05.999999999Z07:00") || spec.To != grant.VerifiedUntil.Format("2006-01-02T15:04:05.999999999Z07:00") {
-			t.Fatalf("spec=%+v grant=%+v", spec, grant)
+		if spec.FullRange || spec.From != advanced.SubmittedAt.Format("2006-01-02T15:04:05.999999999Z07:00") || spec.To != advanced.VerifiedUntil.Format("2006-01-02T15:04:05.999999999Z07:00") {
+			t.Fatalf("spec=%+v grant=%+v", spec, advanced)
 		}
 	}
 }

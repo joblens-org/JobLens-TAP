@@ -36,7 +36,7 @@ func TestMonitorRecordCannotSelfGrant(t *testing.T) {
 }
 
 func TestAgentHistoryUsesTrustedGrantWindow(t *testing.T) {
-	// Given：只有可信历史 grant，普通记录不存在。
+	// Given：只有可信历史 grant，作业已被调度器确认终结。
 	env := newShareFaceEnv(t, "dev", []map[string]any{condorCluster("c", []string{"mine", "foreign"})})
 	token := env.createAgentToken([]string{"ops"}, 168)
 	env.agent.jobs.LookupJobFunc = func(context.Context, *jobs.ResolvedCluster, string, string) (*scheduler.Job, error) { return nil, nil }
@@ -49,16 +49,20 @@ func TestAgentHistoryUsesTrustedGrantWindow(t *testing.T) {
 	env.share.relaySource = source
 	// When：请求全部历史数据。
 	rec := env.do(http.MethodGet, jobPath(token, "c", "j"), nil, nil)
-	// Then：仅查询可信 tag 和已确认的生命周期。
+	// Then：仅查询可信 tag；终结确认把上界推进到本次请求并持久化。
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if source.consumeCalls != 1 {
 		t.Fatalf("calls=%d", source.consumeCalls)
 	}
+	advanced, err := env.st.GetJobOwnershipGrant(context.Background(), store.JobGrantKey{ClusterName: "c", Tag: "mine", JobID: "j"})
+	if err != nil || advanced == nil || !advanced.VerifiedUntil.After(to) {
+		t.Fatalf("grant=%+v err=%v", advanced, err)
+	}
 	for _, spec := range source.specs {
-		if spec.FullRange || spec.From != from.Format(time.RFC3339) || spec.To != to.Format(time.RFC3339) {
-			t.Fatalf("spec=%+v", spec)
+		if spec.FullRange || spec.From != from.Format(time.RFC3339) || spec.To != advanced.VerifiedUntil.Format(time.RFC3339Nano) {
+			t.Fatalf("spec=%+v grant=%+v", spec, advanced)
 		}
 	}
 }

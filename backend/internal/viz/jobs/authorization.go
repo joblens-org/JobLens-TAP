@@ -124,6 +124,29 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				slog.Info("admin authorized foreign history job",
 					"username", req.Username, "cluster", name, "job_id", req.JobID, "owner", grant.Owner)
 			}
+			// 实例已被调度器明确确认不存在（≠ 上游失败）。ClusterTag+JobID 在集群内
+			// 全局唯一不复用：实例终结后不再产生样本，历史窗口可安全推进到本次确认
+			// 时刻，覆盖终结前的尾部样本；同 ID 新实例一旦提交，live 查询会优先命中
+			// 并按其提交时间覆盖 grant，迟到观测不得覆盖更新的实例（fail-closed）。
+			if observed.After(grant.VerifiedUntil) {
+				advanced := *grant
+				advanced.VerifiedUntil = observed
+				if saveErr := s.store.SaveJobOwnershipGrant(ctx, advanced); saveErr != nil {
+					if !errors.Is(saveErr, store.ErrStaleJobObservation) {
+						return nil, saveErr
+					}
+					current, currentErr := s.store.GetJobOwnershipGrant(ctx, key)
+					if currentErr != nil {
+						return nil, currentErr
+					}
+					if current == nil || current.Owner != grant.Owner || !current.SubmittedAt.Equal(grant.SubmittedAt) {
+						return nil, ErrJobNotVisible
+					}
+					grant = current
+				} else {
+					grant = &advanced
+				}
+			}
 		}
 		scope.tags = append(scope.tags, tag)
 		if !slices.Contains(scope.owners, grant.Owner) {

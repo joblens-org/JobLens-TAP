@@ -11,6 +11,7 @@ import (
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/store"
 )
 
 func authorizationFixture(t *testing.T) (*Service, JobAccessRequest, map[string]*scheduler.Job) {
@@ -46,10 +47,15 @@ func TestAuthorizeJobTrustedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 则：历史权限不延长到不存在的观测时间。
+	// 则：实例终结确认把历史窗口上界推进到本次观测时刻（覆盖尾部样本）。
 	from, to, err := history.ClampWindow("", "")
-	if err != nil || !history.Historical() || from != "2026-09-20T10:00:00Z" || to != "2026-09-20T12:00:00Z" {
+	if err != nil || !history.Historical() || from != "2026-09-20T10:00:00Z" || to != "2026-09-21T12:00:00Z" {
 		t.Fatalf("window=%s %s historical=%v err=%v", from, to, history.Historical(), err)
+	}
+	// 且推进已持久化；LiveOnly（采集触发）仍不接受历史。
+	saved, err := svc.store.GetJobOwnershipGrant(context.Background(), store.JobGrantKey{ClusterName: "canonical", Tag: "a", JobID: "1.0"})
+	if err != nil || saved == nil || !saved.VerifiedUntil.Equal(time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("saved=%+v err=%v", saved, err)
 	}
 	req.LiveOnly = true
 	if _, err = svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
@@ -152,6 +158,7 @@ func TestAuthorizeJobAdminSeesForeignHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(live, "a")
+	svc.now = func() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) }
 	adminReq := req
 	adminReq.Username = "ops-admin"
 	adminReq.IsAdmin = true
@@ -159,12 +166,12 @@ func TestAuthorizeJobAdminSeesForeignHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 管理员读取他人历史：窗口沿用真实属主的可信 grant 窗口。
+	// 管理员读取他人历史：下界沿用真实属主的可信 grant，终结确认同样推进上界。
 	if !history.Historical() {
 		t.Fatal("history.Historical() want=true")
 	}
 	from, to, err := history.ClampWindow("", "")
-	if err != nil || from != "2026-09-20T10:00:00Z" || to != "2026-09-20T12:00:00Z" {
+	if err != nil || from != "2026-09-20T10:00:00Z" || to != "2026-09-22T12:00:00Z" {
 		t.Fatalf("window=%s %s err=%v", from, to, err)
 	}
 	// 普通用户读取他人历史仍不可见。

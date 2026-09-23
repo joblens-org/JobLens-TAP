@@ -32,15 +32,18 @@ func (d *disjointReader) check(ref, from, to string) error {
 		return err
 	}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if ref == "c:history" {
-		if lower.Before(start) || upper.After(start.Add(time.Hour)) {
+	now := time.Now().Add(time.Minute)
+	switch ref {
+	case "c:history":
+		// 历史实例已终结：下界不早于提交时间，上界为终结确认时刻。
+		if lower.Before(start) || upper.After(now) {
 			return fmt.Errorf("history window widened")
 		}
-	} else if ref == "c:live" {
-		if lower.Before(start.Add(3 * time.Hour)) {
+	case "c:live":
+		if lower.Before(start.Add(3*time.Hour)) || upper.After(now) {
 			return fmt.Errorf("live window widened")
 		}
-	} else {
+	default:
 		return fmt.Errorf("unexpected ref")
 	}
 	d.calls.Add(1)
@@ -102,7 +105,7 @@ func TestAdminDisjointLiveHistoryHTTP(t *testing.T) {
 	server := httptest.NewServer(env.engine)
 	t.Cleanup(server.Close)
 	base := server.URL + "/api/v2/agent/" + row.Token + "/jobs/c/j"
-	// 操作及结果：四条真实 HTTP 路径都只读取各自授权窗；空隙请求拒绝且不访问数据源。
+	// 操作及结果：四条真实 HTTP 路径都只读取各自授权窗；早于提交时间的请求拒绝且不访问数据源。
 	for _, suffix := range []string{"", "/stream", "/availability", "/coverage"} {
 		resp, err := server.Client().Get(base + suffix)
 		if err != nil {
@@ -120,7 +123,7 @@ func TestAdminDisjointLiveHistoryHTTP(t *testing.T) {
 		}
 	}
 	before := reader.calls.Load()
-	query := "?from=" + url.QueryEscape(start.Add(2*time.Hour).Format(time.RFC3339)) + "&to=" + url.QueryEscape(start.Add(150*time.Minute).Format(time.RFC3339))
+	query := "?from=" + url.QueryEscape(start.Add(-2*time.Hour).Format(time.RFC3339)) + "&to=" + url.QueryEscape(start.Add(-time.Hour).Format(time.RFC3339))
 	for _, suffix := range []string{"", "/stream", "/coverage"} {
 		resp, err := server.Client().Get(base + suffix + query)
 		if err != nil {
