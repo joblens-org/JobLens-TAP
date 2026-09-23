@@ -4,7 +4,7 @@
 
 - availability 是授权窗口内的存在性检查，不判断运行状态或新采集就绪。
 - coverage 是命中记录的时间包络（min/max/count），不是连续覆盖区间列表。其 authorized_window 是本次请求裁剪后的有效窗口，不代表全部授权的并集。
-- 每次通过调度器有效确认作业时可以推进 VerifiedUntil；历史回退使用已保存 grant。修改 from/to、改查 coverage 或重试 collect 均不能越过授权边界。
+- 每次通过调度器有效确认作业时推进 VerifiedUntil；作业被明确确认不存在（实例终结）时，历史回退同样把上界推进到本次确认时刻。修改 from/to、改查 coverage 或重试 collect 均不能越过授权边界。
 - 请求窗口为闭区间 [from,to]。接口允许同时省略两端，表示当前授权窗口；拉取脚本要求显式给出有时区的两端，避免无界历史读取。
 - 查询完整：合法 done.complete=true、truncated=false、计数一致且正常 EOF。
 - 采样连续：须逐主机、逐采集器检查相邻采样间隔；完整返回不证明没有漏采。
