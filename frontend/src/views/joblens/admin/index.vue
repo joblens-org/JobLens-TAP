@@ -50,18 +50,6 @@
         <el-button @click="resetFilters">重置筛选</el-button>
       </section>
 
-      <form class="classad-filters" aria-label="Condor 作业筛选" @submit.prevent="applyClassAdFilters">
-        <label>作业类型（HepJob_JobType）
-          <el-input v-model="classAdDraft.hepJobType" aria-label="HepJob_JobType" placeholder="输入完整值，留空不限" maxlength="256" clearable />
-        </label>
-        <label>所属组（HepJob_RealGroup）
-          <el-input v-model="classAdDraft.hepRealGroup" aria-label="HepJob_RealGroup" placeholder="输入完整值，留空不限" maxlength="256" clearable />
-        </label>
-        <el-button native-type="submit" type="primary">查询作业</el-button>
-        <p class="classad-note">仅适用于 Condor 作业；区分大小写精确匹配，同时填写时须满足两个条件。</p>
-      </form>
-      <p v-if="classAdActive" class="capacity-note" data-testid="classad-scope">已应用：HepJob_JobType = {{ filters.hepJobType || '不限' }}，HepJob_RealGroup = {{ filters.hepRealGroup || '不限' }}。运行作业数、采样状态及排名仅统计匹配作业。</p>
-
       <section class="summary" aria-label="当前筛选统计">
         <article><span>注册节点</span><strong data-testid="registered-nodes">{{ stats.registeredNodes }}</strong><small>已知配置 {{ stats.configKnownNodes }} · 未知 {{ stats.unknownConfigNodes }}</small></article>
         <article><span>物理核 / 线程</span><strong>{{ formatCapacity(stats.physicalCores) }} <em>/ {{ formatCapacity(stats.threads) }}</em></strong><small>已知硬件容量小计</small></article>
@@ -99,6 +87,18 @@
       </section>
 
       <Rankings :jobs="filtered.jobs" />
+
+      <form class="classad-filters" aria-label="Condor 作业筛选" @submit.prevent="applyClassAdFilters">
+        <label>作业类型（HepJob_JobType）
+          <el-input v-model="classAdDraft.hepJobType" aria-label="HepJob_JobType" placeholder="输入完整值，留空不限" maxlength="256" clearable />
+        </label>
+        <label>所属组（HepJob_RealGroup）
+          <el-input v-model="classAdDraft.hepRealGroup" aria-label="HepJob_RealGroup" placeholder="输入完整值，留空不限" maxlength="256" clearable />
+        </label>
+        <el-button native-type="submit" type="primary">查询作业</el-button>
+        <p class="classad-note">仅适用于 Condor 作业；区分大小写精确匹配，同时填写时须满足两个条件。</p>
+      </form>
+      <p v-if="classAdActive" class="capacity-note" data-testid="classad-scope">已应用：HepJob_JobType = {{ filters.hepJobType || '不限' }}，HepJob_RealGroup = {{ filters.hepRealGroup || '不限' }}。运行作业数、采样状态及排名仅统计匹配作业。</p>
 
       <section class="table-panel" aria-label="作业列表">
         <div class="section-heading"><h2>作业 <small>{{ filtered.jobs.length }}</small></h2><div class="batch-actions"><span class="muted">已选 {{ selectedJobs.length }} / 50</span><el-button type="primary" :disabled="!selectedJobs.length" @click="previewBatch">预览批量采集</el-button></div></div>
