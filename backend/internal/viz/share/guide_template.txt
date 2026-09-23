@@ -94,7 +94,7 @@ Content-Type: application/json
   GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability
   200 {"exists":true|false,"count":N,"job_id":"...","cluster_name":"..."}
   口径：availability 只在授权时间窗内计数，不判断作业运行状态或新样本就绪。
-  每次请求重新获得调度器有效确认时可推进 VerifiedUntil；历史回退使用已存授权上界。
+  每次请求重新获得调度器有效确认时可推进 VerifiedUntil；调度器明确确认作业实例已不存在时，历史回退同样把上界推进到本次确认时刻。
   coverage 与 stream 同样不能突破授权窗口；目标时间在授权外时须核实可信授权依据，不能靠换接口或改 from/to 绕过。
 - 详情流（默认读取路径，NDJSON，推荐）：
   GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem
