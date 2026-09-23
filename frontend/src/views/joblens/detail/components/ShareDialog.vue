@@ -13,16 +13,16 @@
     <div v-loading="loading" class="share-dialog-body">
       <template v-if="shareText">
         <p class="share-hint">
-          将这段文本复制给对方 AI Agent：它只含任务与链接，字段口径等说明
-          Agent 会通过链接自行拉取最新版。
+          Copy this text to the destination AI Agent: it contains only the task and links;
+          the Agent will fetch the latest field definitions and notes through the links.
         </p>
         <el-alert
           type="warning"
           :closable="false"
           show-icon
           class="share-warning"
-          title="链接内嵌你的访问令牌"
-          description="任何拿到它的人都能以你的身份查询数据并触发采集。请勿公开转发；如需撤回，请在 Agent API 中撤销或轮换令牌。"
+          title="The link embeds your access token"
+          description="Anyone who obtains it can query data and trigger collection as you. Do not forward it publicly; to revoke access, revoke or rotate the token in Agent API."
         />
         <el-input
           v-model="shareText"
