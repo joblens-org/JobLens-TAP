@@ -6,7 +6,7 @@
  */
 import { ref, computed, watch, type Ref } from 'vue'
 import { getUserMonitorRecords } from '@/api/joblens'
-import type { UserMonitorRecordQuery } from '@/api/joblens'
+import type { UserMonitorRecord, UserMonitorRecordQuery } from '@/api/joblens'
 import { showError } from '@/utils/errors'
 
 interface Options {
@@ -15,23 +15,26 @@ interface Options {
 }
 
 export function useMonitorHistory({ targetUsername, fullscreenLoading }: Options) {
-  const historyData = ref<any[]>([])
+  const historyData = ref<UserMonitorRecord[]>([])
   const historyCurrentPage = ref(1)
   const historyPageSize = ref(10)
   const historySearchText = ref('')
+  const historyArchived = ref(false)
   const historyLoadError = ref(false)
 
   const filteredHistoryData = computed(() => {
     const search = historySearchText.value.trim().toLowerCase()
-    if (!search) return historyData.value
-    return historyData.value.filter((row: any) => {
+    const visible = historyData.value.filter(row => Boolean(row.archived) === historyArchived.value)
+    if (!search) return visible
+    return visible.filter(row => {
       return (
         (row.jobId && String(row.jobId).toLowerCase().includes(search)) ||
         (row.cluster_name && String(row.cluster_name).toLowerCase().includes(search)) ||
         (row.owner && String(row.owner).toLowerCase().includes(search)) ||
         (row.nodeIp && String(row.nodeIp).toLowerCase().includes(search)) ||
         (row.startTime && String(row.startTime).toLowerCase().includes(search)) ||
-        (row.monitorStartTime && String(row.monitorStartTime).toLowerCase().includes(search))
+        (row.monitorStartTime && String(row.monitorStartTime).toLowerCase().includes(search)) ||
+        (row.note && String(row.note).toLowerCase().includes(search))
       )
     })
   })
@@ -45,7 +48,7 @@ export function useMonitorHistory({ targetUsername, fullscreenLoading }: Options
   const filteredHistoryTotal = computed(() => filteredHistoryData.value.length)
 
   // 搜索词变化重置到第一页
-  watch(historySearchText, () => {
+  watch([historySearchText, historyArchived], () => {
     historyCurrentPage.value = 1
   })
 
@@ -57,7 +60,7 @@ export function useMonitorHistory({ targetUsername, fullscreenLoading }: Options
       const query: UserMonitorRecordQuery = {
         tgt_username: targetUsername.value,
       }
-      const res: any = await getUserMonitorRecords(query)
+      const res = await getUserMonitorRecords(query)
       if (!silent) {
         fullscreenLoading.value = false
       }
@@ -90,6 +93,7 @@ export function useMonitorHistory({ targetUsername, fullscreenLoading }: Options
     historyCurrentPage,
     historyPageSize,
     historySearchText,
+    historyArchived,
     historyLoadError,
     filteredHistoryData,
     paginatedHistoryData,

@@ -193,10 +193,12 @@ export interface UserMonitorRecordQuery {
 }
 
 export interface UserMonitorRecord {
-  record_id: string
+  id: number
   jobId: string
   cluster_name?: string
   created_at?: string
+  note: string
+  archived: boolean
   [key: string]: any
 }
 

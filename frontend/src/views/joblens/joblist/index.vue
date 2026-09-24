@@ -192,17 +192,30 @@
       <MonitorHistoryTable
         :data="paginatedHistoryData"
         :search-text="historySearchText"
+        :archived="historyArchived"
+        :can-edit="!isAdmin || !targetUsername.trim()"
         :current-page="historyCurrentPage"
         :page-size="historyPageSize"
         :total="filteredHistoryTotal"
         :load-error="historyLoadError"
         @view-detail="getJobDetail"
+        @edit-note="editHistoryNote"
+        @toggle-archive="toggleHistoryArchive"
+        @update:archived="(val: boolean) => historyArchived = val"
         @retry="handleHistoryRetry"
         @size-change="handleHistorySizeChange"
         @current-change="handleHistoryCurrentChange"
         @update:search-text="(val: string) => historySearchText = val"
       />
     </div>
+
+    <el-dialog v-model="noteDialogVisible" :title="`Note for ${noteRecord?.jobId || ''}`" width="min(95vw, 480px)">
+      <el-input v-model="noteDraft" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="Add a note for this monitored job" />
+      <template #footer>
+        <el-button @click="noteDialogVisible = false">Cancel</el-button>
+        <el-button type="primary" :loading="historySaving" @click="saveHistoryNote">Save</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 监视器对话框 -->
     <el-dialog
@@ -287,12 +300,15 @@ import {
   getJoblensServices,
   getUserGroups,
   getJobIsMonitored,
+  updateMonitorRecordNote,
+  updateMonitorRecordArchive,
 } from '@/api/joblens'
 import type { HtcJobQuery } from '@/api/joblens'
 import { calculateDuration, getStatusType, getShortHostname } from '@/utils/format'
 import { formatServerTimeLocal } from '@/domain/datetime'
 import { JOB_LIST_REFRESH_INTERVAL } from '@/utils/constants'
 import { showError } from '@/utils/errors'
+import { ElMessage } from 'element-plus'
 import { useMonitorHistory } from './composables/useMonitorHistory'
 import JobStatsCards from './components/JobStatsCards.vue'
 import RunningJobTable from './components/RunningJobTable.vue'
@@ -362,6 +378,10 @@ const jobStatusMap = ref<Record<string, any>>({})
 const fullscreenLoading = ref(false)
 /** Agent API 弹窗可见性 */
 const agentApiDialogVisible = ref(false)
+const noteDialogVisible = ref(false)
+const noteRecord = ref<{ id: number; jobId: string } | null>(null)
+const noteDraft = ref('')
+const historySaving = ref(false)
 /** 刷新按钮加载状态（与全屏 loading 分离，仅反馈刷新操作本身） */
 const refreshLoading = ref(false)
 
@@ -412,6 +432,7 @@ const {
   historyCurrentPage,
   historyPageSize,
   historySearchText,
+  historyArchived,
   historyLoadError,
   paginatedHistoryData,
   filteredHistoryTotal,
@@ -420,6 +441,41 @@ const {
   handleHistorySizeChange,
   handleHistoryCurrentChange,
 } = useMonitorHistory({ targetUsername, fullscreenLoading })
+
+function editHistoryNote(row: { id: number; jobId: string; note: string }) {
+  noteRecord.value = row
+  noteDraft.value = row.note || ''
+  noteDialogVisible.value = true
+}
+
+async function saveHistoryNote() {
+  if (!noteRecord.value || historySaving.value) return
+  historySaving.value = true
+  try {
+    await updateMonitorRecordNote(noteRecord.value.id, noteDraft.value)
+    noteDialogVisible.value = false
+    await getUserJobHistory(true)
+    ElMessage.success('Note saved')
+  } catch (error) {
+    showError(error, 'Failed to save note')
+  } finally {
+    historySaving.value = false
+  }
+}
+
+async function toggleHistoryArchive(row: { id: number; archived: boolean }) {
+  if (historySaving.value) return
+  historySaving.value = true
+  try {
+    await updateMonitorRecordArchive(row.id, !row.archived)
+    await getUserJobHistory(true)
+    ElMessage.success(row.archived ? 'Job restored' : 'Job archived')
+  } catch (error) {
+    showError(error, 'Failed to update archive')
+  } finally {
+    historySaving.value = false
+  }
+}
 
 // ============================================================
 // 计算属性

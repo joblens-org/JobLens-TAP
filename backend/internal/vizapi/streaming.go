@@ -229,7 +229,7 @@ func (h *streamHandler) handle(c *gin.Context) {
 	if user.IsAdmin && body.TargetUsername != nil && *body.TargetUsername != "" {
 		owner = *body.TargetUsername
 	}
-	scope, verr := h.deps.Jobs.AuthorizeJob(reqCtx, jobs.JobAccessRequest{ClusterName: *body.ClusterName, Username: owner, JobID: *body.JobID, Groups: groups})
+	scope, verr := h.deps.Jobs.AuthorizeJob(reqCtx, jobs.JobAccessRequest{ClusterName: *body.ClusterName, Username: owner, JobID: *body.JobID, Groups: groups, IsAdmin: user.IsAdmin})
 	if errors.Is(verr, jobs.ErrJobNotVisible) {
 		writeStreamPreStartError(c, http.StatusForbidden, "job is not visible")
 		return

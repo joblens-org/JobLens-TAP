@@ -366,7 +366,7 @@ func (h *jobHandler) jobMonitorData(c *gin.Context) {
 		return
 	}
 
-	scope, err := h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groups})
+	scope, err := h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groups, IsAdmin: user != nil && user.IsAdmin})
 	if errors.Is(err, jobs.ErrJobNotVisible) {
 		writeLegacyMonitor(c, monitor.Result{
 			Status: "403",

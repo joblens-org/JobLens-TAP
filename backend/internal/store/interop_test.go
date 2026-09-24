@@ -39,7 +39,7 @@ func TestPythonFixture_schemaMatchesLegacyDDL(t *testing.T) {
 		got = append(got, name)
 	}
 	want := []string{"id", "owner", "jobId", "cluster_name", "nodeIp",
-		"startTime", "monitorStartTime", "created_at", "user_groups"}
+		"startTime", "monitorStartTime", "created_at", "user_groups", "note", "archived"}
 	if len(got) != len(want) {
 		t.Fatalf("columns=%v want=%v", got, want)
 	}

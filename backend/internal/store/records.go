@@ -20,17 +20,19 @@ type Record struct {
 	MonitorStartTime sql.NullString
 	UserGroups       sql.NullString
 	CreatedAt        sql.NullString
+	Note             string
+	Archived         bool
 }
 
 // created_at 显式 CAST 为 TEXT：该列声明为 TIMESTAMP，驱动会解析成 time.Time，
 // 经 database/sql 赋给 string 时按 RFC3339 字符串化，与 Python dict(row) 的库内原文不一致。
 const recordColumns = `id, owner, jobId, cluster_name, nodeIp, startTime,
-	monitorStartTime, user_groups, CAST(created_at AS TEXT) AS created_at`
+	monitorStartTime, user_groups, CAST(created_at AS TEXT) AS created_at, note, archived`
 
 func scanRecord(row scanner) (*Record, error) {
 	var r Record
 	err := row.Scan(&r.ID, &r.Owner, &r.JobID, &r.ClusterName, &r.NodeIP,
-		&r.StartTime, &r.MonitorStartTime, &r.UserGroups, &r.CreatedAt)
+		&r.StartTime, &r.MonitorStartTime, &r.UserGroups, &r.CreatedAt, &r.Note, &r.Archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -124,6 +126,26 @@ func (s *Store) GetRecordByID(ctx context.Context, recordID int64) (*Record, err
 	row := s.db.QueryRowContext(ctx,
 		`SELECT `+recordColumns+` FROM job_monitor_records WHERE id = ?`, recordID)
 	return scanRecord(row)
+}
+
+// UpdateRecordNote 仅允许属主修改备注；返回是否命中记录。
+func (s *Store) UpdateRecordNote(ctx context.Context, id int64, owner, note string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE job_monitor_records SET note = ? WHERE id = ? AND owner = ?`, note, id, owner)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// UpdateRecordArchive 仅允许属主修改归档状态；返回是否命中记录。
+func (s *Store) UpdateRecordArchive(ctx context.Context, id int64, owner string, archived bool) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE job_monitor_records SET archived = ? WHERE id = ? AND owner = ?`, archived, id, owner)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // GetAllRecords 对照 Python get_all_records：按 monitorStartTime 倒序，限量。

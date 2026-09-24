@@ -81,6 +81,19 @@ func TestOpenExistingPythonDB(t *testing.T) {
 	if !recs[0].ClusterName.Valid || recs[0].ClusterName.String != "c1" {
 		t.Fatalf("cluster_name=%+v", recs[0].ClusterName)
 	}
+	if recs[0].Note != "" || recs[0].Archived {
+		t.Fatalf("旧库迁移默认值异常: %+v", recs[0])
+	}
+	if ok, err := s.UpdateRecordNote(context.Background(), recs[0].ID, "alice", "旧记录备注"); err != nil || !ok {
+		t.Fatalf("迁移后写备注 ok=%v err=%v", ok, err)
+	}
+	if ok, err := s.UpdateRecordArchive(context.Background(), recs[0].ID, "alice", true); err != nil || !ok {
+		t.Fatalf("迁移后归档 ok=%v err=%v", ok, err)
+	}
+	updated, err := s.GetRecordByID(context.Background(), recs[0].ID)
+	if err != nil || updated.Note != "旧记录备注" || !updated.Archived {
+		t.Fatalf("迁移后记录=%+v err=%v", updated, err)
+	}
 }
 
 func TestAddRecordInsertsEachCall(t *testing.T) {
@@ -150,17 +163,17 @@ func TestAddRecord_thenReadableViaAllGetters(t *testing.T) {
 	ctx := context.Background()
 	older := Record{
 		Owner: "alice", JobID: "1.0",
-		ClusterName:       sql.NullString{String: "c1", Valid: true},
-		NodeIP:            sql.NullString{String: "10.0.0.1", Valid: true},
-		StartTime:         sql.NullString{String: "2026-09-18 08:00:00", Valid: true},
-		MonitorStartTime:  sql.NullString{String: "2026-09-18 08:05:00", Valid: true},
+		ClusterName:      sql.NullString{String: "c1", Valid: true},
+		NodeIP:           sql.NullString{String: "10.0.0.1", Valid: true},
+		StartTime:        sql.NullString{String: "2026-09-18 08:00:00", Valid: true},
+		MonitorStartTime: sql.NullString{String: "2026-09-18 08:05:00", Valid: true},
 	}
 	newer := Record{
 		Owner: "alice", JobID: "2.0",
-		ClusterName:       sql.NullString{String: "c1", Valid: true},
-		NodeIP:            sql.NullString{String: "10.0.0.2", Valid: true},
-		StartTime:         sql.NullString{String: "2026-09-18 09:00:00", Valid: true},
-		MonitorStartTime:  sql.NullString{String: "2026-09-18 09:05:00", Valid: true},
+		ClusterName:      sql.NullString{String: "c1", Valid: true},
+		NodeIP:           sql.NullString{String: "10.0.0.2", Valid: true},
+		StartTime:        sql.NullString{String: "2026-09-18 09:00:00", Valid: true},
+		MonitorStartTime: sql.NullString{String: "2026-09-18 09:05:00", Valid: true},
 	}
 	idOld := mustAddRecord(t, s, older)
 	mustAddRecord(t, s, newer)
@@ -207,7 +220,9 @@ func TestAddRecord_thenReadableViaAllGetters(t *testing.T) {
 // ---------------------------------------------------------------- canonical groups
 
 // 期望值全部来自 legacy Python 实际输出（backend 环境运行）：
-//   python3 -c "import json;print(repr(json.dumps(sorted(dict.fromkeys(<输入>)))))"
+//
+//	python3 -c "import json;print(repr(json.dumps(sorted(dict.fromkeys(<输入>)))))"
+//
 // json.dumps 默认 ensure_ascii=True、separators=(', ', ': ')。
 // 该编码是 share_tokens/agent_tokens 跨端 user_groups 查重（字符串相等）的契约。
 func TestCanonicalUserGroups_matchesPythonJSONDumps(t *testing.T) {

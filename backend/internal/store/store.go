@@ -7,8 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
 	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"sort"
@@ -79,7 +79,7 @@ func (s *Store) migrateRecordColumns() error {
 		return fmt.Errorf("read table_info: %w", err)
 	}
 	defer rows.Close()
-	hasCluster, hasGroups, colCount := false, false, 0
+	hasCluster, hasGroups, hasNote, hasArchived, colCount := false, false, false, false, 0
 	for rows.Next() {
 		var cid int
 		var name, typ string
@@ -94,6 +94,10 @@ func (s *Store) migrateRecordColumns() error {
 			hasCluster = true
 		case "user_groups":
 			hasGroups = true
+		case "note":
+			hasNote = true
+		case "archived":
+			hasArchived = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -110,6 +114,16 @@ func (s *Store) migrateRecordColumns() error {
 	if !hasGroups {
 		if _, err := s.db.Exec(`ALTER TABLE job_monitor_records ADD COLUMN user_groups TEXT DEFAULT ''`); err != nil {
 			return fmt.Errorf("migrate user_groups: %w", err)
+		}
+	}
+	if !hasNote {
+		if _, err := s.db.Exec(`ALTER TABLE job_monitor_records ADD COLUMN note TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate note: %w", err)
+		}
+	}
+	if !hasArchived {
+		if _, err := s.db.Exec(`ALTER TABLE job_monitor_records ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("migrate archived: %w", err)
 		}
 	}
 	return nil

@@ -6,6 +6,7 @@
 --       旧库缺列时由 store.migrateRecordColumns 补齐，与 Python 行为一致）。
 --   2. user_groups 的默认值写作 ''（Python 写 ""，SQLite 将无法作标识符解释的
 --      双引号串按字符串回退处理，二者等价；单引号无歧义）。
+-- note / archived 是本应用扩展列，旧库由 migrateRecordColumns 补齐。
 
 CREATE TABLE IF NOT EXISTS job_monitor_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -16,7 +17,9 @@ CREATE TABLE IF NOT EXISTS job_monitor_records (
     startTime TEXT,
     monitorStartTime TEXT,
     created_at TIMESTAMP DEFAULT (datetime('now', 'localtime')),
-    user_groups TEXT DEFAULT ''
+    user_groups TEXT DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_username ON job_monitor_records(owner);

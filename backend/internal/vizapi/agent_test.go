@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/monitor"
 	"github.com/joblens/tap/internal/viz/records"
 )
@@ -94,6 +96,25 @@ func TestCollectWritesIdempotentMonitorRecord(t *testing.T) {
 	recs, _ = env.st.GetUserRecords(context.Background(), "dev-user")
 	if len(recs) != 1 {
 		t.Fatalf("records=%d want=1（幂等）", len(recs))
+	}
+}
+
+func TestCollectStoresVerifiedStartAndNode(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", nil)
+	token := makeAgentToken(env, 720)
+	env.agent.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: id, Owner: "dev-user", QueueTime: "2026-09-20T10:00:00Z", Raw: map[string]any{
+			"jobId": id, "owner": "dev-user", "jobStartTime": "2026-09-20 18:05:00", "JobNodeList": "slot1@node01.example",
+		}}, nil
+	}
+	env.stubCollect(monitor.CollectResult{Status: "200"})
+	rec := env.do(http.MethodPost, "/api/v2/agent/"+token+"/collect", map[string]any{"cluster_name": "ihep_condor", "job_id": "172.0"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("collect: %s", rec.Body.String())
+	}
+	rows, err := env.st.GetUserRecords(context.Background(), "dev-user")
+	if err != nil || len(rows) != 1 || rows[0].StartTime.String != "2026-09-20 18:05:00" || rows[0].NodeIP.String != "node01.example" {
+		t.Fatalf("rows=%+v err=%v", rows, err)
 	}
 }
 

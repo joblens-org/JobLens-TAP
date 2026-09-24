@@ -7,6 +7,10 @@
   <div>
     <!-- 搜索栏 -->
     <div class="history-search-bar">
+      <el-radio-group :model-value="archived" @update:model-value="(val: boolean) => $emit('update:archived', val)">
+        <el-radio-button :value="false">Monitored Jobs</el-radio-button>
+        <el-radio-button :value="true">Archived</el-radio-button>
+      </el-radio-group>
       <el-input
         :model-value="searchText"
         @update:model-value="(val: string) => $emit('update:searchText', val)"
@@ -83,6 +87,9 @@
           </el-table-column>
 
           <!-- 工作节点列 -->
+          <el-table-column prop="note" label="Note" min-width="180" :show-overflow-tooltip="true">
+            <template #default="{ row }">{{ row.note || '-' }}</template>
+          </el-table-column>
           <el-table-column
             prop="nodeIp"
             label="Work_Node"
@@ -112,7 +119,7 @@
             prop="operation"
             label="Operation"
             align="center"
-            min-width="100"
+            min-width="245"
             :resizable="true"
           >
             <template #default="{ row }">
@@ -126,6 +133,10 @@
                   @click="$emit('view-detail', row)"
                 >
                   <el-icon><Monitor /></el-icon>
+                </el-button>
+                <el-button v-if="canEdit" link size="default" :aria-label="`Edit note for ${row.jobId}`" @click="$emit('edit-note', row)">Note</el-button>
+                <el-button v-if="canEdit" link size="default" :aria-label="`${archived ? 'Restore' : 'Archive'} ${row.jobId}`" @click="$emit('toggle-archive', row)">
+                  {{ archived ? 'Restore' : 'Archive' }}
                 </el-button>
               </div>
             </template>
@@ -156,21 +167,27 @@
  */
 import { Search, Monitor } from '@element-plus/icons-vue'
 import { formatServerTimeLocal } from '@/domain/datetime'
+import type { UserMonitorRecord } from '@/api/joblens'
 
 // ---- Props 定义 ----
 defineProps<{
-  data: any[]
+  data: UserMonitorRecord[]
   searchText: string
   currentPage: number
   pageSize: number
   total: number
+  archived: boolean
+  canEdit: boolean
   /** 数据加载失败标记：true 时空态展示错误信息与重试按钮 */
   loadError?: boolean
 }>()
 
 // ---- Emits 定义 ----
 defineEmits<{
-  'view-detail': [row: any]
+  'view-detail': [row: UserMonitorRecord]
+  'edit-note': [row: UserMonitorRecord]
+  'toggle-archive': [row: UserMonitorRecord]
+  'update:archived': [val: boolean]
   'size-change': [val: number]
   'current-change': [val: number]
   'update:searchText': [val: string]
@@ -192,7 +209,9 @@ const headerCellStyle = {
    右对齐，底部间距 */
 .history-search-bar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
   padding: 0 20px;
   margin-bottom: var(--spacing-md);
 }

@@ -1,32 +1,34 @@
 // records.go 监控记录与可见性路由（Phase 3 Task 3）。
 //
-// 4 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
+// 路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
 //
 //	POST /joblens/monitor_record  幂等写入监控记录
 //	GET  /joblens/is_recorded     作业是否已有监控记录（按 owner 过滤）
 //	GET  /joblens/user_records    用户监控记录列表
 //	POST /joblens/job_is_exist    调度器存在性 + 本地记录兜底
+//	PATCH /joblens/monitor_records/:id/note     属主修改备注
+//	PATCH /joblens/monitor_records/:id/archive  属主归档/恢复
 //
 // 移植权威：legacy/backend/api/joblens.py L283–456 与
 // legacy/backend/services/record_service.py；记录读写在 internal/viz/records，
 // 作业存在性经 internal/viz/jobs（T2）完成。
 //
-// envelope 形态（逐端点核对 joblens.py）：四端点均为旧 {status,msg,data} 形态，
-// HTTP 恒为 200（FastAPI 返回 dict 的默认行为，业务分支靠 status 字段表达）：
+// 原四端点旧 {status,msg,data} 形态（逐端点核对 joblens.py）；新增写端点
+// 成功时同形态，输入/授权错误使用 HTTP 4xx：
 //   - monitor_record：200 "Success!" / 200 "Job has been record" / 500；
 //   - is_recorded：200 / J06 "无记录" / 500；
 //   - user_records：200 / 400（空用户名）/ 500；
 //   - job_is_exist：200 / J05 "已停止但有记录" / J01 "不存在" / 400 / 500。
 //
 // 认证：与 legacy 一致，为前端 cookie 面端点——由 T9 中间件统一 401，端点自身
-// 保留「无会话时 admin 代记/代查」语义；未在 Python 源出现的 CSRF/归属规则一律
-// 不添加，源中已有的 owner 过滤全部保留。
+// 保留旧端点的会话语义；新增写端点校验 CSRF 与记录属主。
 package vizapi
 
 import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -91,6 +93,8 @@ func (h *recordHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/is_recorded", h.isRecorded)
 	rg.GET("/joblens/user_records", h.userRecords)
 	rg.POST("/joblens/job_is_exist", h.jobIsExist)
+	rg.PATCH("/joblens/monitor_records/:id/note", h.updateRecordNote)
+	rg.PATCH("/joblens/monitor_records/:id/archive", h.updateRecordArchive)
 }
 
 // vizConfig 返回 VizConfig 指针（deps.Config 缺失时 nil，由调用方兜底）。
@@ -188,7 +192,7 @@ func (h *recordHandler) addMonitorRecord(c *gin.Context, username string, isAdmi
 	if isAdmin && tgtUsername != "" {
 		owner = tgtUsername
 	}
-	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: owner, JobID: jsonScalarString(jobInfo["jobId"]), Groups: groups, LiveOnly: true})
+	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: owner, JobID: jsonScalarString(jobInfo["jobId"]), Groups: groups, LiveOnly: true, IsAdmin: isAdmin})
 	if err != nil {
 		return records.AddResult{}, err
 	}
@@ -306,7 +310,7 @@ func (h *recordHandler) jobIsExist(c *gin.Context) {
 		username = tgtUsername
 	}
 
-	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groupsList})
+	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groupsList, IsAdmin: isAdmin})
 	if errors.Is(err, jobs.ErrJobNotVisible) {
 		writeLegacyRecord(c, pluginJobNotExist, fmt.Sprintf("The user %s does not have a job named %s", username, jobID), nil)
 		return
@@ -316,10 +320,108 @@ func (h *recordHandler) jobIsExist(c *gin.Context) {
 		return
 	}
 	if scope.Historical() {
-		writeLegacyRecord(c, pluginStopButRecord, fmt.Sprintf("User %s's job %s stop but has a record.", username, jobID), gin.H{"jobId": jobID, "owner": username, "cluster_name": scope.ClusterName()})
+		data := gin.H{"jobId": jobID, "owner": username, "cluster_name": scope.ClusterName()}
+		record, findErr := h.service.FindRecord(c.Request.Context(), username, jobID, scope.ClusterName(), nil)
+		if findErr != nil {
+			writeLegacyRecord(c, pluginInternalError, "Failed to get user job: "+findErr.Error(), nil)
+			return
+		}
+		if record != nil {
+			data["startTime"] = record["startTime"]
+			data["nodeIp"] = record["nodeIp"]
+		}
+		writeLegacyRecord(c, pluginStopButRecord, fmt.Sprintf("User %s's job %s stop but has a record.", username, jobID), data)
 		return
 	}
 	writeLegacyRecord(c, pluginSuccess, "job exist", scope.Jobs())
+}
+
+// recordForMutation 记录 ID 只作定位，写操作仅限当前会话属主。
+func (h *recordHandler) recordForMutation(c *gin.Context) (*store.Record, bool) {
+	username, _, ok := h.currentUsername(c)
+	if !ok {
+		return nil, false
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		abortDetail(c, http.StatusBadRequest, "invalid record id")
+		return nil, false
+	}
+	record, err := h.deps.Store.GetRecordByID(c.Request.Context(), id)
+	if err != nil {
+		abortDetail(c, http.StatusInternalServerError, "internal error")
+		return nil, false
+	}
+	if record == nil || record.Owner != username {
+		abortDetail(c, http.StatusNotFound, "record not found")
+		return nil, false
+	}
+	return record, true
+}
+
+func (h *recordHandler) updateRecordNote(c *gin.Context) {
+	if !requireSessionCSRF(c, h.authDeps) {
+		return
+	}
+	record, ok := h.recordForMutation(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Note *string `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Note == nil {
+		abortDetail(c, http.StatusBadRequest, "invalid note")
+		return
+	}
+	if len([]rune(*body.Note)) > 500 {
+		abortDetail(c, http.StatusBadRequest, "note too long")
+		return
+	}
+	if _, err := h.deps.Store.UpdateRecordNote(c.Request.Context(), record.ID, record.Owner, *body.Note); err != nil {
+		abortDetail(c, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeLegacyRecord(c, pluginSuccess, "Success!", gin.H{"note": *body.Note})
+}
+
+func (h *recordHandler) updateRecordArchive(c *gin.Context) {
+	if !requireSessionCSRF(c, h.authDeps) {
+		return
+	}
+	record, ok := h.recordForMutation(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Archived *bool `json:"archived"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Archived == nil {
+		abortDetail(c, http.StatusBadRequest, "invalid archive status")
+		return
+	}
+	if *body.Archived && !record.Archived {
+		user, err := currentUser(c, h.authDeps)
+		if err != nil {
+			abortDetail(c, http.StatusInternalServerError, "internal error")
+			return
+		}
+		groups := usergroups.SessionGroups(user)
+		scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: record.ClusterName.String, Username: record.Owner, JobID: record.JobID, Groups: groups, IsAdmin: user != nil && user.IsAdmin})
+		if err != nil {
+			abortDetail(c, http.StatusForbidden, "job is not visible or scheduler unavailable")
+			return
+		}
+		if !scope.Historical() {
+			abortDetail(c, http.StatusConflict, "job has not ended")
+			return
+		}
+	}
+	if _, err := h.deps.Store.UpdateRecordArchive(c.Request.Context(), record.ID, record.Owner, *body.Archived); err != nil {
+		abortDetail(c, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeLegacyRecord(c, pluginSuccess, "Success!", gin.H{"archived": *body.Archived})
 }
 
 // writeLegacyRecord 写旧 {status,msg,data} 形态响应（HTTP 恒 200，业务码在 body）。

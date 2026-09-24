@@ -244,14 +244,27 @@ func (h *agentHandler) ensureMonitorRecord(ctx context.Context, row *store.Agent
 		return false
 	}
 	for _, owner := range scope.Owners() {
+		startTime, nodeIP := "", ""
+		for _, observed := range scope.Jobs() {
+			if observed["owner"] != owner {
+				continue
+			}
+			startTime, _ = observed["jobStartTime"].(string)
+			nodeList, _ := observed["JobNodeList"].(string)
+			if nodeList != "" {
+				parts := strings.Split(nodeList, "@")
+				nodeIP = parts[len(parts)-1]
+			}
+			break
+		}
 		_, err := h.addMonitorRecord(ctx, records.AddParams{
 			Username: row.Username,
 			IsAdmin:  row.IsAdmin,
 			JobInfo: map[string]any{
-				"owner": owner,
-				"jobId": job.JobID,
-				// agent 无调度器信息，startTime/nodeIp 留空（nodeIp 由 service 兜底）。
-				"startTime":        "",
+				"owner":            owner,
+				"jobId":            job.JobID,
+				"startTime":        startTime,
+				"nodeIp":           nodeIP,
 				"monitorStartTime": monitorStartTime(h.now()),
 			},
 			TgtUsername:    owner,

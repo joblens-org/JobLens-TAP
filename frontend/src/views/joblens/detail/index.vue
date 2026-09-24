@@ -62,7 +62,7 @@
       v-model="shareDialogVisible"
       :clusterName="clusterName"
       :jobId="jobInfo.jobId"
-      :userGroups="heJobRealGroup ? [heJobRealGroup] : []"
+      :userGroups="routeGroups()"
     />
   </div>
 </template>
@@ -181,6 +181,7 @@ const { dashboardConfig, activeTabId, loadDashboardConfig, getPollSections, getA
 
 // 内部状态
 const heJobRealGroup = ref((route.query.real_group as string) || '')
+const routeGroups = () => heJobRealGroup.value.split(',').map(group => group.trim()).filter(Boolean)
 
 
 // ============================================================
@@ -260,7 +261,7 @@ async function fetchMonitorData(
     start_time: withTimezone(range[0]), end_time: withTimezone(range[1]),
     sections: getPollSections(), charts,
     ...(tgtUsername ? { target_username: tgtUsername } : {}),
-    ...(heJobRealGroup.value ? { user_groups: [heJobRealGroup.value] } : {}),
+    ...(heJobRealGroup.value ? { user_groups: routeGroups() } : {}),
   }, options.isAutoRefresh === true)
 }
 
@@ -278,7 +279,7 @@ async function refreshMonitorInfo(jobid: string | number | null = jobInfo.jobId)
     ...(tgtUsername ? { target_username: tgtUsername } : {}),
   }
   if (heJobRealGroup.value) {
-    data.user_groups = [heJobRealGroup.value]
+    data.user_groups = routeGroups()
   }
   try {
     const res = await getJobIsMonitored(data)
@@ -344,7 +345,7 @@ function addJobToHistory() {
     tgt_username: tgtUsername,
   }
   if (heJobRealGroup.value) {
-    data.user_groups = [heJobRealGroup.value]
+    data.user_groups = routeGroups()
   }
 
   fullscreenLoading.value = true
@@ -373,7 +374,7 @@ async function refreshJobStatus(): Promise<void> {
     const response = await jobIsExist({
       jobId: String(jobInfo.jobId), cluster_name: clusterName,
       target_username: tgtUsername,
-      ...(heJobRealGroup.value ? { user_groups: [heJobRealGroup.value] } : {}),
+      ...(heJobRealGroup.value ? { user_groups: routeGroups() } : {}),
     })
     if (response.status === 'J05') {
       jobInfo.status = 'STOP'
@@ -394,7 +395,7 @@ async function ensureCollection(): Promise<void> {
   if (observeOnly) return
   if (autoCollectTriggered.value || jobInfo.status !== 'RUNNING' || !jobInfo.jobId) return
   autoCollectTriggered.value = true
-  const groups = heJobRealGroup.value ? [heJobRealGroup.value] : undefined
+  const groups = heJobRealGroup.value ? routeGroups() : undefined
   let monitored = false
   try {
     const info = await refreshMonitorInfo(jobInfo.jobId)
@@ -427,7 +428,7 @@ async function loadJobData() {
     cluster_name: clusterName,
   }
   if (heJobRealGroup.value) {
-    data.user_groups = [heJobRealGroup.value]
+    data.user_groups = routeGroups()
   }
 
   fullscreenLoading.value = true

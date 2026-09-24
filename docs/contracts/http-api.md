@@ -19,6 +19,12 @@
 
 ## 1. 路由总表与挂载前缀
 
+### Monitored Job 备注与归档（v2 扩展）
+
+`GET /api/v2/joblens/user_records` 每条记录新增 `note`（字符串，默认空）和 `archived`（布尔，默认 false）。归档仅改变列表分类，不删除监控记录或指标，不授予详情权限。
+
+`PATCH /api/v2/joblens/monitor_records/:id/note` 接受 `{ "note": "..." }`，最多 500 个字符，允许空串清空；成功返回 `{status:"200",msg,data:{note}}`。`PATCH /api/v2/joblens/monitor_records/:id/archive` 接受 `{ "archived": true|false }`，成功返回 `{status:"200",msg,data:{archived}}`。只允许当前会话的记录属主修改（管理员代查可读但不可代改），正式认证模式需有效 CSRF；记录不存在或非属主返回 404，输入非法返回 400。归档仅在调度器明确确认作业已结束、可信历史授权仍有效时允许；仍在运行返回 409，无法验证或不可见返回 403。恢复归档无需重新查询作业。
+
 挂载关系（`app/main.py:295-321`）：auth/oidc/passwd 路由挂根路径；streaming/joblens/share/relay/agent
 挂 `/api/v2`；dashboards/collectors 挂 `/api/v2/joblens`。`api/joblens.py` 路由自带 `/joblens` 段。
 

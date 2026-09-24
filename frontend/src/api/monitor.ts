@@ -33,6 +33,14 @@ export function getUserMonitorRecords(query: UserMonitorRecordQuery): Promise<Us
   return apiClient.get('/joblens/user_records', { params: query }).then(unwrapData<UserMonitorRecord[]>)
 }
 
+export function updateMonitorRecordNote(id: number, note: string): Promise<{ note: string }> {
+  return apiClient.patch(`/joblens/monitor_records/${id}/note`, { note }).then(unwrapData<{ note: string }>)
+}
+
+export function updateMonitorRecordArchive(id: number, archived: boolean): Promise<{ archived: boolean }> {
+  return apiClient.patch(`/joblens/monitor_records/${id}/archive`, { archived }).then(unwrapData<{ archived: boolean }>)
+}
+
 export function getJobIsRecorded(query: JobRecordQuery): Promise<JobRecordResponse> {
   return apiClient.get('/joblens/is_recorded', { params: query }).then(unwrapData<JobRecordResponse>)
 }

@@ -9,10 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,7 @@ type recordEnv struct {
 	engine    *gin.Engine
 	store     *store.Store
 	authStore *auth.Store
+	csrf      map[string]string
 }
 
 // newRecordEnv 装配记录路由环境；configure 可注入 jobs 服务接缝。
@@ -64,7 +67,7 @@ func newRecordEnv(t *testing.T, mode string, configure func(*recordHandler)) *re
 		configure(h)
 	}
 	h.register(engine.Group("/api/v2"))
-	return &recordEnv{t: t, engine: engine, store: st, authStore: authStore}
+	return &recordEnv{t: t, engine: engine, store: st, authStore: authStore, csrf: make(map[string]string)}
 }
 
 // session 为用户签发会话并返回 session id（供 Cookie 注入）。
@@ -74,13 +77,14 @@ func (e *recordEnv) session(username string, isAdmin bool) string {
 	if isAdmin {
 		permissions = append(permissions, auth.AdminPermission)
 	}
-	sessionID, _, err := e.authStore.CreateSession(context.Background(), auth.User{
+	sessionID, csrf, err := e.authStore.CreateSession(context.Background(), auth.User{
 		Username:    username,
 		Permissions: permissions,
 	}, time.Hour)
 	if err != nil {
 		e.t.Fatalf("CreateSession: %v", err)
 	}
+	e.csrf[sessionID] = csrf
 	return sessionID
 }
 
@@ -101,6 +105,9 @@ func (e *recordEnv) request(method, path, sessionID string, body any) (int, map[
 	}
 	if sessionID != "" {
 		req.Header.Set("Cookie", auth.SessionCookieName+"="+sessionID)
+		if method == http.MethodPatch {
+			req.Header.Set("X-CSRF-Token", e.csrf[sessionID])
+		}
 	}
 	rec := httptest.NewRecorder()
 	e.engine.ServeHTTP(rec, req)
@@ -321,6 +328,144 @@ func TestJobIsExistStopButRecorded(t *testing.T) {
 	}
 	if resp["data"] != nil {
 		t.Fatalf("data=%#v", resp["data"])
+	}
+}
+
+func TestRecordNoteAndArchiveAreOwnedAndPersistent(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	bob := env.session("bob", false)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	rows, err := env.store.GetUserRecords(context.Background(), "alice")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	id := rows[0].ID
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d", id)
+	if code, _ := env.request(http.MethodPatch, path+"/note", bob, map[string]any{"note": "secret"}); code != http.StatusNotFound {
+		t.Fatalf("foreign note code=%d", code)
+	}
+	if code, _ := env.request(http.MethodPatch, path+"/archive", bob, map[string]any{"archived": true}); code != http.StatusNotFound {
+		t.Fatalf("foreign archive code=%d", code)
+	}
+	if code, _ := env.request(http.MethodPatch, path+"/note", alice, map[string]any{"note": "check output"}); code != http.StatusOK {
+		t.Fatalf("note code=%d", code)
+	}
+	if code, _ := env.request(http.MethodPatch, path+"/archive", alice, map[string]any{"archived": true}); code != http.StatusConflict {
+		t.Fatalf("running archive code=%d", code)
+	}
+	got, err := env.store.GetRecordByID(context.Background(), id)
+	if err != nil || got.Note != "check output" || got.Archived {
+		t.Fatalf("record=%+v err=%v", got, err)
+	}
+}
+
+func TestRecordNoteRequiresCSRF(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	rows, err := env.store.GetUserRecords(context.Background(), "alice")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/note", rows[0].ID)
+	delete(env.csrf, alice)
+	if code, _ := env.request(http.MethodPatch, path, alice, map[string]any{"note": "forged"}); code != http.StatusForbidden {
+		t.Fatalf("missing csrf code=%d", code)
+	}
+	got, err := env.store.GetRecordByID(context.Background(), rows[0].ID)
+	if err != nil || got.Note != "" {
+		t.Fatalf("record=%+v err=%v", got, err)
+	}
+}
+
+func TestRecordNoteRejectsMissingAndLongValues(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	rows, err := env.store.GetUserRecords(context.Background(), "alice")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/note", rows[0].ID)
+	for _, body := range []map[string]any{{"extra": "ignored"}, {"note": strings.Repeat("a", 501)}} {
+		if code, _ := env.request(http.MethodPatch, path, alice, body); code != http.StatusBadRequest {
+			t.Fatalf("body=%v code=%d", body, code)
+		}
+	}
+}
+
+func TestArchiveStoppedRecordAndRestore(t *testing.T) {
+	stopped := false
+	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
+		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			if stopped {
+				return nil, nil
+			}
+			return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": "alice", "jobStatus": "RUNNING"}}, nil
+		}
+	})
+	alice := env.session("alice", false)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	rows, err := env.store.GetUserRecords(context.Background(), "alice")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	grant := store.JobOwnershipGrant{JobGrantKey: store.JobGrantKey{ClusterName: "c", Tag: "tag", JobID: "123.0"}, Owner: "alice", SubmittedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VerifiedUntil: time.Now().UTC()}
+	if err := env.store.SaveJobOwnershipGrant(context.Background(), grant); err != nil {
+		t.Fatal(err)
+	}
+	stopped = true
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/archive", rows[0].ID)
+	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": true}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != true {
+		t.Fatalf("archive code=%d body=%v", code, body)
+	}
+	if code, body := env.request(http.MethodGet, "/api/v2/joblens/user_records", alice, nil); code != http.StatusOK {
+		t.Fatalf("list code=%d body=%v", code, body)
+	} else if items := body["data"].([]any); len(items) != 1 || items[0].(map[string]any)["archived"] != true {
+		t.Fatalf("list=%v", items)
+	}
+	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": false}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != false {
+		t.Fatalf("restore code=%d body=%v", code, body)
+	}
+}
+
+func TestAdminHistoricalDetailUsesVerifiedScopeAndStoredMetadata(t *testing.T) {
+	stopped := false
+	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
+		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			if stopped {
+				return nil, nil
+			}
+			return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": "alice"}}, nil
+		}
+	})
+	alice := env.session("alice", false)
+	admin := env.session("admin", true)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	stopped = true
+	code, body := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", admin, map[string]any{"jobId": "123.0", "cluster_name": "c", "target_username": "alice", "user_groups": []string{"wrong"}})
+	if code != http.StatusOK || body["status"] != "J05" {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	data := body["data"].(map[string]any)
+	if data["startTime"] != "2026-08-23 10:00:00" || data["nodeIp"] != "node01" {
+		t.Fatalf("data=%v", data)
 	}
 }
 

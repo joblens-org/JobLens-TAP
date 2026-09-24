@@ -20,5 +20,5 @@ func (h *jobHandler) authorizeBody(c *gin.Context, body map[string]any, live boo
 	if isAdmin && target != "" {
 		username = target
 	}
-	return h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: stringOrEmpty(body["cluster_name"]), Username: username, JobID: jsonScalarString(body["jobId"]), Groups: groups, LiveOnly: live})
+	return h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: stringOrEmpty(body["cluster_name"]), Username: username, JobID: jsonScalarString(body["jobId"]), Groups: groups, LiveOnly: live, IsAdmin: isAdmin})
 }

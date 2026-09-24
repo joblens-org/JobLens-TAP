@@ -196,6 +196,8 @@ func RecordToMap(record store.Record) map[string]any {
 		"monitorStartTime": nullableString(record.MonitorStartTime),
 		"created_at":       nullableString(record.CreatedAt),
 		"user_groups":      nullableString(record.UserGroups),
+		"note":             record.Note,
+		"archived":         record.Archived,
 	}
 }
 
