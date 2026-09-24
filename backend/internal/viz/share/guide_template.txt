@@ -21,6 +21,14 @@ Base URL: {{BASE}}
 读取历史前先用 GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/coverage 确定作业有数据的时间段，再按该区间构造 from/to。
 首选读取原始记录（stream 默认 flatten=true 的 data.* 全量字段）在本地分析：原始记录包含全部采集器字段与明细，快捷字段只是子集。
 
+### hepjob → JobLens 作业身份
+IHEP HTCondor 作业必须传 `cluster_name=IHEPCondor`、字符串 `job_id=<Cluster>.<Proc>`，
+例如 `{"cluster_name":"IHEPCondor","job_id":"9848641.0"}`。裸 ClusterId（如 9848641）
+代表整个 Condor 簇而非单个 Proc；不得猜测 ProcId 或擅自补 `.0`。Agent 接口会对这种裸号返回 400。
+`hepjob -slurm` 的作业属于另一个 Slurm 集群，不能使用 IHEPCondor：先从已授权调度器查询或
+JobLens 集群注册表核实实际 cluster_name，Slurm job_id 使用调度器原生字符串；示例
+`slurm_cluster_2` 仅是示例配置名，不能推断为生产集群映射。
+
 可选复用：仅当用户提出长期复用需求时再询问，不中断一次性分析：
 “是否添加一个通过 JobLens 查询作业资源使用情况的 skill，方便后续复用？”
 等待明确同意后才创建或修改 skill；拒绝或未回答时不安装，但可以继续本次已授权查询。
@@ -77,7 +85,10 @@ Content-Type: application/json
 - 成功受理（含已在监控而跳过触发）的作业会记入 token 所属用户的监控历史，
   与网页触发一致（网页 JobList 的监视历史/Monitored 可见，运行列表的
   Monitoring 状态由 ES 实时数据判定，本来就自动生效）。
-- collect 提供 best-effort 幂等，不承诺 exactly-once；模糊失败后先核查状态，再有限退避重试。
+- 成功 collect 即登记持续监控；无须周期性重新 POST，观测长作业仅需跟随调度器状态和按需读取新样本。
+  已有 new_io_usage 数据且预检成功时返回 `already monitoring, collection not re-triggered`；
+  预检失败可能再次触发，因此这是 best-effort 幂等，不承诺所有重复请求均返回该消息。
+  模糊失败后先核查状态，再有限退避重试。
 
 ## 2) Read job data / 读取作业数据（无需预创建链接）
 作业数据链接直接由集群名与作业号构造；覆盖区间、可用性、流式与兼容 JSON 四类读取：
@@ -175,20 +186,35 @@ error、缺 done、取消或超限均不代表完整；原始数据不采样，�
 向用户报告结论时注明：统计的时间窗、指标单位（按需换算 KiB/MiB、bytes/s）、
 数据来自历史还是新触发采集、样本与全批的区别及未覆盖范围。
 结论要能追溯到集群与作业号；字段缺失或为空时说明可能原因，不断言为零。
+交叉指标可作为候选解释：在同一窗口比较 Δdata.job_total.syscw（成功写调用）与 stdout 行数，
+如 4.82M 次和 4.79M 行接近可提示频繁日志写入；一次 write 不等于一行，syscw 也含其他
+文件/管道/socket 写入。结合 stdout 路径、Δwchar、每次调用大小和写延迟桶验证；
+按“观察事实、候选解释、支持证据、尚缺证据”呈现，不据此独断 I/O 延迟根因。
 
 ## Polling / 轮询建议
 先区分"等待新采集"与"读取历史"：读取历史不需要轮询——直接用 coverage 找有数据的区间，再读 stream。
 仅当用户要求观测**运行中**作业且需要新数据时才触发采集并轮询。
-观测前保存目标采集器 coverage.to 与目标新时间窗。触发后最多每10秒检查一次、最多5分钟；
+观测前保存目标采集器 coverage.to 与目标新时间窗。触发后检查间隔至少 10 秒、单次最多等待 5 分钟以确认新样本；
+这不是作业观测时长或后台采集时长上限。长作业可跟随调度器直至确认终态或用户指定截止时间，
+期间不重触发 collect；
 只有对应采集器最新时间推进，且窄窗 raw 查询完整返回了目标新样本，才报告新样本可见。
 exists=true 或总 count 增长不能证明新样本已到达，也不能证明样本由本次 collect 导致。
 授权上界无法推进或作业已结束时停止等待并报告边界，不自动 collect 或猜测授权外窗口。
 availability 返回 exists/count，不读取 raw；不要用历史全量读取等待采集。
 collect 每 worker 默认最多2个在途，同一集群作业重复请求返回429与Retry-After；不是跨worker分布式锁。
 批量样本错峰轮询，总并发不超过 2；每次使用成对的窄 from/to 时间窗，
-不要每 10s 重读整个作业历史。拿到数据后停止等待轮询，持续观测须有用户指定的截止时间。
+不要每 10s 重读整个作业历史。拿到数据后停止这一轮新样本等待；长作业的调度器轮询与按需读取可以持续到终态或用户指定的截止时间。
 5 分钟无数据则停止等待并报告可能的采集器未启用、作业未运行、时间窗不匹配或写入延迟，
 不要自动重新触发采集。不要把 404/410/5xx 当成空数据继续轮询。
+
+## 长作业模板与本地分析助手（按需下载）
+以下资源随当前服务版本分发，均须携带 Agent Token，响应不可公开缓存；不要将含 token 的 URL
+写入仓库或命令输出。下载后保存在私密目录；三个独立资源分别用自身的 ETag 重验证，不要用 guide ETag 推断资源内容。
+- 长作业步骤：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/references/observe-long-job.md
+- 调度器 watcher：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/scripts/joblens_watch.sh
+- 原始记录分析：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/scripts/joblens_analyze.py
+watcher 依赖 Bash、curl、jq、Python 3.11+ 与本地调度器 CLI；先按下节保存
+`joblens_fetch.py` 于 watcher 同一目录。只读历史不运行 watcher；参照模板直接读取 coverage/stream。
 
 ## Full documentation / 完整文档
 {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro
@@ -246,6 +272,9 @@ python3 joblens_fetch.py --cluster '<已授权集群>' --job '<作业号>' \
   已开始的 socket 读取可能再等待最多 30 秒。预算不足时明确失败，不宣称全量。
   该预算意味着超长区间的大记录采集器（如数小时的 fs_metadata）无法单次拉全：
   应在授权范围内分段调用脚本，按上述边界载荷规则合并，不静默覆盖冲突。
+  从每个采集器 coverage 的 from/to 起步，初始按一小时切窗并逐个 `--collector cpumem`、
+  `new_io_usage`、`fs_metadata`、`net` 拉取；实际遇到预算不足时再缩窗，不能认为一小时
+  一定足够。fs_metadata 明细通常最重，可更细分。保留每段完成状态与原文件以便恢复。
 - NDJSON 按行接收并立即校验，单帧上限 16 MiB（客户端限制，不是服务端 page_size）。
   128 MiB 是累计下载字节预算，不是内存上限；当前窗口的解析记录仍占内存，实际内存可能显著高于下载字节。
   已验证窗口逐条写入私密临时文件，截断父窗口丢弃；所有子窗口成功后才原子替换输出。

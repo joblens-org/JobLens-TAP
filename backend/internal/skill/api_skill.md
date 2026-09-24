@@ -18,7 +18,7 @@ stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/
 
 ## 集群与 tag 使用规则
 
-`cluster` 参数传逻辑集群名（如 `htcondor01`、`IHEPCondor`、slurm 集群名）。带 `:<tag>` 后缀表示 ES 路由标签（如 `IHEPCondor:scheduler@schedd06.ihep.ac.cn`），仅在你明确知道路由标签时使用；普通查询不要拼 tag。
+`cluster` 参数传逻辑集群名（如 `htcondor01`、`IHEPCondor`、slurm 集群名）。IHEP HTCondor 作业使用 `IHEPCondor` 与完整 `job_id=<Cluster>.<Proc>`（如 `9848641.0`）；裸 ClusterId 不可推测 ProcId。`hepjob -slurm` 必须核实实际 Slurm 集群名，不得复用 IHEPCondor。带 `:<tag>` 后缀表示 ES 路由标签（如 `IHEPCondor:scheduler@schedd06.ihep.ac.cn`），仅在你明确知道路由标签时使用；普通查询不要拼 tag。
 
 ---
 
@@ -37,6 +37,7 @@ stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/
 | 释义文档版本 | `GET /data-intro/version` | `{"document","version"}`；支持 If-None-Match/304 |
 | 使用指南 | `GET /guide` | 能力边界、抽样与轮询规范 |
 | 本手册 | `GET /skill` | 当前部署实际接口清单 |
+| 长作业模板/脚本 | `GET /resources/references/observe-long-job.md`、`GET /resources/scripts/joblens_watch.sh`、`GET /resources/scripts/joblens_analyze.py` | 按需下载并保存在私密目录 |
 
 TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌>` 且来源 IP 在白名单内）：
 
@@ -74,7 +75,7 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
    按实际截断情况调整窄窗口，不把单次实测大小当作固定限额。优先使用原始 `data.*` 字段在本地分析。
 4. **无数据**：
    - 用户只读/仅分析历史：**不得** `POST /collect`；按 coverage 或用户给出的运行区间读历史，仍无则如实报告。
-   - 用户要求观测运行中作业的新数据：先记录目标采集器最新时间，按需 POST collect；每 10 秒至多检查一次、最多 5 分钟。
+   - 用户要求观测运行中作业的新数据：先记录目标采集器最新时间，按需 POST collect 一次；仅为确认新样本时每次至少间隔 10 秒、单次最多等待 5 分钟，长作业仍持续按调度器状态观测，无须重触发。
      最新时间推进且目标窄窗完整读到新样本才表示就绪；exists=true 可能仅来自历史，不能据此报告新采集成功。
      每次调度器有效确认可推进授权上界；实例被确认终结后历史回退同样推进，已结束作业可在其完整生命周期内读取。
 5. **输出**：把最终结果写入 `/tmp/tap-result.json`。

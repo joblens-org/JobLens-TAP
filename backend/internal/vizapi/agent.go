@@ -142,6 +142,7 @@ func (h *agentHandler) register(rg *gin.RouterGroup) {
 	group.Use(AgentTokenAuth(h.deps.Store))
 	group.POST("/collect", h.collect)
 	group.GET("/guide", h.guide)
+	group.GET("/resources/*resource", h.resource)
 	group.GET("/skill", h.skill)
 	group.GET("/data-intro", h.share.dataIntro)
 	group.GET("/data-intro/version", h.share.dataIntroVersion)
@@ -153,6 +154,29 @@ func (h *agentHandler) register(rg *gin.RouterGroup) {
 	jobGroup.GET("/coverage", h.share.jobCoverage)
 }
 
+// errBareCondorJobID 仅 Agent 接口使用；legacy job_opt 保持既有参数契约。
+var errBareCondorJobID = errors.New("Condor job_id must be <Cluster>.<Proc> (e.g. 9848641.0)")
+
+// checkAgentJobID 在调度器查询前明确提示缺少 Condor ProcId 的裸数字 ID。
+func (h *agentHandler) checkAgentJobID(clusterName, jobID string) error {
+	if jobID == "" {
+		return nil
+	}
+	for _, digit := range jobID {
+		if digit < '0' || digit > '9' {
+			return nil
+		}
+	}
+	rc, err := h.jobs.ResolveCluster(clusterName)
+	if err != nil {
+		return err
+	}
+	if rc.Type == "condor" {
+		return errBareCondorJobID
+	}
+	return nil
+}
+
 // collect 对齐 agent_trigger_collect（agent.py:117-172）。
 func (h *agentHandler) collect(c *gin.Context) {
 	row := agentTokenFromContext(c)
@@ -162,6 +186,14 @@ func (h *agentHandler) collect(c *gin.Context) {
 	}
 	job, ok := validateAgentJobBody(c)
 	if !ok {
+		return
+	}
+	if err := h.checkAgentJobID(job.ClusterName, job.JobID); err != nil {
+		if errors.Is(err, errBareCondorJobID) {
+			abortDetail(c, http.StatusBadRequest, err.Error())
+		} else {
+			abortDetail(c, http.StatusInternalServerError, "internal error")
+		}
 		return
 	}
 	groups := share.ParseUserGroups(row.UserGroups)
@@ -200,6 +232,24 @@ func (h *agentHandler) collect(c *gin.Context) {
 		"recorded": recorded,
 		"note":     "data may take seconds to appear; re-query the job data link",
 	})
+}
+
+// resource 通过 Agent Token 提供随服务部署的版本化只读模板和脚本。
+func (h *agentHandler) resource(c *gin.Context) {
+	body, contentType, ok := share.AgentResource(strings.TrimPrefix(c.Param("resource"), "/"))
+	c.Header("Cache-Control", "no-store")
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:])[:16] + `"`
+	c.Header("ETag", etag)
+	if c.GetHeader("If-None-Match") == etag {
+		c.Status(http.StatusNotModified)
+		return
+	}
+	c.Data(http.StatusOK, contentType, body)
 }
 
 // skill 返回与代码实际接口对齐的 TAP 查询手册（公网收敛后原 /skill 迁入；

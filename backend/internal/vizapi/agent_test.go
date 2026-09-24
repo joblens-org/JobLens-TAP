@@ -381,3 +381,41 @@ func TestCollectGateBoundsConcurrency(t *testing.T) {
 		t.Fatal("释放后应可进入")
 	}
 }
+
+// 裸 ClusterId 代表一整个 Condor 簇，Agent 必须拒绝后提示具体 ProcId。
+func TestAgentRejectsBareCondorJobIDBeforeSchedulerLookup(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", []map[string]any{condorCluster("IHEPCondor", []string{"t"})})
+	token := makeAgentToken(env, 720)
+	called := false
+	env.agent.jobs.LookupJobFunc = func(context.Context, *jobs.ResolvedCluster, string, string) (*scheduler.Job, error) {
+		called = true
+		return nil, errors.New("should not query scheduler")
+	}
+	for _, methodPath := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{http.MethodPost, "/api/v2/agent/" + token + "/collect", map[string]any{"cluster_name": "IHEPCondor", "job_id": "9848641"}},
+		{http.MethodGet, jobPath(token, "IHEPCondor", "9848641") + "/coverage", nil},
+		{http.MethodPost, "/api/v2/agent/" + token + "/collect", map[string]any{"cluster_name": "IHEPCondor", "job_id": "999999999999999999999999999999999"}},
+	} {
+		rec := env.do(methodPath.method, methodPath.path, methodPath.body, nil)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(decodeJSONBody(t, rec)["detail"].(string), "<Cluster>.<Proc>") || called {
+			t.Fatalf("%s %s: status=%d body=%s lookup=%v", methodPath.method, methodPath.path, rec.Code, rec.Body.String(), called)
+		}
+	}
+}
+
+// Slurm 原生数字 ID 与 Condor 裸簇号的语义不同，不可按 Condor 格式拒绝。
+func TestAgentAcceptsNumericSlurmJobID(t *testing.T) {
+	env := newShareFaceEnv(t, "dev", []map[string]any{slurmCluster("slurm_cluster_2")})
+	token := makeAgentToken(env, 720)
+	env.agent.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: id, Owner: "dev-user", QueueTime: "2026-09-20T00:00:00Z", Raw: map[string]any{"jobId": id}}, nil
+	}
+	env.stubCollect(monitor.CollectResult{Status: "200", Msg: "collection triggered"})
+	rec := env.do(http.MethodPost, "/api/v2/agent/"+token+"/collect", map[string]any{"cluster_name": "slurm_cluster_2", "job_id": "9848641"}, nil)
+	if rec.Code == http.StatusBadRequest {
+		t.Fatalf("Slurm numeric ID rejected: %s", rec.Body.String())
+	}
+}

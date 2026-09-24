@@ -27,6 +27,9 @@
 | 10 | GET/POST | `/api/v2/agent/{token}/jobs/{cluster}/{job}/stream` | 令牌 | query `from,to,collector,max_records`（from/to 同时提供或同时省略，省略=整授权窗口）；`fields` 当前不做投影；POST `{"cursor"}` 仅作兼容形状校验，不推进位置 | NDJSON：meta→records→done（error 帧当前不产生）；`done.cursor` 为空，截断后缩窗重查 |
 | 11 | GET | `/api/v2/agent/{token}/jobs/{cluster}/{job}/availability` | 令牌 | - | `{exists, count, job_id, cluster_name}` |
 | 12 | GET | `/api/v2/agent/{token}/jobs/{cluster}/{job}/coverage` | 令牌 | query `from`/`to`（可选，必须成对） | `{exists, from, to, count, collectors{<collector>:{from,to,count}}, job_id, cluster_name, authorized_window}` |
+| 13 | GET | `/api/v2/agent/{token}/resources/references/observe-long-job.md` | 令牌 | - | 长作业观测模板，`text/markdown`、`no-store`、独立 ETag/304 |
+| 14 | GET | `/api/v2/agent/{token}/resources/scripts/joblens_watch.sh` | 令牌 | - | Bash 调度器 watcher，`text/x-shellscript`、`no-store`、独立 ETag/304 |
+| 15 | GET | `/api/v2/agent/{token}/resources/scripts/joblens_analyze.py` | 令牌 | - | Python 本地分析助手，`text/x-python`、`no-store`、独立 ETag/304 |
 
 说明：管理面（#1-#3）成功响应用 envelope `ok()` = `{"data":..., "meta":{}}`，错误用
 `err()`；令牌面（#4-#12）用标准 HTTP 语义裸 JSON。
@@ -56,7 +59,7 @@
 | 404 | token 不存在（含已轮换） | `{"error":"agent token not found"}` |
 | 410 | 过期或撤销 | `{"error":"agent token expired or revoked"}` |
 | 400 | `from`/`to` 未成对 | `{"error":"from and to must be provided together"}` |
-| 400 | body 缺 `cluster_name`/`job_id` 或非 JSON 对象 | `{"error":"cluster_name and job_id are required"}` 等 |
+| 400 | body 缺 `cluster_name`/`job_id`、非 JSON 对象，或 Condor 裸数字 job_id（collect/读取） | `{"error":"cluster_name and job_id are required"}` 等 |
 | 403 | 无已授权 tag | `{"detail":"no authorized tags"}` |
 | 422 | 流参数校验（时间窗/collector/max_records）；compat JSON / stream / coverage 的请求窗口与作业授权区间无交集（或 from/to 无法解析） | `{"detail":"..."}` / `{"detail":"requested window is invalid or does not overlap the authorized job window"}` |
 | 429 | 并发准入被拒（每 worker 在途上限） | `{"error":"collection busy"}` / `{"detail":"busy"}` + `Retry-After: 2` |
@@ -96,3 +99,9 @@ stream / coverage 的窗口裁剪产生）统一返回 **422，不可重试**；
   `null`、`collectors` 为空对象。
 - **data-intro/version**：版本为文档内容 SHA-256 前缀，变更流程与 v1 相同；缓存策略
   由 `public, max-age=3600` 改为 `private, no-store`（凭证内容不公开缓存）。
+
+## 长作业身份和观测边界
+
+IHEP HTCondor：`cluster_name=IHEPCondor`、`job_id=9848641.0`（`<Cluster>.<Proc>` 字符串）。Condor 裸数字 ID 返回 400 且提示 Proc 格式，不要自动补 `.0`；其他不规范 ID 的校验取决于调度器/授权路径，客户端仍应提供完整原生作业号。`hepjob -slurm` 需依据实际集群注册信息选择对应 Slurm `cluster_name`，不可沿用 IHEPCondor，仓库示例 `slurm_cluster_2` 不是生产映射保证。
+
+成功 collect 登记持续监控；仅确认**新样本**时每次检查间隔至少 10 秒、单次等待最多 5 分钟。长作业按调度器状态运行到确认终态或用户截止时间，不周期性重 POST。预检发现 new_io_usage 已就绪时可能返回 `already monitoring`；best-effort 幂等不承诺每次重复请求都有此结果。下载资源须按需使用、保存在私密目录，不能将带令牌 URL 写入公开仓库或日志。

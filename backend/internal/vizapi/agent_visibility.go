@@ -18,6 +18,14 @@ func (h *agentHandler) requireJobVisible(c *gin.Context) {
 		abortDetail(c, http.StatusInternalServerError, "internal error")
 		return
 	}
+	if err := h.checkAgentJobID(c.Param("cluster"), c.Param("job")); err != nil {
+		if errors.Is(err, errBareCondorJobID) {
+			abortDetail(c, http.StatusBadRequest, err.Error())
+		} else {
+			abortDetail(c, http.StatusInternalServerError, "internal error")
+		}
+		return
+	}
 	groups := share.ParseUserGroups(row.UserGroups)
 	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: c.Param("cluster"), Username: row.Username, JobID: c.Param("job"), Groups: groups, IsAdmin: row.IsAdmin})
 	if errors.Is(err, jobs.ErrJobNotVisible) {
