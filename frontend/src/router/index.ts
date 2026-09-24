@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import { startOidcLogin } from '@/api/auth'
+import { adminOverviewEnabled } from '@/domain/featureFlags'
 
 /**
  * 路由定义 - JobLens 前端
@@ -128,6 +129,12 @@ let authInitialized = false
 const auth = useAuth()
 
 router.beforeEach(async (to) => {
+  // 资源与作业总览尚未调试完成：开关关闭时屏蔽直接访问，重定向回作业列表。
+  // 前端入口（AppHeader 菜单项）同样受该开关控制。
+  if (to.name === 'AdminOverview' && !adminOverviewEnabled) {
+    return { path: '/joblens' }
+  }
+
   if (to.meta.public === true) {
     return true
   }

@@ -47,7 +47,7 @@
         <!-- 下拉菜单项 -->
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item v-if="isAdmin" command="admin-overview">
+            <el-dropdown-item v-if="isAdmin && adminOverviewEnabled" command="admin-overview">
               资源与作业总览
             </el-dropdown-item>
             <el-dropdown-item v-if="isAdmin" command="layout">
@@ -67,6 +67,7 @@
 import { useRouter } from 'vue-router'
 import { ArrowLeft, ArrowDown, UserFilled } from '@element-plus/icons-vue'
 import { useAuth } from '@/composables/useAuth'
+import { adminOverviewEnabled } from '@/domain/featureFlags'
 
 // ---- Props 定义 ----
 const props = withDefaults(defineProps<{
@@ -106,7 +107,7 @@ function handleTitleClick() {
 
 /** 用户下拉菜单命令分发 */
 function handleUserMenuCommand(command: string): void {
-  if (command === 'admin-overview' && isAdmin.value) {
+  if (command === 'admin-overview' && isAdmin.value && adminOverviewEnabled) {
     router.push('/joblens/admin/overview')
   } else if (command === 'layout') {
     router.push('/joblens/dashboard-layout')
