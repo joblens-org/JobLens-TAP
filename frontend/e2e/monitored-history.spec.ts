@@ -65,3 +65,24 @@ test('historical detail sends comma-separated groups as distinct routing groups'
   await expect.poll(() => requestGroups).toEqual(['juno', 'u07'])
   await expect(page.getByText('node01', { exact: true })).toBeVisible()
 })
+
+test('stopped job with missing scheduler metadata labels observed time and host', async ({ page }) => {
+  await page.route('**/joblens/auth/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/mode')) return route.fulfill({ json: { auth_mode: 'dev' } })
+    if (path.endsWith('/me')) return route.fulfill({ json: { username: 'dev-user', groups: ['dev-group'], is_admin: true, identity: ['admin'], permissions: [] } })
+    return route.fulfill({ json: { csrf_token: 'test' } })
+  })
+  await page.route('**/api/v2/joblens/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/job_is_exist')) return route.fulfill({ json: { status: 'J05', msg: 'stopped', data: { jobId: '9828915.0', owner: 'wzycc', startTime: '', nodeIp: '' } } })
+    if (path.endsWith('/job_is_monitoring')) return route.fulfill({ json: { status: '200', data: { is_monitoring: true, first_seen: '2026-09-23T12:45:04Z', last_seen: '2026-09-23T12:51:29Z', observed_hosts: ['node-a'] } } })
+    if (path.endsWith('/dashboards/job-detail-default')) return route.fulfill({ json: { status: '200', data: null } })
+    if (path.endsWith('/collectors')) return route.fulfill({ json: { status: '200', data: { collectors: [] } } })
+    return route.fulfill({ json: { status: '200', data: [] } })
+  })
+  await page.goto('/joblens/detail?jobid=9828915.0&tgt_username=wzycc&cluster_name=IHEPCondor&real_group=juno%2Cu07')
+  await expect(page.getByText('First Monitored', { exact: true })).toBeVisible()
+  await expect(page.getByText('Observed Node', { exact: true })).toBeVisible()
+  await expect(page.getByText('node-a', { exact: true })).toBeVisible()
+})

@@ -12,6 +12,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -386,6 +387,39 @@ func TestCheckJobSlurmSingleUnfilteredSearch(t *testing.T) {
 	}
 	if !result.Data.Exists || !result.Data.NewIOReady || result.Data.Time.DurationSec != 3600 {
 		t.Fatalf("data=%#v", result.Data)
+	}
+}
+
+// 仅从授权 tag 的样本提取节点；跨 tag 去重，并且有数据但无 hostname 时不伪造节点。
+func TestCheckJobReportsObservedHosts(t *testing.T) {
+	svc, _ := newCheckService(t, respondByTag(map[string]*repository.SearchResult{
+		"a": {
+			Aggregations: map[string]any{
+				checkAggName: map[string]any{"buckets": []any{map[string]any{
+					"key": "cpumem_collector_2026.09.23", "doc_count": float64(2),
+					"first_seen": map[string]any{"value_as_string": "2026-09-23T12:45:04Z"},
+					"last_seen":  map[string]any{"value_as_string": "2026-09-23T12:45:09Z"},
+				}}},
+				"observed_hosts": map[string]any{"buckets": []any{
+					map[string]any{"key": "node-b", "doc_count": float64(1)},
+					map[string]any{"key": "node-a", "doc_count": float64(1)},
+				}},
+			},
+		},
+		"b": {
+			Aggregations: map[string]any{
+				checkAggName: map[string]any{"buckets": []any{map[string]any{
+					"key": "cpumem_collector_2026.09.23", "doc_count": float64(1),
+					"first_seen": map[string]any{"value_as_string": "2026-09-23T12:45:05Z"},
+					"last_seen":  map[string]any{"value_as_string": "2026-09-23T12:45:05Z"},
+				}}},
+				"observed_hosts": map[string]any{"buckets": []any{map[string]any{"key": "node-a", "doc_count": float64(1)}}},
+			},
+		},
+	}))
+	result := svc.CheckJob(context.Background(), condorCluster("c", "a", "b"), CheckParams{JobID: "j"})
+	if result.Code != 0 || result.Data == nil || !slices.Equal(result.Data.ObservedHosts, []string{"node-a", "node-b"}) {
+		t.Fatalf("result=%+v", result)
 	}
 }
 

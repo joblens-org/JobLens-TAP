@@ -469,7 +469,7 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		writeLegacyMonitor(c, monitor.Result{
 			Status: "200",
 			Msg:    "get job monitor",
-			Data:   gin.H{"is_monitoring": false, "time_diff": nil, "first_seen": nil, "last_seen": nil},
+			Data:   gin.H{"is_monitoring": false, "time_diff": nil, "first_seen": nil, "last_seen": nil, "observed_hosts": []string{}},
 		})
 		return
 	}
@@ -477,10 +477,11 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		Status: "200",
 		Msg:    "get job monitor",
 		Data: gin.H{
-			"is_monitoring": result.Data.Exists,
-			"time_diff":     checkDurationOrNil(result.Data),
-			"first_seen":    checkFirstSeenOrNil(result.Data),
-			"last_seen":     checkLastSeenOrNil(result.Data),
+			"is_monitoring":  result.Data.Exists,
+			"time_diff":      checkDurationOrNil(result.Data),
+			"first_seen":     checkFirstSeenOrNil(result.Data),
+			"last_seen":      checkLastSeenOrNil(result.Data),
+			"observed_hosts": result.Data.ObservedHosts,
 		},
 	})
 }

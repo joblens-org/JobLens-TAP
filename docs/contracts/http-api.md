@@ -45,7 +45,7 @@
 | 8 | GET /joblens/user_records | cookie | Q: tgt_username,user_groups | 旧 `{status:"200",data:records[]}`（:360-388）|
 | 9 | POST /joblens/job_is_exist | cookie | B: `{jobId,target_username,cluster_name,user_groups}` | 旧；分支 `J05`/`J01`（:394-455）|
 | 10 | POST /joblens/job_monitor_data | cookie | B: `{jobId,target_username,start_time*,end_time,cluster_name,user_groups,sections,interval,since,cursor,limit}` | 旧（monitor_service 返回；404 软状态=未采集）（:461-522）|
-| 11 | POST /joblens/job_is_monitoring | cookie | B: `{jobId,cluster_name,user_groups}` | 旧 `{status:"200",data:{is_monitoring,time_diff,first_seen,last_seen}}`（:528-576）；`first_seen/last_seen` 为 additive 新增（监控首末样本时间，Time 缺失时为 null）|
+| 11 | POST /joblens/job_is_monitoring | cookie | B: `{jobId,cluster_name,user_groups}` | 旧 `{status:"200",data:{is_monitoring,time_diff,first_seen,last_seen,observed_hosts}}`（:528-576）；`first_seen/last_seen` 是监控首末样本时间（Time 缺失时为 null），`observed_hosts` 为授权范围内样本最多 64 个去重主机名（无样本为空数组），不是完整的调度器执行节点列表。停止作业详情仅在历史启动时间/节点缺失时分别以 `First Monitored` / `Observed Node` 展示观测值，不冒充调度器元数据。|
 | 12 | GET /joblens/health | 公开 | 无 | 新 `ok(data)`；失败 err+500（:582-592）|
 | 13 | GET /joblens/es_health | 公开 | 无 | 新 `ok(data)`；502 `UPSTREAM_ERROR`/500（:598-610）|
 | 14 | GET /joblens/ready | 公开 | 无 | 新 `ok(null)`（:616-619）|

@@ -15,9 +15,9 @@
     </div>
 
     <div class="info-item runtime-item">
-      <div class="info-label">Start Time</div>
+      <div class="info-label">{{ jobInfo.startTime || !jobInfo.observedStart ? 'Start Time' : 'First Monitored' }}</div>
       <div class="info-content">
-        <span class="info-value">{{ formatServerTimeLocal(jobInfo.startTime) }}</span>
+        <span class="info-value">{{ formatServerTimeLocal(jobInfo.startTime || jobInfo.observedStart) }}</span>
       </div>
     </div>
 
@@ -39,9 +39,9 @@
     </div>
 
     <div class="info-item node-item">
-      <div class="info-label">Execute Node</div>
+      <div class="info-label">{{ jobInfo.nodeIp || !jobInfo.observedHosts?.length ? 'Execute Node' : 'Observed Node' }}</div>
       <div class="info-content">
-        <span class="info-value">{{ jobInfo.nodeIp || '-' }}</span>
+        <span class="info-value">{{ jobInfo.nodeIp || jobInfo.observedHosts?.join(', ') || '-' }}</span>
       </div>
     </div>
   </div>
@@ -62,6 +62,8 @@ export interface JobInfo {
   runtime: string | null
   monitoringTime: number | null
   nodeIp: string
+  observedStart?: string | null
+  observedHosts?: string[]
 }
 
 // ---- Props 定义 ----
@@ -78,6 +80,8 @@ const props = withDefaults(
       runtime: null,
       monitoringTime: null,
       nodeIp: '',
+      observedStart: null,
+      observedHosts: [],
     }),
   }
 )

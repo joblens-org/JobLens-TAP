@@ -45,6 +45,7 @@ package monitor
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -97,6 +98,8 @@ type CheckData struct {
 	NewIOReady bool
 	Count      int64
 	JobID      string
+	// ObservedHosts 来自已授权样本的 hostname，不能等同于调度器执行节点。
+	ObservedHosts []string
 	// Time 为 nil 时对齐 Python 的 `time: {}`（不存在/不完整）。
 	Time *CheckTime
 }
@@ -147,7 +150,13 @@ func (s *Service) CheckJob(ctx context.Context, rc *jobs.ResolvedCluster, p Chec
 	timeValid := true
 	var first, last time.Time
 	haveSpan := false
+	hosts := make(map[string]struct{})
 	for _, outcome := range outcomes {
+		if outcome.haveSpan && outcome.timeValid {
+			for _, host := range outcome.hosts {
+				hosts[host] = struct{}{}
+			}
+		}
 		var count int64
 		for _, c := range outcome.counts {
 			count += c
@@ -178,11 +187,16 @@ func (s *Service) CheckJob(ctx context.Context, rc *jobs.ResolvedCluster, p Chec
 	}
 
 	data := &CheckData{
-		Exists:     exists,
-		NewIOReady: newIOReady,
-		Count:      maxCount,
-		JobID:      p.JobID,
+		Exists:        exists,
+		NewIOReady:    newIOReady,
+		Count:         maxCount,
+		JobID:         p.JobID,
+		ObservedHosts: []string{},
 	}
+	for host := range hosts {
+		data.ObservedHosts = append(data.ObservedHosts, host)
+	}
+	sort.Strings(data.ObservedHosts)
 	if exists && timeValid && haveSpan {
 		data.Time = &CheckTime{
 			FirstSeen:   first.UTC().Format(time.RFC3339),
@@ -227,6 +241,7 @@ func checkTagQueries(rc *jobs.ResolvedCluster, tags []string) []checkTagQuery {
 // checkTagOutcome 是单 tag 聚合结果的内部表示。
 type checkTagOutcome struct {
 	counts     map[string]int64
+	hosts      []string
 	first      time.Time
 	last       time.Time
 	haveSpan   bool
@@ -281,6 +296,7 @@ func buildCheckQuery(realName string, jobFilters []map[string]any, q checkTagQue
 		},
 		"size": 0,
 		"aggs": map[string]any{
+			"observed_hosts": map[string]any{"terms": map[string]any{"field": "hostname.keyword", "size": 64}},
 			checkAggName: map[string]any{
 				"terms": map[string]any{"field": checkCollectorField, "size": checkAggSize},
 				"aggs": map[string]any{
@@ -360,7 +376,19 @@ func parseCheckAggregations(result *repository.SearchResult, reg *model.Collecto
 		}
 		haveSpan = true
 	}
-	return checkTagOutcome{counts: counts, first: first, last: last, haveSpan: haveSpan, timeValid: timeValid}
+	var hosts []string
+	if hostAgg, ok := result.Aggregations["observed_hosts"].(map[string]any); ok {
+		if buckets, ok := hostAgg["buckets"].([]any); ok {
+			for _, raw := range buckets {
+				if bucket, ok := raw.(map[string]any); ok {
+					if host, ok := bucket["key"].(string); ok && host != "" {
+						hosts = append(hosts, host)
+					}
+				}
+			}
+		}
+	}
+	return checkTagOutcome{counts: counts, hosts: hosts, first: first, last: last, haveSpan: haveSpan, timeValid: timeValid}
 }
 
 // collectorFromIndexName 从索引名提取 collector（镜像 service.extractCollectorFromIndex，

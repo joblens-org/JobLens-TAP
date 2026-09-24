@@ -113,6 +113,8 @@ interface JobInfo {
   runtime: string | null
   monitoringTime: number | null
   nodeIp: string
+  observedStart: string | null
+  observedHosts: string[]
 }
 
 
@@ -147,6 +149,8 @@ const jobInfo = reactive<JobInfo>({
   runtime: null,
   monitoringTime: null,
   nodeIp: '',
+  observedStart: null,
+  observedHosts: [],
 })
 
 // 时钟 + 作业运行时长（composable 自管定时器与清理）
@@ -285,6 +289,10 @@ async function refreshMonitorInfo(jobid: string | number | null = jobInfo.jobId)
     const res = await getJobIsMonitored(data)
     if (res.status === '200') {
       jobInfo.monitoringTime = res.data?.time_diff ?? null
+      if (jobInfo.status === 'STOP') {
+        jobInfo.observedStart = res.data?.first_seen ?? null
+        jobInfo.observedHosts = res.data?.observed_hosts ?? []
+      }
       const span = jobMonitorRange(res.data?.first_seen, res.data?.last_seen)
       setMonitorSpan(span)
       return { span, monitored: res.data?.is_monitoring === true }

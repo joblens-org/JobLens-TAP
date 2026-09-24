@@ -49,7 +49,7 @@ func (f *fakeCollectorSvc) TriggerCollect(_ context.Context, _ *jobs.ResolvedClu
 func TestJobIsMonitoringResponseShape(t *testing.T) {
 	checker := &fakeChecker{result: monitor.CheckResult{
 		Code: 0,
-		Data: &monitor.CheckData{Exists: true, NewIOReady: true, Count: 3, JobID: "123.0",
+		Data: &monitor.CheckData{Exists: true, NewIOReady: true, Count: 3, JobID: "123.0", ObservedHosts: []string{"node-a", "node-b"},
 			Time: &monitor.CheckTime{
 				FirstSeen:   "2026-05-03T23:20:03Z",
 				LastSeen:    "2026-05-04T00:30:00Z",
@@ -74,6 +74,9 @@ func TestJobIsMonitoringResponseShape(t *testing.T) {
 	}
 	if data["first_seen"] != "2026-05-03T23:20:03Z" || data["last_seen"] != "2026-05-04T00:30:00Z" {
 		t.Fatalf("监控首末样本时间字段=%#v", body["data"])
+	}
+	if hosts, ok := data["observed_hosts"].([]any); !ok || len(hosts) != 2 || hosts[0] != "node-a" || hosts[1] != "node-b" {
+		t.Fatalf("观测节点=%#v", data["observed_hosts"])
 	}
 	if checker.calls != 1 || checker.last.JobID != "123.0" || len(checker.last.Groups) != 0 || checker.last.From == "" || checker.last.To == "" {
 		t.Fatalf("checker calls=%d params=%+v", checker.calls, checker.last)

@@ -171,6 +171,7 @@ export interface JobIsMonitoredResponse {
     time_diff: number | null
     first_seen?: string | null
     last_seen?: string | null
+    observed_hosts?: string[]
   }
 }
 
