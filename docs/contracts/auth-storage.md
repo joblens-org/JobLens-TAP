@@ -48,7 +48,7 @@ busy timeout 10s（auth/state.py:130-139；auth/passwd.py:102-110；db/monitor_d
 | 凭证 | 存储 | 生成 | TTL / 生命周期 | 撤销与单次性 |
 |---|---|---|---|---|
 | session | `joblens_sessions` 行 | `token_urlsafe(32)`（auth/state.py:265）| `JOBLENS_AUTH_SESSION_TTL_SECONDS` 默认 28800s（config/__init__.py:94-95）；懒过期：读取时过期即删（:307-313）| `POST /auth/logout` 删除行+清双 cookie（auth/routes.py:192-200）；改 admin 密码后删当前 session（auth/passwd.py:498-499）|
-| CSRF token | session 行内 `csrf_token` 列 | `token_urlsafe(32)`，随 session 创建 | `GET /auth/csrf` 每次调用**轮换**（单条 UPDATE，auth/state.py:318-338）| 随 session 删除；校验 compare_digest（:340-360）|
+| CSRF token | session 行内 `csrf_token` 列 | `token_urlsafe(32)`，随 session 创建 | `GET /auth/csrf` 每次调用**轮换**（单条 UPDATE，auth/state.py:318-338）；前端获取后立即更新内存值，精确 CSRF 403 时共享刷新并最多重试一次 | 随 session 删除；校验 compare_digest（:340-360）|
 | login_state（external 回跳） | `joblens_login_states` 行 | `token_urlsafe(32)`（:374）| 固定 5 分钟（:376）| 单次消费：BEGIN IMMEDIATE 读+删原子（:396-425）；过期/缺失 → 400 |
 | OIDC state/verifier/nonce | `joblens_oidc_states` 行 | 三者均 token_urlsafe（32/48/24）（:212-215）| 固定 300s（:210）| 单次消费：匹配即删（:238-262）|
 | 用户密码（passwd） | `auth_users.password_hash` | scrypt(N=2^14,r=8,p=1,dklen=32)，格式 `scrypt$N$r$p$salt_b64$hash_b64`（auth/passwd.py:37-62）| 永久；`PUT /auth/admin/password` 覆盖（new ≥10 字符，:225-238）| 改密成功即删当前 session（:498-499）|

@@ -354,16 +354,17 @@ func TestRecordNoteAndArchiveAreOwnedAndPersistent(t *testing.T) {
 	if code, _ := env.request(http.MethodPatch, path+"/note", alice, map[string]any{"note": "check output"}); code != http.StatusOK {
 		t.Fatalf("note code=%d", code)
 	}
-	if code, _ := env.request(http.MethodPatch, path+"/archive", alice, map[string]any{"archived": true}); code != http.StatusConflict {
+	// 新契约：属主归档自己的记录只做本地分类，运行中的作业同样可归档。
+	if code, _ := env.request(http.MethodPatch, path+"/archive", alice, map[string]any{"archived": true}); code != http.StatusOK {
 		t.Fatalf("running archive code=%d", code)
 	}
 	got, err := env.store.GetRecordByID(context.Background(), id)
-	if err != nil || got.Note != "check output" || got.Archived {
+	if err != nil || got.Note != "check output" || !got.Archived {
 		t.Fatalf("record=%+v err=%v", got, err)
 	}
 }
 
-func TestRecordNoteRequiresCSRF(t *testing.T) {
+func TestRecordMutationsRequireCSRF(t *testing.T) {
 	env := newRecordEnv(t, "passwd", nil)
 	alice := env.session("alice", false)
 	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
@@ -374,13 +375,24 @@ func TestRecordNoteRequiresCSRF(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%v err=%v", rows, err)
 	}
-	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/note", rows[0].ID)
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d", rows[0].ID)
 	delete(env.csrf, alice)
-	if code, _ := env.request(http.MethodPatch, path, alice, map[string]any{"note": "forged"}); code != http.StatusForbidden {
-		t.Fatalf("missing csrf code=%d", code)
+	for _, mutation := range []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{name: "note", path: path + "/note", body: map[string]any{"note": "forged"}},
+		{name: "archive", path: path + "/archive", body: map[string]any{"archived": true}},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			if code, _ := env.request(http.MethodPatch, mutation.path, alice, mutation.body); code != http.StatusForbidden {
+				t.Fatalf("missing csrf code=%d", code)
+			}
+		})
 	}
 	got, err := env.store.GetRecordByID(context.Background(), rows[0].ID)
-	if err != nil || got.Note != "" {
+	if err != nil || got.Note != "" || got.Archived {
 		t.Fatalf("record=%+v err=%v", got, err)
 	}
 }
@@ -404,12 +416,42 @@ func TestRecordNoteRejectsMissingAndLongValues(t *testing.T) {
 	}
 }
 
-func TestArchiveStoppedRecordAndRestore(t *testing.T) {
-	stopped := false
+func TestArchivedRecordRemainsVisibleAndCanBeRestored(t *testing.T) {
+	env := newRecordEnv(t, "passwd", nil)
+	alice := env.session("alice", false)
+	_, added := env.request(http.MethodPost, "/api/v2/joblens/monitor_record", alice, monitorPayload("123.0", "alice", "c"))
+	if added["status"] != "200" {
+		t.Fatalf("add=%v", added)
+	}
+	rows, err := env.store.GetUserRecords(context.Background(), "alice")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/archive", rows[0].ID)
+	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": true}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != true {
+		t.Fatalf("archive code=%d body=%v", code, body)
+	}
+	if code, body := env.request(http.MethodGet, "/api/v2/joblens/user_records", alice, nil); code != http.StatusOK {
+		t.Fatalf("list code=%d body=%v", code, body)
+	} else if items := body["data"].([]any); len(items) != 1 || items[0].(map[string]any)["archived"] != true {
+		t.Fatalf("list=%v", items)
+	}
+	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": false}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != false {
+		t.Fatalf("restore code=%d body=%v", code, body)
+	}
+}
+
+// TestArchiveAndRestoreWhenSchedulerUnavailable 固化「归档仅为本地列表分类」的新契约：
+// 属主在调度器不可用、作业仍在运行时仍可归档/恢复自己的记录，且归档路径不得触发
+// 任何作业查询（LookupJob）；他人归档依旧 404。
+func TestArchiveAndRestoreWhenSchedulerUnavailable(t *testing.T) {
+	lookups := 0
+	schedulerUp := true
 	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
 		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
-			if stopped {
-				return nil, nil
+			lookups++
+			if !schedulerUp {
+				return nil, errors.New("scheduler unavailable")
 			}
 			return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: "2020-01-01T00:00:00Z", Raw: map[string]any{"jobId": id, "owner": "alice", "jobStatus": "RUNNING"}}, nil
 		}
@@ -423,22 +465,30 @@ func TestArchiveStoppedRecordAndRestore(t *testing.T) {
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("rows=%v err=%v", rows, err)
 	}
-	grant := store.JobOwnershipGrant{JobGrantKey: store.JobGrantKey{ClusterName: "c", Tag: "tag", JobID: "123.0"}, Owner: "alice", SubmittedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), VerifiedUntil: time.Now().UTC()}
-	if err := env.store.SaveJobOwnershipGrant(context.Background(), grant); err != nil {
-		t.Fatal(err)
-	}
-	stopped = true
 	path := fmt.Sprintf("/api/v2/joblens/monitor_records/%d/archive", rows[0].ID)
+
+	// 非属主归档仍不可见。
+	bob := env.session("bob", false)
+	if code, _ := env.request(http.MethodPatch, path, bob, map[string]any{"archived": true}); code != http.StatusNotFound {
+		t.Fatalf("foreign archive code=%d", code)
+	}
+
+	// 调度器不可用且作业仍在运行：归档只改本地分类，必须成功。
+	schedulerUp = false
+	lookups = 0
 	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": true}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != true {
 		t.Fatalf("archive code=%d body=%v", code, body)
 	}
-	if code, body := env.request(http.MethodGet, "/api/v2/joblens/user_records", alice, nil); code != http.StatusOK {
-		t.Fatalf("list code=%d body=%v", code, body)
-	} else if items := body["data"].([]any); len(items) != 1 || items[0].(map[string]any)["archived"] != true {
-		t.Fatalf("list=%v", items)
+	if lookups != 0 {
+		t.Fatalf("归档触发了 %d 次作业查询，应为 0", lookups)
 	}
+
+	// 恢复同样不查询调度器。
 	if code, body := env.request(http.MethodPatch, path, alice, map[string]any{"archived": false}); code != http.StatusOK || body["data"].(map[string]any)["archived"] != false {
 		t.Fatalf("restore code=%d body=%v", code, body)
+	}
+	if lookups != 0 {
+		t.Fatalf("恢复触发了 %d 次作业查询，应为 0", lookups)
 	}
 }
 

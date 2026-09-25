@@ -249,7 +249,7 @@ export async function logout(): Promise<void> {
  *
  * 调用时机:
  *   - 应用初始化时（登录成功后）
- *   - 收到 403 CSRF 错误时（可选刷新）
+ *   - 收到 403 CSRF 错误时由 API 拦截器自动刷新并重试一次
  *
  * 注意: dev 模式下此端点返回 501，前端应跳过 CSRF 初始化。
  */
@@ -263,6 +263,9 @@ export async function getCsrfToken(): Promise<string> {
   }
 
   const data: CsrfTokenResponse = await response.json()
+  // 后端每次 GET /auth/csrf 都会轮换 token，必须同步更新内存，
+  // 否则其他页面/标签轮换后，本页写请求仍会带上旧 token 触发 CSRF 403。
+  window.__csrfToken = data.csrf_token
   return data.csrf_token
 }
 

@@ -400,23 +400,6 @@ func (h *recordHandler) updateRecordArchive(c *gin.Context) {
 		abortDetail(c, http.StatusBadRequest, "invalid archive status")
 		return
 	}
-	if *body.Archived && !record.Archived {
-		user, err := currentUser(c, h.authDeps)
-		if err != nil {
-			abortDetail(c, http.StatusInternalServerError, "internal error")
-			return
-		}
-		groups := usergroups.SessionGroups(user)
-		scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: record.ClusterName.String, Username: record.Owner, JobID: record.JobID, Groups: groups, IsAdmin: user != nil && user.IsAdmin})
-		if err != nil {
-			abortDetail(c, http.StatusForbidden, "job is not visible or scheduler unavailable")
-			return
-		}
-		if !scope.Historical() {
-			abortDetail(c, http.StatusConflict, "job has not ended")
-			return
-		}
-	}
 	if _, err := h.deps.Store.UpdateRecordArchive(c.Request.Context(), record.ID, record.Owner, *body.Archived); err != nil {
 		abortDetail(c, http.StatusInternalServerError, "internal error")
 		return

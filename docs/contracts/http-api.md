@@ -23,7 +23,7 @@
 
 `GET /api/v2/joblens/user_records` 每条记录新增 `note`（字符串，默认空）和 `archived`（布尔，默认 false）。归档仅改变列表分类，不删除监控记录或指标，不授予详情权限。
 
-`PATCH /api/v2/joblens/monitor_records/:id/note` 接受 `{ "note": "..." }`，最多 500 个字符，允许空串清空；成功返回 `{status:"200",msg,data:{note}}`。`PATCH /api/v2/joblens/monitor_records/:id/archive` 接受 `{ "archived": true|false }`，成功返回 `{status:"200",msg,data:{archived}}`。只允许当前会话的记录属主修改（管理员代查可读但不可代改），正式认证模式需有效 CSRF；记录不存在或非属主返回 404，输入非法返回 400。归档仅在调度器明确确认作业已结束、可信历史授权仍有效时允许；仍在运行返回 409，无法验证或不可见返回 403。恢复归档无需重新查询作业。
+`PATCH /api/v2/joblens/monitor_records/:id/note` 接受 `{ "note": "..." }`，最多 500 个字符，允许空串清空；成功返回 `{status:"200",msg,data:{note}}`。`PATCH /api/v2/joblens/monitor_records/:id/archive` 接受 `{ "archived": true|false }`，成功返回 `{status:"200",msg,data:{archived}}`。只允许当前会话的记录属主修改（管理员代查可读但不可代改），正式认证模式需有效 CSRF；记录不存在或非属主返回 404，输入非法返回 400。归档只修改本地列表分类，不查询调度器或授予作业详情权限；属主可归档或恢复自己的任意记录，包括运行中、旧记录及调度器暂时不可用的记录。
 
 挂载关系（`app/main.py:295-321`）：auth/oidc/passwd 路由挂根路径；streaming/joblens/share/relay/agent
 挂 `/api/v2`；dashboards/collectors 挂 `/api/v2/joblens`。`api/joblens.py` 路由自带 `/joblens` 段。
@@ -159,9 +159,11 @@
 - **Session cookie**：名 `__Host-joblens_session`；CSRF cookie 名 `__Host-joblens_csrf`
   （auth/state.py:22-23）。属性：HttpOnly、Secure（`JOBLENS_AUTH_COOKIE_SECURE` 默认 true）、
   SameSite=Lax、Path=/、Max-Age=会话 TTL（默认 28800s）（auth/routes.py:62-71；config/__init__.py:88-95）。
-- **CSRF**：仅状态改变的 admin 操作强制（POST/PUT，passwd.py:416-422）；请求头 `x-csrf-token`；
-  `GET /auth/csrf` 每次调用**轮换** token（UPDATE，auth/state.py:318-338）；校验用恒时比较
-  （compare_digest，auth/state.py:355）。登录前无 session，用 Origin 头防跨站（passwd.py:399-407）。
+- **CSRF**：需要 CSRF 的会话态写端点（admin 操作、Agent Token 管理、监控记录 Note/Archive）强制校验；请求头 `x-csrf-token`。
+  `GET /auth/csrf` 每次调用**轮换** token（UPDATE，auth/state.py:318-338），前端每次获取后立即更新内存值；
+  写请求遇到精确的 `403 {"detail":"CSRF validation failed"}` 时共享一次刷新并最多重试一次，普通 403 不刷新。
+  校验使用恒时比较（compare_digest，auth/state.py:355）。登录前无 session，用 Origin 头防跨站
+  （passwd.py:399-407）。
 - **401 契约**：业务端点在 external_ticket/legacy_compat 模式下无有效 session →
   `HTTPException 401 {"detail":"No valid session"}`（api/joblens.py:60-62；streaming.py:203-204）。
   后端**不做** 302 到登录页；前端收到 401 后自行跳 `/auth/external/start?next=...`（302 由

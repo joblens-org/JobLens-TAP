@@ -15,9 +15,18 @@ import axios from 'axios'
 import type { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from 'axios'
 import { normalizeSuccess, normalizeError } from './adapter'
 import { getApiBaseUrl } from './runtimeConfig'
+import { getCsrfToken } from './auth'
+
+type CsrfRequestConfig = InternalAxiosRequestConfig & {
+  _csrfRetried?: boolean
+  _csrfToken?: string
+}
 
 /** 防止 401 重复重定向的模块级标记 */
 let isRedirecting = false
+
+/** CSRF 403 恢复：共享一次并发 token 刷新（single-flight）的模块级 promise */
+let csrfRefreshPromise: Promise<string> | null = null
 
 // 站点部署前缀（Vite base，如 /joblens），仅用于登录跳转等站点内导航。
 // API 基址见 runtimeConfig.ts（运行时注入优先），auth 仍按此前缀拼装。
@@ -29,6 +38,35 @@ const SITE_BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
  */
 function getCsrfTokenSync(): string | null {
   return window.__csrfToken || null
+}
+
+/**
+ * 共享一次并发 token 刷新：多个并发 CSRF 403 只会触发一次 GET /auth/csrf。
+ * getCsrfToken 成功后已同步更新 window.__csrfToken，重试请求会自动带新 token。
+ */
+function refreshCsrfToken(): Promise<string> {
+  if (!csrfRefreshPromise) {
+    csrfRefreshPromise = getCsrfToken().finally(() => {
+      csrfRefreshPromise = null
+    })
+  }
+  return csrfRefreshPromise
+}
+
+/** 仅精确识别后端「CSRF validation failed」403，普通 403 不得刷新/重试。 */
+function isCsrfValidationFailure(body: unknown): boolean {
+  return (
+    !!body &&
+    typeof body === 'object' &&
+    (body as Record<string, unknown>).detail === 'CSRF validation failed'
+  )
+}
+
+/** 把 HTTP 错误响应归一为旧 envelope 并转 resolved，让旧业务分支照常处理。 */
+function toResolvedEnvelope(error: AxiosError): Promise<AxiosResponse> {
+  const httpStatus = error.response?.status ?? 500
+  const normalized = normalizeError(httpStatus, error.response?.data)
+  return Promise.resolve({ ...(error.response as AxiosResponse), data: normalized })
 }
 
 /** 创建 Axios 实例 */
@@ -57,8 +95,10 @@ apiClient.interceptors.request.use(
 
     // 可选: 对 state-changing 方法注入 CSRF token
     const csrfToken = getCsrfTokenSync()
+    const csrfConfig = config as CsrfRequestConfig
     if (csrfToken && ['post', 'put', 'delete', 'patch'].includes(config.method?.toLowerCase() ?? '')) {
       config.headers['X-CSRF-Token'] = csrfToken
+      csrfConfig._csrfToken = csrfToken
     }
 
     return config
@@ -100,11 +140,27 @@ apiClient.interceptors.response.use(
       return Promise.reject(error)
     }
 
+    // CSRF 403：精确匹配 detail 后共享刷新一次，并把原请求最多重试一次
+    if (httpStatus === 403 && isCsrfValidationFailure(error.response?.data)) {
+      const config = error.config as CsrfRequestConfig | undefined
+      if (config && !config._csrfRetried) {
+        config._csrfRetried = true
+        // 若该请求发出后已有其他请求刷新过 token，直接复用最新值，避免再次轮换
+        // 使另一并发请求刚获得的 token 失效。
+        if (config._csrfToken && config._csrfToken !== getCsrfTokenSync()) {
+          return apiClient(config)
+        }
+        return refreshCsrfToken().then(
+          () => apiClient(config),
+          () => toResolvedEnvelope(error)
+        )
+      }
+    }
+
     // 其余 4xx/5xx：归一为旧 envelope 并转 resolved，让旧业务分支照常处理
     // （避免 axios reject 吞掉驱动状态机的业务分支，见 Oracle 最高风险评估）
     if (error.response && httpStatus && httpStatus !== 401) {
-      const normalized = normalizeError(httpStatus, error.response.data)
-      return Promise.resolve({ ...error.response, data: normalized })
+      return toResolvedEnvelope(error)
     }
 
     // 网络层错误（无 response）：透传给调用方处理
