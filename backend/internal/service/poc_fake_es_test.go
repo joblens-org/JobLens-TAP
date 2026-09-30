@@ -47,7 +47,8 @@ func (f *pocFakeES) searchTimes() []time.Time {
 	return append([]time.Time(nil), f.searchAt...)
 }
 
-// extractTermFilter 从 bool.filter 中提取指定字段的 term 过滤值。
+// extractTermFilter 从 bool.filter 中提取指定字段的 term 过滤值（含 ClusterTagFilter
+// 的 bool.should 形态；空 tag 分支会作为 "" 一并返回，供 fake ES 复现容错匹配）。
 func extractTermFilter(q map[string]any, field string) []string {
 	if q == nil {
 		return nil
@@ -63,12 +64,21 @@ func extractTermFilter(q map[string]any, field string) []string {
 		if !ok {
 			continue
 		}
-		term, ok := fm["term"].(map[string]any)
-		if !ok {
+		if term, ok := fm["term"].(map[string]any); ok {
+			if v, ok := term[field].(string); ok {
+				out = append(out, v)
+			}
 			continue
 		}
-		if v, ok := term[field].(string); ok {
-			out = append(out, v)
+		if inner, ok := fm["bool"].(map[string]any); ok {
+			should, _ := inner["should"].([]any)
+			for _, s := range should {
+				sm, _ := s.(map[string]any)
+				term, _ := sm["term"].(map[string]any)
+				if v, ok := term[field].(string); ok {
+					out = append(out, v)
+				}
+			}
 		}
 	}
 	return out

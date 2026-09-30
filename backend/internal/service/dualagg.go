@@ -30,9 +30,8 @@ func (s *QueryService) BuildDualAggTimeSeriesQuery(req *model.TimeSeriesRequest,
 		}}},
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": clusterTag},
-		})
+		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 	filters = append(filters, jobFilters...)
 

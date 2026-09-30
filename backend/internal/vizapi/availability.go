@@ -194,7 +194,7 @@ func (c *esAvailabilityCounter) CountWindow(ctx context.Context, window availabi
 		filters = append(filters, filter)
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{"term": map[string]any{"job_info.clusterTag.keyword": clusterTag}})
+		filters = append(filters, service.ClusterTagFilter(clusterTag))
 	}
 	query := map[string]any{
 		"size":             0,

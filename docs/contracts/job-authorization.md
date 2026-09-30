@@ -32,3 +32,7 @@
 回归覆盖：普通记录不能自授权限、采集前拒绝、Condor／Slurm 属主匹配、授权异常关闭、多 tag 隔离、可信历史窗口、实例复用、迟到观测与分页范围绑定。本地 HTTP 周期使用临时 SQLite 和调度器／采集／ES 替身，不代表真实集群验收。
 
 `/data/timeseries` 保持已批准的 Bearer＋IP 策略；未修改通用空 tag 处理规则、部署配对、前端或其他认证模式问题。
+
+## 采集 tag 过滤兼容（2026-09-30）
+
+可视化按「逻辑集群 + 调度器 tag」隔离查询时，ES 过滤改为「命中精确 tag **或**空 tag」。背景：手工触发采集（`job_opt` → 节点 agent）的作业，agent 若未能从作业 ad 解析 `scheduler_name`，会以空 `job_info.clusterTag` 落库，精确 tag 过滤下详情页与 `job_is_monitoring` 全部无数据。空 tag 分支仍与 `cluster_name`、`NativeJobID` 及授权时间窗组合，不扩大作业粒度授权边界；同一逻辑集群内 `NativeJobID` 唯一（实测无跨 tag 重号）。待采集端回填 tag 后应收敛回精确过滤。实现见 `backend/internal/service/cluster_tag.go`。

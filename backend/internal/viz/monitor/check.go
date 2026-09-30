@@ -52,6 +52,7 @@ import (
 
 	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -286,9 +287,7 @@ func buildCheckQuery(realName string, jobFilters []map[string]any, q checkTagQue
 		filters = append(filters, map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": q.from, "lte": q.to}}})
 	}
 	if q.filterTag && q.tag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": q.tag},
-		})
+		filters = append(filters, service.ClusterTagFilter(q.tag))
 	}
 	return map[string]any{
 		"query": map[string]any{

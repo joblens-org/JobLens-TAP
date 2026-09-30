@@ -567,13 +567,10 @@ func realClusterName(rc *jobs.ResolvedCluster) string {
 	return rc.Name
 }
 
-// appendTagTermsFilter 在 bool.filter 追加 job_info.clusterTag.keyword 的 terms 过滤。
+// appendTagTermsFilter 在 bool.filter 追加 job_info.clusterTag.keyword 的过滤：
+// 命中任一已授权 tag 或空 tag（采集端未回填），见 service.ClusterTagTermsFilter。
 func appendTagTermsFilter(query map[string]any, tags []string) map[string]any {
-	terms := make([]any, 0, len(tags))
-	for _, tag := range tags {
-		terms = append(terms, tag)
-	}
-	filter := map[string]any{"terms": map[string]any{"job_info.clusterTag.keyword": terms}}
+	filter := service.ClusterTagTermsFilter(tags)
 	queryBody, ok := query["query"].(map[string]any)
 	if !ok {
 		return query

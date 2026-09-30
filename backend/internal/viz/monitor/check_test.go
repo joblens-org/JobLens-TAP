@@ -49,14 +49,26 @@ func aggSearchResult(buckets ...aggBucketSpec) *repository.SearchResult {
 }
 
 // tagFromCheckQuery 从检查查询体中提取 clusterTag 过滤值（slurm 无 tag 时为空串）。
+// 兼容 ClusterTagFilter 的 bool.should 形态：返回其中的精确 tag（忽略空 tag 分支）。
 func tagFromCheckQuery(query map[string]any) string {
 	body, _ := query["query"].(map[string]any)
 	boolQuery, _ := body["bool"].(map[string]any)
 	filters, _ := boolQuery["filter"].([]map[string]any)
 	for _, filter := range filters {
-		term, _ := filter["term"].(map[string]any)
-		if tag, ok := term["job_info.clusterTag.keyword"].(string); ok {
-			return tag
+		if term, _ := filter["term"].(map[string]any); term != nil {
+			if tag, ok := term["job_info.clusterTag.keyword"].(string); ok {
+				return tag
+			}
+		}
+		if inner, ok := filter["bool"].(map[string]any); ok {
+			should, _ := inner["should"].([]any)
+			for _, s := range should {
+				sm, _ := s.(map[string]any)
+				term, _ := sm["term"].(map[string]any)
+				if tag, ok := term["job_info.clusterTag.keyword"].(string); ok && tag != "" {
+					return tag
+				}
+			}
 		}
 	}
 	return ""

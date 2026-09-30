@@ -85,13 +85,9 @@ func (s *QueryService) BuildRawQuery(req *model.RawQueryRequest, from, to time.T
 		},
 	}
 
-	// 可选 clusterTag 精确过滤
+	// clusterTag 过滤：精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{
-				"job_info.clusterTag.keyword": clusterTag,
-			},
-		})
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 
 	// 添加 JobID filter
@@ -599,9 +595,8 @@ func (s *QueryService) BuildMultiMetricTimeSeriesQuery(req *model.TimeSeriesRequ
 		},
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": clusterTag},
-		})
+		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 	filters = append(filters, jobFilters...)
 
@@ -706,9 +701,8 @@ func (s *QueryService) BuildTimeSeriesQuery(req *model.TimeSeriesRequest, from, 
 		},
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": clusterTag},
-		})
+		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 	filters = append(filters, jobFilters...)
 
@@ -1191,9 +1185,8 @@ func (s *QueryService) BuildSummaryQuery(jobRaw string, collectors []string, clu
 		},
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": clusterTag},
-		})
+		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 	filters = append(filters, jobFilters...)
 
@@ -1446,9 +1439,8 @@ func (s *QueryService) CheckJobExists(ctx context.Context, clusterName, clusterT
 		{"term": map[string]any{"job_info.NativeJobID.keyword": jobID}},
 	}
 	if clusterTag != "" {
-		filters = append(filters, map[string]any{
-			"term": map[string]any{"job_info.clusterTag.keyword": clusterTag},
-		})
+		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
+		filters = append(filters, ClusterTagFilter(clusterTag))
 	}
 
 	query := map[string]any{
