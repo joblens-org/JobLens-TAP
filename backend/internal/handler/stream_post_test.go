@@ -36,6 +36,10 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 				After []json.RawMessage `json:"search_after"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+				// 上游预取被流结束/取消中止时，请求体读到一半即断开，属预期。
+				if r.Context().Err() != nil {
+					return
+				}
 				t.Error(err)
 				w.WriteHeader(400)
 				return
@@ -47,9 +51,8 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 			n := "1"
 			if len(query.After) == 2 {
 				if string(query.After[1]) == "2" {
-					if _, err := io.WriteString(w, `{"hits":{"hits":[]}}`); err != nil {
-						t.Error(err)
-					}
+					// 流式客户端可能在收到足够记录后立即断开，写失败属预期。
+					_, _ = io.WriteString(w, `{"hits":{"hits":[]}}`)
 					return
 				}
 				if string(query.After[1]) != "1" {
@@ -59,21 +62,30 @@ func TestRawPostResumePreservesLargeSnapshot(t *testing.T) {
 			}
 			response = `{"pit_id":"` + pit + `","hits":{"hits":[{"_id":"` + n + `","_index":"cpumem_collector_2026.01.01","sort":["2026-01-01T00:00:00Z",` + n + `],"_source":{"@timestamp":"2026-01-01T00:00:00Z","hostname":"h","job_info":{"NativeJobID":"1"},"data":{"n":` + n + `}}}]}}`
 		}
-		if _, err := io.WriteString(w, response); err != nil {
-			t.Error(err)
-		}
+		// 同上：客户端因流结束/取消而关闭连接导致的写失败不是测试断言对象。
+		_, _ = io.WriteString(w, response)
 	}))
 	defer es.Close()
 	// 上游预取是异步的：下一页请求可能在上一次响应写出后才到达 ES，
 	// 采样搜索计数前先等所有在途请求收敛，消除与服务端预取的竞态。
+	// 要求 inflight 连续 20ms 为 0：既覆盖"请求已发出"，也覆盖"预取 goroutine
+	// 尚未发出请求"的窗口（仅凭瞬时 inflight==0 会在慢调度下提前返回）。
 	drain := func() {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Second)
-		for inflight.Load() != 0 && time.Now().Before(deadline) {
+		quietSince := time.Now()
+		for {
+			if inflight.Load() == 0 {
+				if time.Since(quietSince) >= 20*time.Millisecond {
+					return
+				}
+			} else {
+				quietSince = time.Now()
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("ES 请求未收敛: inflight=%d", inflight.Load())
+			}
 			time.Sleep(time.Millisecond)
-		}
-		if n := inflight.Load(); n != 0 {
-			t.Fatalf("ES 请求未收敛: inflight=%d", n)
 		}
 	}
 	h := buildStreamTestHandler(t, es.URL)
