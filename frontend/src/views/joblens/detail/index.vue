@@ -89,7 +89,7 @@ import type {
 } from '@/api/joblens'
 import {
   withTimezone,
-  localTextToIso,
+  parseServerTime,
   toISOWithTZ,
 } from '@/domain/datetime'
 import { useClock } from './composables/useClock'
@@ -129,7 +129,6 @@ const observeOnly = route.query.observe_only === '1'
 
 // ---- 响应式状态 ----
 const fullscreenLoading = ref(false)
-const jobStartIso = ref<string | null>(null)
 const hasAddedToHistory = ref(false)
 const autoCollectTriggered = ref(false)
 /** 分享弹窗可见性 */
@@ -454,8 +453,7 @@ async function loadJobData() {
         invalidJob.value = true
         return
       }
-      jobStartIso.value = localTextToIso(jobInfo.startTime)
-      initialize(jobStartIso.value ? Date.parse(jobStartIso.value) : undefined)
+      initialize(parseServerTime(jobInfo.startTime)?.getTime())
       if (jobInfo.status === 'STOP') {
         if (!await adaptStopRange()) {
           await fetchMonitorData(jobInfo.jobId, false, {
@@ -483,8 +481,7 @@ async function loadJobData() {
       jobInfo.startTime = record.startTime || null
       jobInfo.nodeIp = record.nodeIp || ''
       heJobRealGroup.value = record.HepJob_RealGroup || heJobRealGroup.value
-      const recordStart = localTextToIso(record.startTime)
-      initialize(recordStart ? Date.parse(recordStart) : undefined)
+      initialize(parseServerTime(record.startTime)?.getTime())
       if (!await adaptStopRange()) {
         await fetchMonitorData(jobInfo.jobId, false, {
           sections: getPollSections(),
@@ -578,8 +575,8 @@ function handleTimeRangeChange(value: [string, string] | null) {
  */
 function handleChartRangeSelect(range: DetailTimeRange) {
   void select([
-    toISOWithTZ(new Date(range[0])).slice(0, 19),
-    toISOWithTZ(new Date(range[1])).slice(0, 19),
+    toISOWithTZ(new Date(range[0])),
+    toISOWithTZ(new Date(range[1])),
   ])
 }
 

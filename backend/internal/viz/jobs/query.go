@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 排序字段白名单（前端可选值须为其子集），对齐 VALID_SORT_FIELDS。
@@ -116,21 +117,36 @@ func FilterJobs(jobs []map[string]any, f Filters) []map[string]any {
 	return result
 }
 
-// filterTimeRange 对齐 _filter_time_range：空区间不过滤；字段空值在有区间时排除。
+// filterTimeRange 按实际时间点比较，兼容带偏移的 ISO 与旧的北京时间裸字符串。
+// 空区间不过滤；启用筛选时排除空值或不可解析的时间。
 func filterTimeRange(jobs []map[string]any, field string, start, end *string) []map[string]any {
 	if !active(start) && !active(end) {
 		return jobs
 	}
+	var lower, upper time.Time
+	var err error
+	if active(start) {
+		lower, err = parseJobTime(*start)
+		if err != nil {
+			return []map[string]any{}
+		}
+	}
+	if active(end) {
+		upper, err = parseJobTime(*end)
+		if err != nil {
+			return []map[string]any{}
+		}
+	}
 	out := make([]map[string]any, 0, len(jobs))
 	for _, j := range jobs {
-		value := jobString(j, field)
-		if value == "" {
+		value, err := parseJobTime(jobString(j, field))
+		if err != nil {
 			continue
 		}
-		if active(start) && value < *start {
+		if active(start) && value.Before(lower) {
 			continue
 		}
-		if active(end) && value > *end {
+		if active(end) && value.After(upper) {
 			continue
 		}
 		out = append(out, j)

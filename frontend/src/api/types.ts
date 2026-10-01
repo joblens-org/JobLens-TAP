@@ -60,13 +60,13 @@ export interface HtcJobQuery {
   job_id?: string
   /** 按 WorkNode 子串模糊搜索 */
   work_node?: string
-  /** 提交时间区间起点 YYYY-MM-DD HH:MM:SS */
+  /** 提交时间区间起点：带时区 ISO8601；旧裸字符串按 UTC+8 */
   submit_time_start?: string
-  /** 提交时间区间终点 YYYY-MM-DD HH:MM:SS */
+  /** 提交时间区间终点：带时区 ISO8601；旧裸字符串按 UTC+8 */
   submit_time_end?: string
-  /** 开始时间区间起点 YYYY-MM-DD HH:MM:SS */
+  /** 开始时间区间起点：带时区 ISO8601；旧裸字符串按 UTC+8 */
   start_time_start?: string
-  /** 开始时间区间终点 YYYY-MM-DD HH:MM:SS */
+  /** 开始时间区间终点：带时区 ISO8601；旧裸字符串按 UTC+8 */
   start_time_end?: string
   /** 跳过缓存强制刷新 */
   force_refresh?: boolean

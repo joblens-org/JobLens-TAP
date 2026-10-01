@@ -135,7 +135,7 @@
           range-separator="to"
           start-placeholder="Submit From"
           end-placeholder="Submit To"
-          value-format="YYYY-MM-DD HH:mm:ss"
+          value-format="YYYY-MM-DDTHH:mm:ssZ"
           clearable
           class="filter-item-datetime"
           @change="applyAdvancedFilters"
@@ -146,7 +146,7 @@
           range-separator="to"
           start-placeholder="Start From"
           end-placeholder="Start To"
-          value-format="YYYY-MM-DD HH:mm:ss"
+          value-format="YYYY-MM-DDTHH:mm:ssZ"
           clearable
           class="filter-item-datetime"
           @change="applyAdvancedFilters"

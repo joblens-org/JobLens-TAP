@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -234,13 +235,22 @@ func TestQueryJobSubmitTimeRange(t *testing.T) {
 			return jobsList, false, nil
 		})
 	})
-	_, body := doGet(t, r, "/api/v2/joblens/query_job?cluster_name=c&page=1&limit=10&submit_time_start=2026-08-23+10:00:00&submit_time_end=2026-08-23+13:00:00")
-	data := dataObject(t, body)
-	if data["total"].(float64) != 1 {
-		t.Fatalf("data=%v", data)
-	}
-	if data["joblist"].([]any)[0].(map[string]any)["jobId"] != "2.0" {
-		t.Fatalf("joblist=%v", data["joblist"])
+	for _, tc := range []struct{ name, start, end string }{
+		{"legacy_shanghai", "2026-08-23 10:00:00", "2026-08-23 13:00:00"},
+		{"paris", "2026-08-23T04:00:00+02:00", "2026-08-23T07:00:00+02:00"},
+		{"utc", "2026-08-23T02:00:00Z", "2026-08-23T05:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := url.Values{"cluster_name": {"c"}, "page": {"1"}, "limit": {"10"}, "submit_time_start": {tc.start}, "submit_time_end": {tc.end}}
+			_, body := doGet(t, r, "/api/v2/joblens/query_job?"+params.Encode())
+			data := dataObject(t, body)
+			if data["total"].(float64) != 1 {
+				t.Fatalf("data=%v", data)
+			}
+			if data["joblist"].([]any)[0].(map[string]any)["jobId"] != "2.0" {
+				t.Fatalf("joblist=%v", data["joblist"])
+			}
+		})
 	}
 }
 
@@ -467,4 +477,3 @@ func TestQueryServicesForwardsRegistryResponse(t *testing.T) {
 // ---- health / es_health / ready 的测试已随端点收敛删除 ----
 // 统一 health 端点由 cmd/joblens 注册（/health 与 /api/v2/joblens/health 双入口），
 // 响应固定 {"status":"healthy"}，不再有 es_health/ready。
-

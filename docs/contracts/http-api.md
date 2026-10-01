@@ -19,6 +19,12 @@
 
 ## 1. 路由总表与挂载前缀
 
+### 查询与展示时间（v2）
+
+前端的时间选择器、作业时间和图表时间按浏览器本地时区展示。查询参数携带明确的 ISO8601 偏移（`Z` 或 `±HH:MM`），偏移按所选日期计算，兼容夏令时；详情页内部窗口使用 epoch 毫秒，详情流请求使用 UTC `Z`。
+
+`query_job` 的 `submit_time_start/end`、`start_time_start/end` 按实际时间点比较，区间包含端点。兼容旧的 `YYYY-MM-DD HH:mm:ss` 参数及调度器响应，裸字符串固定解释为 `Asia/Shanghai`（UTC+8），不依赖浏览器或服务器系统时区。后端返回的旧裸时间与 `MM-DD-YYYY, HH:mm:ss` 监控记录也按 UTC+8 解析后转换为浏览器本地时间；已有显式偏移须保留。
+
 ### Monitored Job 备注与归档（v2 扩展）
 
 `GET /api/v2/joblens/user_records` 每条记录新增 `note`（字符串，默认空）和 `archived`（布尔，默认 false）。归档仅改变列表分类，不删除监控记录或指标，不授予详情权限。

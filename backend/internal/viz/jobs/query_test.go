@@ -3,6 +3,7 @@ package jobs
 // query_test.go 移植 legacy/backend/tests/test_job_query_service.py 的纯逻辑断言。
 
 import (
+	"reflect"
 	"strconv"
 	"testing"
 )
@@ -121,6 +122,35 @@ func TestFilterBySubmitTimeRange(t *testing.T) {
 	})
 	if got := ids(out); len(got) != 1 || got[0] != "2.0" {
 		t.Fatalf("got=%v", got)
+	}
+}
+
+// 不同偏移、跨日和夏令时回拨均按实际时间点比较，区间保留端点。
+func TestFilterTimeRangeWithTimezone(t *testing.T) {
+	for _, field := range []string{"jobSubmitTime", "jobStartTime"} {
+		for _, tc := range []struct {
+			name, start, end string
+			times            []string
+			want             []string
+		}{
+			{"paris_summer", "2026-08-23T04:00:00+02:00", "2026-08-23T07:00:00+02:00", []string{"2026-08-23 09:00:00", "2026-08-23 10:00:00", "2026-08-23 12:00:00", "2026-08-23 13:00:00", "2026-08-23 15:00:00", "", "invalid"}, []string{"1", "2", "3"}},
+			{"paris_winter", "2026-01-15T03:00:00+01:00", "2026-01-15T06:00:00+01:00", []string{"2026-01-15 09:00:00", "2026-01-15 12:00:00", "2026-01-15 15:00:00"}, []string{"1"}},
+			{"utc_midnight", "2026-08-22T23:30:00Z", "2026-08-23T00:30:00Z", []string{"2026-08-23 07:00:00", "2026-08-23 08:00:00", "2026-08-23 09:00:00"}, []string{"1"}},
+			{"mixed_response_offsets", "2026-08-23T03:00:00Z", "2026-08-23T05:00:00Z", []string{"2026-08-23T12:00:00+08:00", "2026-08-23T06:00:00+02:00", "2026-08-23T04:00:00Z", "2026-08-23T06:00:00Z"}, []string{"0", "1", "2"}},
+			{"dst_fallback", "2026-10-25T02:15:00+02:00", "2026-10-25T02:15:00+01:00", []string{"2026-10-25 08:00:00", "2026-10-25 08:30:00", "2026-10-25 09:00:00", "2026-10-25 09:30:00"}, []string{"1", "2"}},
+			{"start_only", "2026-08-23T04:00:00+02:00", "", []string{"2026-08-23 09:00:00", "2026-08-23 12:00:00"}, []string{"1"}},
+			{"end_only", "", "2026-08-23T07:00:00+02:00", []string{"2026-08-23 12:00:00", "2026-08-23 15:00:00"}, []string{"0"}},
+		} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				rows := make([]map[string]any, len(tc.times))
+				for i, value := range tc.times {
+					rows[i] = job(map[string]any{"jobId": strconv.Itoa(i), field: value})
+				}
+				if got := ids(filterTimeRange(rows, field, strPtr(tc.start), strPtr(tc.end))); !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("got=%v want=%v", got, tc.want)
+				}
+			})
+		}
 	}
 }
 

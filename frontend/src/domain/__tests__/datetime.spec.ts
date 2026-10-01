@@ -1,5 +1,30 @@
-import { describe, it, expect } from 'vitest'
-import { formatServerTimeLocal, hasTimezoneSuffix, normalizeTs, parseServerTime } from '@/domain/datetime'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { formatServerTimeLocal, hasTimezoneSuffix, normalizeTs, parseServerTime, toISOWithTZ, withTimezone } from '@/domain/datetime'
+
+afterEach(() => vi.useRealTimers())
+
+describe('query time serialization', () => {
+  it.each([
+    ['2026-07-01T12:00:00Z', '2026-01-15T10:00:00Z'],
+    ['2026-01-01T12:00:00Z', '2026-07-15T10:00:00Z'],
+    ['2026-07-01T12:00:00Z', '2026-10-25T01:30:00Z'],
+  ])('preserves the selected instant across seasons (now %s, query %s)', (now, selected) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(now))
+    const date = new Date(selected)
+    expect(new Date(toISOWithTZ(date)).getTime()).toBe(date.getTime())
+  })
+
+  it.each(['2026-01-15T10:00:00', '2026-07-15T10:00:00'])('uses the selected date offset for local input %s', value => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-01T12:00:00Z'))
+    expect(Date.parse(withTimezone(value))).toBe(Date.parse(value))
+  })
+
+  it.each(['2026-01-15T10:00:00Z', '2026-07-15T10:00:00+08:00', '2026-10-25T02:30:00+01:00'])('preserves an explicit offset: %s', value => {
+    expect(withTimezone(value)).toBe(value)
+  })
+})
 
 describe('hasTimezoneSuffix', () => {
   it('detects Z suffix', () => {

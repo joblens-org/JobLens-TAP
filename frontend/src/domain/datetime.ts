@@ -3,9 +3,9 @@
  * 从 detail/index.vue 抽出，供监控数据时间窗处理复用。
  */
 
-/** 获取时区后缀，如 "+08:00" */
-export function getTzSuffix(): string {
-  const offset = -new Date().getTimezoneOffset()
+/** 获取指定日期的本地时区偏移，历史日期须使用当天的夏令时规则。 */
+export function getTzSuffix(date: Date = new Date()): string {
+  const offset = -date.getTimezoneOffset()
   const pad = (n: number) => String(Math.floor(n)).padStart(2, '0')
   const sign = offset >= 0 ? '+' : '-'
   return sign + pad(Math.abs(offset) / 60) + ':' + pad(Math.abs(offset) % 60)
@@ -14,7 +14,7 @@ export function getTzSuffix(): string {
 /** 将 Date 转为带时区的 ISO 字符串 */
 export function toISOWithTZ(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${getTzSuffix()}`
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${getTzSuffix(date)}`
 }
 
 export function hasTimezoneSuffix(value: string): boolean {
@@ -75,9 +75,13 @@ export function formatServerTimeLocal(
 }
 
 export function withTimezone(value: string): string {
-  return hasTimezoneSuffix(value) ? value : `${value}${getTzSuffix()}`
+  if (hasTimezoneSuffix(value)) return value
+  const normalized = value.includes('T') ? value : value.replace(' ', 'T')
+  const date = toValidDate(normalized)
+  return date ? toISOWithTZ(date) : value
 }
 
+/** 本地时间输入转为带偏移的 ISO；服务器返回值须使用 parseServerTime。 */
 export function localTextToIso(value: string | null | undefined): string | null {
   if (!value) return null
   return withTimezone(value.includes('T') ? value : value.replace(' ', 'T'))

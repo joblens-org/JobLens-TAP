@@ -37,7 +37,7 @@
         range-separator="to"
         start-placeholder="Start Date"
         end-placeholder="End Date"
-        value-format="YYYY-MM-DDTHH:mm:ss"
+        value-format="YYYY-MM-DDTHH:mm:ssZ"
         :shortcuts="timeRangeShortcuts"
         :clearable="false"
         class="time-range-picker"

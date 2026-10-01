@@ -69,6 +69,25 @@ it('自动窗口最多一小时，新作业从开始时间展示', () => {
   expect(liveTimeRange(7200000, 7100000)).toEqual([7100000, 7200000])
 })
 
+it.each([
+  ['2026-01-15T09:00:00Z', '2026-01-15T10:00:00Z'],
+  ['2026-07-15T09:00:00Z', '2026-07-15T10:00:00Z'],
+  ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z'],
+])('时间选择器回填并重新选择保留原窗口（%s 至 %s）', async (from, to) => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-10-01T12:00:00Z'))
+  const scope = effectScope()
+  const time = scope.run(() => useDetailTime(vi.fn(async () => {}), vi.fn()))
+  if (!time) throw new Error('Inactive scope')
+  try {
+    await time.select([from, to])
+    const original = [...time.range.value]
+    expect(time.pickerRange.value.every(value => /[+-]\d{2}:\d{2}$/.test(value))).toBe(true)
+    await time.select(time.pickerRange.value)
+    expect(time.range.value).toEqual(original)
+  } finally { scope.stop() }
+})
+
 it('监控首末时间换算为前后留白一秒且整秒对齐的固定窗口', () => {
   expect(jobMonitorRange('2026-05-03T23:20:03Z', '2026-05-04T00:30:00Z')).toEqual([
     Date.parse('2026-05-03T23:20:02Z'),

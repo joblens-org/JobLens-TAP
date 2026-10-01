@@ -6,8 +6,8 @@ export function useDetailTime(refresh: () => Promise<void>, cancel: () => void, 
   const automatic = ref(true)
   const range = ref<DetailTimeRange>(liveTimeRange(Date.now()))
   const pickerRange = computed<[string, string]>(() => [
-    toISOWithTZ(new Date(range.value[0])).slice(0, 19),
-    toISOWithTZ(new Date(range.value[1])).slice(0, 19),
+    toISOWithTZ(new Date(range.value[0])),
+    toISOWithTZ(new Date(range.value[1])),
   ])
   let start: number | undefined
   let monitorStart: number | undefined
