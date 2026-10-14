@@ -261,13 +261,29 @@ func (h *agentHandler) skill(c *gin.Context) {
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(skillpkg.RenderAgentSkill(baseURL, token)))
 }
 
+// registryAliases 从部署的采集器注册表构建「别名 → ES 路径」映射。
+// 这是字段别名的唯一来源：guide 的别名表与 /skill 的指向都以此为准，
+// 不再由 data_intro.json / api_skill.md 各存一份副本。
+func registryAliases(cfg *config.Config) map[string]string {
+	if cfg == nil || cfg.Registry == nil {
+		return nil
+	}
+	aliases := make(map[string]string)
+	for _, alias := range cfg.Registry.AllAliases() {
+		if field, ok := cfg.Registry.GetESField(alias); ok {
+			aliases[alias] = field
+		}
+	}
+	return aliases
+}
+
 // guide 对齐 agent_guide（agent.py:214-231）：正文有意回显 token，
 // 故设置 Cache-Control: no-store；同时给出内容 ETag 供 If-None-Match 重验证
 // （指南约 40KB 且含脚本与字段口径，304 可省一次全量传输）。
 func (h *agentHandler) guide(c *gin.Context) {
 	token := c.Param("token")
 	baseURL := h.share.publicBaseURL(c)
-	text := share.BuildAgentGuide(baseURL, token)
+	text := share.BuildAgentGuide(baseURL, token, registryAliases(h.deps.Config))
 	etag := `"` + guideETag(text) + `"`
 	c.Header("Cache-Control", "no-store")
 	c.Header("ETag", etag)

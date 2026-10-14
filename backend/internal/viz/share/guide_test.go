@@ -4,6 +4,8 @@ package share
 import (
 	"strings"
 	"testing"
+
+	"github.com/joblens/tap/internal/version"
 )
 
 func TestRenderAgentGuide_replaces_all_structural_placeholders(t *testing.T) {
@@ -11,6 +13,7 @@ func TestRenderAgentGuide_replaces_all_structural_placeholders(t *testing.T) {
 	template := strings.Join([]string{
 		guideBasePlaceholder,
 		guideTokenPlaceholder,
+		guideBaselinePlaceholder,
 		guideIntroVersionPlaceholder,
 		guideFieldAliasesPlaceholder,
 		guideCollectionPlaceholder,
@@ -19,6 +22,7 @@ func TestRenderAgentGuide_replaces_all_structural_placeholders(t *testing.T) {
 	data := guideTemplateData{
 		BaseURL:      "https://public.example",
 		Token:        "agent-token",
+		Baseline:     "baseline-1",
 		IntroVersion: "version-1",
 		FieldAliases: "alias-block",
 		Collection:   "collection-block",
@@ -32,6 +36,7 @@ func TestRenderAgentGuide_replaces_all_structural_placeholders(t *testing.T) {
 	want := strings.Join([]string{
 		"https://public.example",
 		"agent-token",
+		"baseline-1",
 		"version-1",
 		"alias-block",
 		"collection-block",
@@ -73,13 +78,16 @@ func TestRenderGuideCollection_demotes_embedded_headings(t *testing.T) {
 	}
 }
 
-func TestBuildGuideTemplateData_uses_data_intro_source(t *testing.T) {
+// TestBuildGuideTemplateData_uses_injected_sources：别名来自注入的注册表映射，
+// 发布基线来自 internal/version，采集口径来自 data-intro 中文文档（均为单一来源）。
+func TestBuildGuideTemplateData_uses_injected_sources(t *testing.T) {
 	// Given
 	baseURL := "https://public.example/"
 	token := "agent-token"
+	aliases := map[string]string{"cpu": "data.summary.cpuPercent", "mem": "data.summary.mem_rss_kb"}
 
 	// When
-	got := buildGuideTemplateData(baseURL, token)
+	got := buildGuideTemplateData(baseURL, token, aliases)
 
 	// Then
 	if got.BaseURL != "https://public.example" {
@@ -88,10 +96,13 @@ func TestBuildGuideTemplateData_uses_data_intro_source(t *testing.T) {
 	if got.Token != token {
 		t.Fatalf("token=%q", got.Token)
 	}
+	if got.Baseline != version.Baseline {
+		t.Fatalf("baseline=%q want=%q", got.Baseline, version.Baseline)
+	}
 	if got.IntroVersion != DataIntroVersion {
 		t.Fatalf("version=%q want=%q", got.IntroVersion, DataIntroVersion)
 	}
-	if got.FieldAliases != renderGuideFieldAliases(dataIntroSource.ZH.Fields) {
+	if got.FieldAliases != renderGuideFieldAliases(aliases) {
 		t.Fatalf("aliases=%q", got.FieldAliases)
 	}
 	if got.Collection != renderGuideCollection(dataIntroSource.ZH.Collection) {
@@ -104,6 +115,7 @@ func TestRenderAgentGuide_real_template_consumes_all_dynamic_values(t *testing.T
 	data := guideTemplateData{
 		BaseURL:      "BASE_SENTINEL",
 		Token:        "TOKEN_SENTINEL",
+		Baseline:     "BASELINE_SENTINEL",
 		IntroVersion: "VERSION_SENTINEL",
 		FieldAliases: "ALIASES_SENTINEL",
 		Collection:   "COLLECTION_SENTINEL",
@@ -114,7 +126,7 @@ func TestRenderAgentGuide_real_template_consumes_all_dynamic_values(t *testing.T
 	got := renderAgentGuide(guideTemplate, data)
 
 	// Then
-	for _, value := range []string{data.BaseURL, data.Token, data.IntroVersion, data.FieldAliases, data.Collection, data.FetchScript} {
+	for _, value := range []string{data.BaseURL, data.Token, data.Baseline, data.IntroVersion, data.FieldAliases, data.Collection, data.FetchScript} {
 		if strings.Count(got, value) == 0 {
 			t.Errorf("真实模板未消费动态值 %q", value)
 		}
@@ -122,6 +134,7 @@ func TestRenderAgentGuide_real_template_consumes_all_dynamic_values(t *testing.T
 	for _, placeholder := range []string{
 		guideBasePlaceholder,
 		guideTokenPlaceholder,
+		guideBaselinePlaceholder,
 		guideIntroVersionPlaceholder,
 		guideFieldAliasesPlaceholder,
 		guideCollectionPlaceholder,
@@ -139,7 +152,7 @@ func TestBuildAgentGuide_embeds_fetch_script(t *testing.T) {
 	token := "agent-token"
 
 	// When
-	text := BuildAgentGuide(baseURL, token)
+	text := BuildAgentGuide(baseURL, token, nil)
 
 	// Then
 	if !strings.Contains(text, "joblens_fetch.py") {
@@ -163,7 +176,7 @@ func TestBuildAgentGuide_embeds_fetch_script(t *testing.T) {
 // test_agent_guide_pins_stream_lane_contract_wording（公网收敛后 URL 全部为
 // 访问令牌面 /api/v2/agent/{token}/... 形态）。
 func TestBuildAgentGuidePinsStreamLaneContract(t *testing.T) {
-	text := BuildAgentGuide("https://public.example", "agent-token")
+	text := BuildAgentGuide("https://public.example", "agent-token", nil)
 	for _, want := range []string{
 		"done.complete",
 		"truncated",
@@ -189,7 +202,7 @@ func TestBuildAgentGuidePinsStreamLaneContract(t *testing.T) {
 
 // TestBuildAgentGuideTrimsBaseTrailingSlash：base_url 末尾斜杠被去掉（对齐 rstrip("/")）。
 func TestBuildAgentGuideTrimsBaseTrailingSlash(t *testing.T) {
-	text := BuildAgentGuide("https://public.example/", "tk")
+	text := BuildAgentGuide("https://public.example/", "tk", nil)
 	if !strings.Contains(text, "Base URL: https://public.example\n") {
 		t.Fatalf("base 未去尾斜杠: %q", text[:200])
 	}
@@ -202,7 +215,7 @@ func TestBuildAgentGuideTrimsBaseTrailingSlash(t *testing.T) {
 // 防止后续回退（availability 窗口口径、invalid window 不可重试、stop_reason、
 // 原始字段目录、只读不得 collect）。
 func TestBuildAgentGuidePinsCoverageAndRawGuidance(t *testing.T) {
-	text := BuildAgentGuide("https://public.example", "agent-token")
+	text := BuildAgentGuide("https://public.example", "agent-token", nil)
 	for _, want := range []string{
 		"/coverage",
 		"authorized_window",

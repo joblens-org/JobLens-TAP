@@ -17,20 +17,28 @@ import (
 	_ "embed" // 嵌入静态文档
 	"encoding/hex"
 	"encoding/json"
+
+	"github.com/joblens/tap/internal/version"
 )
 
 // dataIntroJSON 是中英双语字段释义文档。内容版本由解析后的规范 JSON 计算，
-// 文件自身无需承担运行时渲染逻辑。
+// 文件自身无需承担运行时渲染逻辑。文档内的发布基线用 {{BASELINE}} 占位，
+// 由 internal/version 的单一来源在加载时替换。
 //
 //go:embed data_intro.json
 var dataIntroJSON []byte
+
+// introBaselinePlaceholder 是文档内发布基线占位符（唯一来源见 internal/version）。
+const introBaselinePlaceholder = "{{BASELINE}}"
+
+// dataIntroRendered 是替换发布基线占位符后的文档字节（供解析与内容版本计算）。
+var dataIntroRendered = bytes.ReplaceAll(dataIntroJSON, []byte(introBaselinePlaceholder), []byte(version.Baseline))
 
 // dataIntroDoc 是解析后的文档（只读；调用方不得修改）。
 var dataIntroDoc map[string]any
 
 type dataIntroLocale struct {
-	Collection string            `json:"collection"`
-	Fields     map[string]string `json:"fields"`
+	Collection string `json:"collection"`
 }
 
 type dataIntroSourceDocument struct {
@@ -40,10 +48,10 @@ type dataIntroSourceDocument struct {
 var dataIntroSource dataIntroSourceDocument
 
 func init() {
-	if err := json.Unmarshal(dataIntroJSON, &dataIntroDoc); err != nil {
+	if err := json.Unmarshal(dataIntroRendered, &dataIntroDoc); err != nil {
 		panic("share: 解析内嵌 data_intro.json 失败: " + err.Error())
 	}
-	if err := json.Unmarshal(dataIntroJSON, &dataIntroSource); err != nil {
+	if err := json.Unmarshal(dataIntroRendered, &dataIntroSource); err != nil {
 		panic("share: 解析指南字段口径失败: " + err.Error())
 	}
 	DataIntroVersion = IntroVersion(dataIntroDoc)
@@ -83,7 +91,9 @@ func IntroVersion(payload any) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
+// embeddedIntroVersion 是内嵌文档（替换发布基线后）原始字节的 SHA-256 前缀，
+// 与 DataIntroVersion（解析后规范 JSON 的哈希）应相等：文件保持紧凑规范形态。
 func embeddedIntroVersion() string {
-	sum := sha256.Sum256(bytes.TrimSuffix(dataIntroJSON, []byte("\n")))
+	sum := sha256.Sum256(bytes.TrimSuffix(dataIntroRendered, []byte("\n")))
 	return hex.EncodeToString(sum[:])[:16]
 }

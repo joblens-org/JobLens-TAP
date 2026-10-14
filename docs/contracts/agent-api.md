@@ -21,7 +21,7 @@
 | 4 | POST | `/api/v2/agent/{token}/collect` | 令牌 | body `{cluster_name, job_id}` | `{status:"accepted", message, recorded, note}` |
 | 5 | GET | `/api/v2/agent/{token}/guide` | 令牌 | 支持 `If-None-Match` | `text/plain` 指南（有意内嵌 token），no-store；内容 ETag，命中 304 无正文 |
 | 6 | GET | `/api/v2/agent/{token}/skill` | 令牌 | - | `text/plain` API 手册（与代码同源，内嵌 token），no-store |
-| 7 | GET | `/api/v2/agent/{token}/data-intro` | 令牌 | 支持 `If-None-Match` | 双语字段释义文档（ETag；`private, no-store`） |
+| 7 | GET | `/api/v2/agent/{token}/data-intro` | 令牌 | 支持 `If-None-Match` | 双语字段释义文档：顶层 `zh`/`en`，各含 `intro`/`collection`/`api_usage`/`polling`（ETag；`private, no-store`）；不含 `endpoints`/`fields` 副本 |
 | 8 | GET | `/api/v2/agent/{token}/data-intro/version` | 令牌 | 支持 `If-None-Match` | `{"document":"data-intro","version":"<16hex>"}`（`no-cache`） |
 | 9 | GET | `/api/v2/agent/{token}/jobs/{cluster}/{job}` | 令牌 | query `from`/`to`（必须成对） | `{job:{cluster_name,job_id}, introduction_url, generated_at, data:{records,pagination}}` |
 | 10 | GET/POST | `/api/v2/agent/{token}/jobs/{cluster}/{job}/stream` | 令牌 | query `from,to,collector,max_records`（from/to 同时提供或同时省略，省略=整授权窗口）；`fields` 当前不做投影；POST `{"cursor"}` 仅作兼容形状校验，不推进位置 | NDJSON：meta→records→done（error 帧当前不产生）；`done.cursor` 为空，截断后缩窗重查 |
@@ -33,6 +33,15 @@
 
 说明：管理面（#1-#3）成功响应用 envelope `ok()` = `{"data":..., "meta":{}}`，错误用
 `err()`；令牌面（#4-#12）用标准 HTTP 语义裸 JSON。
+
+**单一来源约定（内容收敛）**：同一事实只在一处定义，其余位置引用或渲染，避免文档漂移——
+- 字段别名与 ES 路径：部署采集器注册表（`internal/model/registry.go`），经 `/guide` 的
+  「Registered metric aliases」段渲染；
+- Agent 端点清单：路由注册（`internal/vizapi/agent.go`）与 `/skill` 手册；
+- 发布基线（`ver-*@<hash>`）：`internal/version`（`version.Baseline`），于渲染 `guide`/`skill`/
+  `data-intro` 时注入。
+
+`/data-intro` 曾内嵌 `endpoints`/`fields` 副本（与上述来源漂移），现予以删除。
 
 ## 2. Token 模型（统一访问令牌）
 

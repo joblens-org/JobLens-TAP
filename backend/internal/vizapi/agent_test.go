@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/version"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/monitor"
 	"github.com/joblens/tap/internal/viz/records"
@@ -310,10 +311,13 @@ func TestSkillReturnsManualWithToken(t *testing.T) {
 		t.Fatalf("cache-control=%q", rec.Header().Get("Cache-Control"))
 	}
 	body := rec.Body.String()
-	for _, want := range []string{token, "/data/timeseries", "/availability", "/stream", "/data-intro"} {
+	for _, want := range []string{token, "/data/timeseries", "/availability", "/stream", "/data-intro", version.Baseline} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("skill 手册缺少 %q", want)
 		}
+	}
+	if strings.Contains(body, "[BASELINE]") || strings.Contains(body, "[BASE_URL]") {
+		t.Fatal("skill 手册残留未渲染占位符")
 	}
 	if strings.Contains(body, "/data/raw") || strings.Contains(body, "/data/summary") ||
 		strings.Contains(body, "/data/check-job") || strings.Contains(body, "/schema") {

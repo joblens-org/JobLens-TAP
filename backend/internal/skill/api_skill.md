@@ -1,7 +1,7 @@
 # JobLens Agent 通用使用手册
 
 本文不指定 skill 格式或安装目录。Agent 可在用户同意后按自身平台添加复用能力。
-JobLens 发布兼容基线为 `ver-0.3.3@e4239564`。
+JobLens 发布兼容基线为 `[BASELINE]`。
 自动拉取脚本与依赖预检方法见 `GET [BASE_URL]/api/v2/agent/[TOKEN]/guide`：
 保存其中 `joblens-fetch.py` 代码块后使用 Python 3.11+ 执行，默认 stream 增量解析，显式 auto 才先读兼容 JSON，
 stream 截断自动拆窗。只有成功退出且输出完整时才使用 `/tmp/tap-result.json`。
@@ -158,19 +158,8 @@ curl -N "[BASE_URL]/api/v2/agent/[TOKEN]/jobs/htcondor01/172.0/stream?from=2026-
 
 # 字段别名映射
 
-| 用户说的 | 参数值 | ES 字段路径 | 类型 |
-|---------|--------|------------|------|
-| CPU | `cpu` | `data.summary.cpuPercent` | float |
-| 内存 | `mem` | `data.summary.mem_rss_kb` | long |
-| 内存峰值 | `mem_peak` | `data.summary.mem_peak_rss_kb` | long |
-| 进程名 | `name` | `data.summary.name.keyword` | keyword |
-| 主机 | `host` | `hostname.keyword` | keyword |
-| IO / IO 字节 | `io_bytes` | `data.job_total.rchar` | long |
-| IO 写字节 | `io_write_bytes` | `data.job_total.wchar` | long |
-| IO 读速率 | `io_read_speed` | `data.job_total.rchar_speed` | float |
-| 元数据操作速率 | `metadata_ops` | `data.job_metadata_ops_rate` | float |
-| 元数据操作总量 | `metadata_ops_total` | `data.job_metadata_ops_total` | long |
-| 时间 | `time` | `@timestamp` | date |
+字段别名与 ES 路径由部署的采集器注册表（唯一来源）决定，随部署变化，本手册不再复制一份：
+完整别名表见 `GET [BASE_URL]/api/v2/agent/[TOKEN]/guide` 的「Registered metric aliases」段（由注册表渲染）。
 
 完整口径（单位、误差边界、采集方法）见 `GET .../data-intro`；字段存在性取决于部署启用的采集器。
 `net` 没有 metric 别名；读取网络原始记录使用 Agent stream 的 `collector=net`。

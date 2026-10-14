@@ -238,7 +238,7 @@ GET {{BASE}}/api/v2/agent/{{TOKEN}}/skill
 
 下方脚本由服务端版本管理并原样分发。将代码块保存到本地私密工作目录中的
 `joblens_fetch.py`，不要改写成某一种平台专用 skill；需要长期复用时由 Agent 自行适配。
-发布口径：JobLens `ver-0.3.3@e4239564`，不以开发分支作为兼容基线。
+发布口径：JobLens `{{BASELINE}}`，不以开发分支作为兼容基线。
 
 ### 环境与依赖预检
 - 先检查 `python3 --version`，要求 Python 3.11+。本脚本仅用标准库，不需要安装第三方包。

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/joblens/tap/internal/version"
 )
 
 func TestDataIntroVersionMatchesEmbeddedBytes(t *testing.T) {
@@ -47,11 +49,12 @@ func TestDataIntroVersionOnlyChangesWithContent(t *testing.T) {
 	}
 }
 
-// TestDataIntroShape 对齐 test_data_intro_endpoint_returns_public_static_contract
-// 的结构部分：zh/en/endpoints 三键 + 五个 locale 键 + 别名表。
+// TestDataIntroShape：字段别名与端点清单已收敛到代码单一来源（注册表 / 路由），
+// data-intro 只保留双语说明文本（intro/collection/api_usage/polling），
+// 不再持有 fields / endpoints 副本。
 func TestDataIntroShape(t *testing.T) {
 	doc := DataIntro()
-	if len(doc) != 3 {
+	if len(doc) != 2 {
 		t.Fatalf("top-level keys=%v", keysOf(doc))
 	}
 	for _, locale := range []string{"zh", "en"} {
@@ -59,82 +62,24 @@ func TestDataIntroShape(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s 非对象", locale)
 		}
-		for _, key := range []string{"intro", "fields", "collection", "api_usage", "polling"} {
+		for _, key := range []string{"intro", "collection", "api_usage", "polling"} {
 			if _, ok := section[key]; !ok {
 				t.Fatalf("%s 缺少键 %s", locale, key)
 			}
 		}
-		fields, _ := section["fields"].(map[string]any)
-		want := map[string]string{
-			"cpu":          "data.summary.cpuPercent",
-			"mem":          "data.summary.mem_rss_kb",
-			"io_bytes":     "data.job_total.rchar",
-			"metadata_ops": "data.job_metadata_ops_rate",
+		if _, ok := section["fields"]; ok {
+			t.Fatalf("%s 不应再包含 fields（已收敛到注册表）", locale)
 		}
-		if len(fields) != len(want) {
-			t.Fatalf("%s fields=%v", locale, fields)
+		collection, _ := section["collection"].(string)
+		if strings.Contains(collection, "{{") {
+			t.Fatalf("%s collection 残留未渲染占位符", locale)
 		}
-		for alias, path := range want {
-			if fields[alias] != path {
-				t.Fatalf("%s fields[%s]=%v want=%s", locale, alias, fields[alias], path)
-			}
+		if !strings.Contains(collection, version.Baseline) {
+			t.Fatalf("%s collection 未注入发布基线 %q", locale, version.Baseline)
 		}
 	}
-	endpoints, ok := doc["endpoints"].([]any)
-	if !ok || len(endpoints) != 10 {
-		t.Fatalf("endpoints=%v", doc["endpoints"])
-	}
-}
-
-func TestDataIntroDocumentsCurrentAgentSurface(t *testing.T) {
-	// Given
-	doc := DataIntro()
-	wantEndpoints := map[string]struct{}{
-		"POST /api/v2/agent/{token}/collect":                          {},
-		"GET /api/v2/agent/{token}/guide":                             {},
-		"GET /api/v2/agent/{token}/skill":                             {},
-		"GET /api/v2/agent/{token}/data-intro":                        {},
-		"GET /api/v2/agent/{token}/data-intro/version":                {},
-		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}":              {},
-		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":       {},
-		"POST /api/v2/agent/{token}/jobs/{cluster}/{job}/stream":      {},
-		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/availability": {},
-		"GET /api/v2/agent/{token}/jobs/{cluster}/{job}/coverage":     {},
-	}
-
-	// When
-	endpoints, ok := doc["endpoints"].([]any)
-	if !ok {
-		t.Fatalf("endpoints=%T", doc["endpoints"])
-	}
-	gotEndpoints := make(map[string]struct{}, len(endpoints))
-	for _, raw := range endpoints {
-		endpoint, ok := raw.(map[string]any)
-		if !ok {
-			t.Fatalf("endpoint=%T", raw)
-		}
-		path, _ := endpoint["path"].(string)
-		method, _ := endpoint["method"].(string)
-		gotEndpoints[method+" "+path] = struct{}{}
-	}
-
-	// Then
-	for endpoint := range wantEndpoints {
-		if _, exists := gotEndpoints[endpoint]; !exists {
-			t.Errorf("缺少当前端点 %s", endpoint)
-		}
-	}
-	for _, path := range []string{
-		"/api/v2/share/{token}/stream",
-		"/api/v2/share/{token}",
-		"/api/v2/docs/data-intro",
-		"/api/v2/docs/data-intro/version",
-	} {
-		for endpoint := range gotEndpoints {
-			if strings.HasSuffix(endpoint, " "+path) {
-				t.Errorf("仍包含已退役端点 %s", path)
-			}
-		}
+	if _, ok := doc["endpoints"]; ok {
+		t.Fatal("data-intro 不应再包含 endpoints（已收敛到路由 / /skill 手册）")
 	}
 }
 

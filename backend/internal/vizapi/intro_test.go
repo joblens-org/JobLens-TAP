@@ -21,7 +21,7 @@ func TestDataIntroEndpoint(t *testing.T) {
 		t.Fatalf("cache-control=%q", rec.Header().Get("Cache-Control"))
 	}
 	body := decodeJSONBody(t, rec)
-	if len(body) != 3 {
+	if len(body) != 2 {
 		t.Fatalf("顶层键=%v", body)
 	}
 	for _, locale := range []string{"zh", "en"} {
@@ -29,18 +29,17 @@ func TestDataIntroEndpoint(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s 非对象", locale)
 		}
-		for _, key := range []string{"intro", "fields", "collection", "api_usage", "polling"} {
+		for _, key := range []string{"intro", "collection", "api_usage", "polling"} {
 			if _, ok := section[key]; !ok {
 				t.Fatalf("%s 缺少 %s", locale, key)
 			}
 		}
-		fields, _ := section["fields"].(map[string]any)
-		if len(fields) != 4 || fields["cpu"] != "data.summary.cpuPercent" {
-			t.Fatalf("%s fields=%v", locale, fields)
+		if _, ok := section["fields"]; ok {
+			t.Fatalf("%s 不应再包含 fields（字段别名已收敛到注册表）", locale)
 		}
 	}
-	if endpoints, _ := body["endpoints"].([]any); len(endpoints) != 10 {
-		t.Fatalf("endpoints=%v", body["endpoints"])
+	if _, ok := body["endpoints"]; ok {
+		t.Fatal("data-intro 不应再包含 endpoints（端点清单已收敛到路由 / /skill 手册）")
 	}
 }
 
