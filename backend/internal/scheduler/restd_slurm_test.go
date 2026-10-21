@@ -72,6 +72,47 @@ func TestSlurmRestdGetUserJobs(t *testing.T) {
 	}
 }
 
+// TestSlurmRestdWrappedTimestamps 覆盖 slurmrestd 24.11+ 的时间对象形态
+// {"set":true,"infinite":false,"number":N}：submit_time/start_time 仍应映射为
+// 上海时间；set=false 视为无时间。否则 QueueTime 为空会让授权校验把真实作业
+// 判成证据异常（500），详情页无法打开。
+func TestSlurmRestdWrappedTimestamps(t *testing.T) {
+	srv := newSlurmJobsServer(t, []map[string]any{
+		{"job_id": 345618, "user_name": "shiyiqun", "job_state": []string{"RUNNING"},
+			"submit_time": map[string]any{"set": true, "infinite": false, "number": 1792568926},
+			"start_time":  map[string]any{"set": true, "infinite": false, "number": 1792568930},
+			"nodes":       "gpu036", "account": "pwfa", "name": "fbpic"},
+		{"job_id": 12346, "user_name": "alice", "job_state": []string{"PENDING"},
+			"submit_time": map[string]any{"set": false, "infinite": false, "number": 0}},
+	}, nil)
+	defer srv.Close()
+
+	p := NewSlurmRestdProvider(srv.URL, "v0.0.44", nil)
+	jobs, err := p.GetUserJobs(context.Background(), Query{Username: "shiyiqun"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("jobs=%+v", jobs)
+	}
+	job := jobs[0]
+	if want := wantShanghaiTime(1792568926); job.QueueTime != want {
+		t.Errorf("QueueTime=%q want %q", job.QueueTime, want)
+	}
+	if want := wantShanghaiTime(1792568930); job.Raw["jobStartTime"] != want {
+		t.Errorf("jobStartTime=%v want %q", job.Raw["jobStartTime"], want)
+	}
+
+	// set=false 表示调度器未给出该时间，不能映射成 1970 或留下解析错误。
+	pending, err := p.GetUserJobs(context.Background(), Query{Username: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].QueueTime != "" || pending[0].Raw["jobStartTime"] != "" {
+		t.Errorf("set=false 时间应为空: %+v", pending)
+	}
+}
+
 // TestSlurmRestdStateMapping job_state 数组映射（F3，对齐 _map_job_state :49-58）：
 // PENDING→IDLE / RUNNING→RUNNING / SUSPENDED|COMPLETING→HOLDING / 其他→OTHER。
 func TestSlurmRestdStateMapping(t *testing.T) {

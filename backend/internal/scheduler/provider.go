@@ -86,10 +86,31 @@ func idString(v any) string {
 	return ""
 }
 
+// schedulerTimeValue 兼容调度器时间字段的两种形态：
+//   - 旧版本（以及 Condor ClassAd）：Unix 秒，数字或字符串；
+//   - slurmrestd 24.11+：{"set": bool, "infinite": bool, "number": N}。
+//
+// set=false / infinite=true 表示没有有效时间，返回 nil，避免把 map 交给 safeInt
+// 后静默得到 0——作业映射会因此丢失 submit/start 时间，授权校验还会把空时间
+// 判为证据异常并返回 500。
+func schedulerTimeValue(v any) any {
+	object, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	if set, ok := object["set"].(bool); ok && !set {
+		return nil
+	}
+	if infinite, ok := object["infinite"].(bool); ok && infinite {
+		return nil
+	}
+	return object["number"]
+}
+
 // toShanghaiTime Unix 时间戳 → 上海时区 "YYYY-MM-DD HH:MM:SS"；
 // 0/无效 → 空串（对齐 _ts_to_shanghai，htc_restd_jobs.py:44-59）。
 func toShanghaiTime(v any) string {
-	ts := safeInt(v)
+	ts := safeInt(schedulerTimeValue(v))
 	if ts == 0 {
 		return ""
 	}
