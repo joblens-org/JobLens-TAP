@@ -134,6 +134,82 @@ func TestDetailStreamUpstreamErrorPropagates(t *testing.T) {
 	}
 }
 
+func TestDetailStreamSkipsRecordsWithoutProjectedData(t *testing.T) {
+	// 字段投影未命中（如 GPU 空闲文档只有 data.process_data=[]）时 ES 不返回
+	// data 包裹；该记录应被跳过，而不是让整条流以 invalid_raw_record 中断。
+	plan := bucketPlan("c1")
+	empty := cpuRecord("2026-01-01T00:00:49Z", 0)
+	empty.Data = nil
+	up := &scriptedStream{events: []BranchEvent{
+		{Plan: plan, Records: []model.Record{
+			cpuRecord("2026-01-01T00:00:50Z", 1),
+			empty,
+		}},
+		{Done: &StreamDone{Returned: 2, Complete: true, StopReason: "exhausted"}},
+	}}
+	var frames []byte
+	err := DetailStream(context.Background(), up, detailInput(), func(chunk []byte) error {
+		frames = append(frames, chunk...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("DetailStream: %v", err)
+	}
+	parsed := parseFrames(t, frames)
+	last := parsed[len(parsed)-1]
+	data := last["data"].(map[string]any)
+	if data["returned"] != float64(2) || data["complete"] != true {
+		t.Fatalf("done=%v", data)
+	}
+
+	// 全部记录都无投影字段（GPU 空闲作业的实际形态）：流应正常收尾为空数据，
+	// 而不是以 error 帧中断。
+	emptyOnly := cpuRecord("2026-01-01T00:00:50Z", 0)
+	emptyOnly.Data = nil
+	up = &scriptedStream{events: []BranchEvent{
+		{Plan: plan, Records: []model.Record{emptyOnly}},
+		{Done: &StreamDone{Returned: 1, Complete: true, StopReason: "exhausted"}},
+	}}
+	frames = nil
+	if err := DetailStream(context.Background(), up, detailInput(), func(chunk []byte) error {
+		frames = append(frames, chunk...)
+		return nil
+	}); err != nil {
+		t.Fatalf("DetailStream (empty only): %v", err)
+	}
+	parsed = parseFrames(t, frames)
+	last = parsed[len(parsed)-1]
+	data = last["data"].(map[string]any)
+	if data["returned"] != float64(1) || data["complete"] != true {
+		t.Fatalf("empty done=%v", data)
+	}
+	if sections := countFrameType(parsed, "section"); sections != 0 {
+		t.Fatalf("section frames=%d, want 0", sections)
+	}
+
+	// 缺少 collector/time 仍是协议错误，不能被静默跳过。
+	broken := cpuRecord("2026-01-01T00:00:50Z", 1)
+	broken.Collector = ""
+	up = &scriptedStream{events: []BranchEvent{
+		{Plan: plan, Records: []model.Record{broken}},
+		{Done: &StreamDone{Returned: 1, Complete: true, StopReason: "exhausted"}},
+	}}
+	err = DetailStream(context.Background(), up, detailInput(), func(chunk []byte) error { return nil })
+	if err == nil || err.Error() != "invalid_raw_record" {
+		t.Fatalf("err=%v, want invalid_raw_record", err)
+	}
+}
+
+func countFrameType(frames []map[string]any, kind string) int {
+	count := 0
+	for _, frame := range frames {
+		if frame["type"] == kind {
+			count++
+		}
+	}
+	return count
+}
+
 type fakeAggregatedFetcher struct {
 	points  []*RawPoint
 	err     error

@@ -167,6 +167,8 @@ wire done 由聚合层重写（单 cluster 分支层 done 见 services/stream_de
 | `aggregated_incomplete` / `aggregated_plan_incomplete` | timeseries 分支上游不完整/计划缺失 | services/detail_timeseries.py:113-114, 132-133 |
 | 上游 error kind 原样透传 | 分支 Error 是终态，触发兄弟分支取消 | services/detail_timeseries.py:108-109；services/detail_collectors.py:160 |
 
+> **空投影记录（2026-10-21）**：ES `_source` 只投影请求字段时，若文档没有任何命中路径（例如 GPU 空闲文档只有 `data.process_data=[]`、没有 `data.summary.*`），响应不会带 `data` 包裹。该记录对图形无贡献，Go 端在记录扇出阶段跳过，不计为 `invalid_raw_record`；缺 `collector`/`time` 等真正非法的记录仍按上表报错。
+
 **单层拉取预算与准入（Phase 2 Task 6/9 增补，2026-09-18）**
 
 原 viz lease 记账（每逻辑请求共享）与 TAP 流预算（每 HTTP 流独立、超限 `truncated=true`）合并为**一层**：同一逻辑流（详情流的全部 collector 分支）共享同一套记录/字节配额，超限即终止（error 帧语义），不再有部分数据形态。

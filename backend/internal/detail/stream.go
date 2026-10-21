@@ -87,6 +87,12 @@ func fanoutRecords(pipelines map[string]*ChartPipeline, plan *BranchPlan, record
 	points := make([]*RawPoint, 0, len(records))
 	raws := make([]map[string]any, 0, len(records))
 	for i := range records {
+		// 字段投影未命中任何请求路径时，ES 不返回 data 包裹（如 GPU 空闲文档
+		// 只有 data.process_data=[]、没有 data.summary.*）：该记录对图形没有贡献，
+		// 跳过而不是让整条流以 invalid_raw_record 中断。
+		if records[i].Data == nil {
+			continue
+		}
 		point, raw, err := RecordToRawPoint(&records[i])
 		if err != nil {
 			return err
