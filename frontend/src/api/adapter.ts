@@ -42,6 +42,8 @@ function httpToLegacy(httpStatus: number): string {
   if (httpStatus === 403) return '403'
   if (httpStatus === 400) return '400'
   if (httpStatus === 404) return 'J01'
+  // 网关/依赖不可用保留原状态，避免被统一显示成泛化的「服务器错误」。
+  if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) return String(httpStatus)
   return '500'
 }
 

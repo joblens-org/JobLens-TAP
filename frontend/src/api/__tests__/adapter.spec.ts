@@ -67,4 +67,16 @@ describe('normalizeError', () => {
   it('http status without error body → legacy status from http code', () => {
     expect(normalizeError(500, null).status).toBe('500')
   })
+
+  it('preserves 503 unready so the UI can show a service-unavailable message', () => {
+    const out = normalizeError(503, { status: 'unready' })
+    expect(out.status).toBe('503')
+    expect(out.msg).toBe('')
+    expect(out.data).toBeNull()
+  })
+
+  it('preserves 502/504 gateway statuses instead of collapsing them into 500', () => {
+    expect(normalizeError(502, null).status).toBe('502')
+    expect(normalizeError(504, null).status).toBe('504')
+  })
 })

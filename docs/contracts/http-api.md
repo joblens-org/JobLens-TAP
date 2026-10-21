@@ -145,6 +145,7 @@
 - `status ∈ {"200","S00",PluginStatus.SUCCESS}` → `ok(data)`；msg 丢弃（或映射 meta.message，未验证）。
 - `status` 为其他业务码（J05/J06/…） → `biz(data, code=status)`。
 - `status ∈ {"400","403","404","500"}` → `err(code, msg)` + 对应 HTTP 状态码；data 丢弃。
+- `status ∈ {"502","503","504"}` 保留原状态码，不折叠为 `500`；前端据此显示“服务暂不可用”的全局提示与重试入口。
 - 反向（diftest 比对时）：新 `meta.code` ⇔ 旧 `status`；新 `error.message` ⇔ 旧 `msg`。
 
 ## 3. 业务分支码表（PluginStatus 全量，api/status.py:7-43）

@@ -16,6 +16,7 @@ import type { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosRespon
 import { normalizeSuccess, normalizeError } from './adapter'
 import { getApiBaseUrl } from './runtimeConfig'
 import { getCsrfToken } from './auth'
+import { markServiceAvailable, markServiceUnavailable } from '../composables/useServiceAvailability'
 
 type CsrfRequestConfig = InternalAxiosRequestConfig & {
   _csrfRetried?: boolean
@@ -115,12 +116,28 @@ apiClient.interceptors.request.use(
 
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
+    // 业务级依赖故障（J07）与 HTTP 5xx 一样，需要在页面顶部给出持续提示。
+    const appStatus = (response.data as Record<string, unknown> | null)?.status
+    if (appStatus === 'J07') {
+      markServiceUnavailable(response.config.url ?? '', 'business')
+    } else {
+      markServiceAvailable(response.config.url ?? '')
+    }
     // D6 迁移：把成功响应体归一成旧 envelope，下游消费者无感
     response.data = normalizeSuccess(response.data)
     return response
   },
   (error: AxiosError) => {
     const httpStatus = error.response?.status
+    const requestPath = error.config?.url ?? ''
+
+    // 网关/后端不可达或依赖暂不可用：记录全局提示。取消请求不算故障。
+    if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) {
+      markServiceUnavailable(requestPath, 'http', httpStatus)
+    } else if (!error.response && error.code !== 'ERR_CANCELED') {
+      markServiceUnavailable(requestPath, 'network')
+    }
+
     // 401 保持：清用户态 + 重定向登录（不归一）
     if (httpStatus === 401 && !isRedirecting) {
       isRedirecting = true
