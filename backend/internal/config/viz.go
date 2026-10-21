@@ -87,6 +87,13 @@ type VizConfig struct {
 	JobQueryCacheTTL   int `env:"JOBLENS_JOB_QUERY_CACHE_TTL" envDefault:"20"`
 	VisibilityCacheTTL int `env:"JOBLENS_VISIBILITY_CACHE_TTL" envDefault:"30"`
 
+	// ---- 就绪探针（/ready）----
+	// 超时限制单次依赖检查总时长；缓存避免高频探针放大上游故障。
+	ReadyTimeoutSeconds  int `env:"JOBLENS_READY_TIMEOUT" envDefault:"3"`
+	ReadyCacheTTLSeconds int `env:"JOBLENS_READY_CACHE_TTL" envDefault:"5"`
+	ReadyTimeout         time.Duration
+	ReadyCacheTTL        time.Duration
+
 	// ---- 详情流单层预算与准入（对应 legacy tap/stream_config.py StreamSettings，JOBLENS_STREAM_*）----
 	// 单层语义：同一逻辑流的所有分支共享记录/字节配额（原 viz lease + TAP 流预算两层合并为一层）；
 	// 超限报 logical_request_budget（error 帧）；准入拒绝报 AdmissionError（HTTP 429）。
@@ -121,6 +128,14 @@ func (v *VizConfig) Normalize() {
 	// 秒 → Duration（legacy 环境变量单位为纯秒数）
 	v.SessionTTL = time.Duration(v.SessionTTLSeconds) * time.Second
 	v.OIDCTimeout = time.Duration(v.OIDCTimeoutSeconds) * time.Second
+	v.ReadyTimeout = time.Duration(v.ReadyTimeoutSeconds) * time.Second
+	v.ReadyCacheTTL = time.Duration(v.ReadyCacheTTLSeconds) * time.Second
+	if v.ReadyTimeout <= 0 {
+		v.ReadyTimeout = 3 * time.Second
+	}
+	if v.ReadyCacheTTL < 0 {
+		v.ReadyCacheTTL = 0
+	}
 
 	// legacy get_public_base_url：JOBLENS_PUBLIC_BASE_URL 空时回落 JOBLENS_FRONTEND_PUBLIC_BASE_URL
 	if v.PublicBaseURL == "" {

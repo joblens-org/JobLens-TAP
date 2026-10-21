@@ -247,7 +247,6 @@ func TestRemovedEndpointsGone(t *testing.T) {
 		method string
 		path   string
 	}{
-		{http.MethodGet, "/ready"},
 		{http.MethodGet, "/data/raw"},
 		{http.MethodGet, "/data/raw/stream"},
 		{http.MethodPost, "/data/raw/stream"},
@@ -262,7 +261,6 @@ func TestRemovedEndpointsGone(t *testing.T) {
 		{http.MethodGet, "/api/v2/share/x/stream"},
 		{http.MethodGet, "/api/v2/share/x/availability"},
 		{http.MethodGet, "/api/v2/docs/data-intro"},
-		{http.MethodGet, "/api/v2/joblens/ready"},
 		{http.MethodGet, "/api/v2/joblens/es_health"},
 		{http.MethodPost, "/api/v2/joblens/share"},
 		{http.MethodPost, "/api/v2/agent/x/share"},
@@ -273,6 +271,33 @@ func TestRemovedEndpointsGone(t *testing.T) {
 		rec := doRequest(t, handles.Router, tc.method, tc.path, "")
 		if rec.Code != http.StatusNotFound || rec.Body.String() != ginNoRouteBody {
 			t.Errorf("%s %s 仍注册：status=%d body=%q", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestReadyEndpointRegistered 就绪探针必须注册，且响应不泄露具体依赖。
+func TestReadyEndpointRegistered(t *testing.T) {
+	mgmt := fakeManagementAPI(t)
+	cfg := testConfig(t, mgmt.URL, "dev")
+	// 假管理 API 对 /services 返回 404 → registry 检查失败，探针应为 503。
+	cfg.Viz.RegistryServicesURL = mgmt.URL + "/services"
+
+	handles, err := assemble(cfg)
+	if err != nil {
+		t.Fatalf("assemble: %v", err)
+	}
+	defer func() { _ = handles.Close() }()
+
+	for _, path := range []string{"/ready", "/api/v2/joblens/ready"} {
+		rec := doRequest(t, handles.Router, http.MethodGet, path, "")
+		if rec.Code == http.StatusNotFound {
+			t.Fatalf("%s 未注册", path)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s status=%d body=%q", path, rec.Code, rec.Body.String())
+		}
+		if body := rec.Body.String(); body != `{"status":"unready"}` {
+			t.Fatalf("%s 响应泄露依赖细节: %s", path, body)
 		}
 	}
 }

@@ -18,7 +18,8 @@
 //   - monitor_record：200 "Success!" / 200 "Job has been record" / 500；
 //   - is_recorded：200 / J06 "无记录" / 500；
 //   - user_records：200 / 400（空用户名）/ 500；
-//   - job_is_exist：200 / J05 "已停止但有记录" / J01 "不存在" / 400 / 500。
+//   - job_is_exist：200 / J05 "已停止但有记录" / J01 "确认不存在" /
+//     J07 "调度器暂不可用" / 400 / 500。
 //
 // 认证：与 legacy 一致，为前端 cookie 面端点——由 T9 中间件统一 401，端点自身
 // 保留旧端点的会话语义；新增写端点校验 CSRF 与记录属主。
@@ -27,6 +28,7 @@ package vizapi
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -44,11 +46,12 @@ import (
 
 // PluginStatus 子集（对照 legacy/backend/api/status.py）：仅取本文件用到的分支码。
 const (
-	pluginSuccess        = "200"
-	pluginInternalError  = "500"
-	pluginStopButRecord  = "J05" // STOP_BUT_RECORDED：作业已停止但有记录
-	pluginJobNotExist    = "J01" // JOB_NOT_EXIST：调度器无此作业且无记录
-	pluginNoRecordForJob = "J06" // NO_RECORD_FOR_JOB：无监控记录
+	pluginSuccess             = "200"
+	pluginInternalError       = "500"
+	pluginUpstreamUnavailable = "J07" // SCHEDULER_UNAVAILABLE：上游查询失败，结果未知（可重试）
+	pluginStopButRecord       = "J05" // STOP_BUT_RECORDED：作业已停止但有记录
+	pluginJobNotExist         = "J01" // JOB_NOT_EXIST：调度器无此作业且无记录
+	pluginNoRecordForJob      = "J06" // NO_RECORD_FOR_JOB：无监控记录
 )
 
 // RecordDeps 监控记录路由依赖（T11 装配用）。
@@ -145,7 +148,7 @@ func (h *recordHandler) monitorRecord(c *gin.Context) {
 
 	result, err := h.addMonitorRecord(c, username, isAdmin, body)
 	if err != nil {
-		if errors.Is(err, jobs.ErrJobNotVisible) {
+		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 			writeLegacyRecord(c, "403", "job is not visible", nil)
 			return
 		}
@@ -311,12 +314,32 @@ func (h *recordHandler) jobIsExist(c *gin.Context) {
 	}
 
 	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groupsList, IsAdmin: isAdmin})
-	if errors.Is(err, jobs.ErrJobNotVisible) {
+	switch {
+	case errors.Is(err, jobs.ErrJobNotVisible):
+		// 只有所有 tag 都确认查不到、且没有可信 grant 时才走到这里。
 		writeLegacyRecord(c, pluginJobNotExist, fmt.Sprintf("The user %s does not have a job named %s", username, jobID), nil)
 		return
-	}
-	if err != nil {
-		writeLegacyRecord(c, pluginInternalError, "Failed to get user job: "+err.Error(), nil)
+	case errors.Is(err, jobs.ErrSchedulerUnavailable):
+		// 上游失败不能伪装成 J01；详细原因只进服务端日志，响应只给可重试提示。
+		slog.Warn("job existence check unavailable",
+			"cluster", clusterName, "job_id", jobID, "user", username, "error", err)
+		writeLegacyRecord(c, pluginUpstreamUnavailable, "Scheduler temporarily unavailable, please retry", nil)
+		return
+	case errors.Is(err, jobs.ErrNoSchedulerTags):
+		// 没有可查询的 tag 属于配置/路由问题，不是“作业不存在”，也不承诺可重试。
+		slog.Warn("job existence check has no scheduler tags",
+			"cluster", clusterName, "job_id", jobID, "user", username, "error", err)
+		writeLegacyRecord(c, pluginInternalError, "Failed to get user job", nil)
+		return
+	case errors.Is(err, jobs.ErrInvalidJobEvidence):
+		slog.Warn("job existence check rejected invalid scheduler evidence",
+			"cluster", clusterName, "job_id", jobID, "user", username, "error", err)
+		writeLegacyRecord(c, pluginInternalError, "Failed to verify job, please retry", nil)
+		return
+	case err != nil:
+		slog.Error("job existence check failed",
+			"cluster", clusterName, "job_id", jobID, "user", username, "error", err)
+		writeLegacyRecord(c, pluginInternalError, "Failed to get user job", nil)
 		return
 	}
 	if scope.Historical() {

@@ -14,12 +14,14 @@
 | 1 | GET | `/health` | 免认证 | 统一健康探针（响应 `{"status":"healthy"}`，不含 ES/版本信息） |
 | 2 | GET | `/api/v2/joblens/health` | 免认证 | 前端同源入口，与 #1 同一 handler |
 | 3 | GET | `/data/timeseries` | **Bearer 访问令牌 + IP 白名单** | 时序聚合（供授权数据面板；仅单集群） |
+| 4 | GET | `/ready` | 免认证 | 依赖就绪探针（管理 API/registry/调度器/SQLite）；失败详情只写日志 |
+| 5 | GET | `/api/v2/joblens/ready` | 免认证 | 前端同源入口，与 #4 同一 handler |
 
 **认证失败语义**：无/非法/过期令牌 → `401 {"code":401,"message":"missing or invalid access token"}`；
 IP 不在白名单 → `403 {"code":403,"message":"ip not allowed"}`（白名单由
 `TAP_TIMESERIES_ALLOWED_CIDRS` 配置，空 = 不限制；可信代理链由 `TAP_TRUSTED_PROXIES` 配置）。
 
-**已删除端点（v2 不再提供）**：`/ready`、`/data/raw`、`/data/raw/stream`(GET/POST)、
+**已删除端点（v2 不再提供）**：`/data/raw`、`/data/raw/stream`(GET/POST)、
 `/data/timeseries/stream`、`/data/summary`、`/data/check-job`、`/collect`、`/collect/direct`、
 `/schema`、`/skill`。触发采集与原始数据读取改经访问令牌面（见 `agent-api.md`）。
 

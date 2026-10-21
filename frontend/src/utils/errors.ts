@@ -38,6 +38,7 @@ export const JOBLENS_STATUS_MESSAGES: Record<string, string> = {
   J04: 'The monitoring worker node is currently unavailable.',
   J05: 'The job has stopped, but its monitoring record is still available.',
   J06: 'No monitoring record found for this job.',
+  J07: 'The scheduler is temporarily unavailable. Please try again shortly.',
 }
 
 // ============================================================

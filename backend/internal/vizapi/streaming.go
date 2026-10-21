@@ -230,7 +230,8 @@ func (h *streamHandler) handle(c *gin.Context) {
 		owner = *body.TargetUsername
 	}
 	scope, verr := h.deps.Jobs.AuthorizeJob(reqCtx, jobs.JobAccessRequest{ClusterName: *body.ClusterName, Username: owner, JobID: *body.JobID, Groups: groups, IsAdmin: user.IsAdmin})
-	if errors.Is(verr, jobs.ErrJobNotVisible) {
+	if errors.Is(verr, jobs.ErrJobNotVisible) || errors.Is(verr, jobs.ErrNoSchedulerTags) {
+		// 空 tag 是既有的 403 “no authorized cluster tags” 语义，保持契约不变。
 		writeStreamPreStartError(c, http.StatusForbidden, "job is not visible")
 		return
 	}

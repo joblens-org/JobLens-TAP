@@ -199,7 +199,7 @@ func (h *agentHandler) collect(c *gin.Context) {
 	groups := share.ParseUserGroups(row.UserGroups)
 	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: job.ClusterName, Username: row.Username, JobID: job.JobID, Groups: groups, LiveOnly: true, IsAdmin: row.IsAdmin})
 	if err != nil {
-		if errors.Is(err, jobs.ErrJobNotVisible) {
+		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 			abortDetail(c, http.StatusForbidden, "job is not visible")
 		} else {
 			slog.Error("agent collect authorization failed",

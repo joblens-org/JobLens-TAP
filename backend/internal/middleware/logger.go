@@ -10,6 +10,13 @@ import (
 // Logger 请求日志中间件
 func Logger() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 就绪探针失败时会持续 503；详细原因由 ReadyHandler 按状态变化记录，
+		// 这里跳过逐请求日志，避免探针刷屏。
+		if path := c.Request.URL.Path; path == "/ready" || path == "/api/v2/joblens/ready" {
+			c.Next()
+			return
+		}
+
 		start := time.Now()
 		path := c.Request.URL.Path
 		raw := c.Request.URL.RawQuery

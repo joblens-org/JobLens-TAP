@@ -53,6 +53,14 @@ func Open(path string) (*Store, error) {
 // Close 关闭底层连接池。
 func (s *Store) Close() error { return s.db.Close() }
 
+// Ping 检查 SQLite 连接可用（就绪探针使用）。
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("store not initialized")
+	}
+	return s.db.PingContext(ctx)
+}
+
 // migrate 应用 schema 并对旧库补迁移列。
 // 顺序对照 Python「建表 → 迁移列 → 建索引」：先迁移列（表不存在则跳过，
 // 由 schema.sql 建全量列），再执行 schema.sql（旧表 CREATE IF NOT EXISTS 为

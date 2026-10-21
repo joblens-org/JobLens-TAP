@@ -242,6 +242,13 @@ func VizRequestLogWith(opts VizLogOptions) gin.HandlerFunc {
 		sensitiveKeys = sensitiveLogKeys
 	}
 	return func(c *gin.Context) {
+		// 就绪探针失败时会持续返回 503；详细原因由 ReadyHandler 按状态变化记录，
+		// 这里跳过逐请求日志，避免高频探针刷屏。
+		if path := c.Request.URL.Path; path == "/ready" || path == "/api/v2/joblens/ready" {
+			c.Next()
+			return
+		}
+
 		start := time.Now()
 
 		// x-request-id：非空复用（原样透传），否则生成；始终回写响应头。

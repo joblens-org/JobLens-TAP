@@ -213,9 +213,10 @@ func assemble(cfg *config.Config) (*appHandles, error) {
 // 前端面（T2–T7）+ Auth 路由（T9）+ 访问令牌面（T8）。
 //
 // 公网发布收敛（2026-09-19，设计文档 docs/superpowers/specs/）：
-//   - TAP 面删除 raw/summary/check-job/collect/schema/skill/ready 与全部流端点；
+//   - TAP 面删除 raw/summary/check-job/collect/schema/skill 与全部流端点；
 //   - /data/timeseries 挂 TAPAuth（Bearer 访问令牌 + IP 白名单，未授权不裸奔）；
 //   - health 双入口（/health 与 /api/v2/joblens/health）共用同一实现；
+//   - ready 为依赖就绪探针：只返回 ready/unready，失败详情仅进日志；
 //   - AuthMiddleware 为 fail-closed（豁免表见 vizapi.isExemptPath）。
 func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *repository.ClientManager, st *store.Store, authSt *auth.Store, adminClosers ...*func()) (*gin.Engine, error) {
 	corsOrigins, err := vizapi.CORSAllowedOriginsFromEnv()
@@ -233,6 +234,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 
 	querySvc := service.NewQueryService(cfg, esMgr, clusterMgr)
 	healthHandler := handler.NewHealthHandler(esMgr, Version, GitCommit, BuildTime)
+	readyHandler := handler.NewReadyHandler(cfg, st)
 	timeseriesHandler := handler.NewTimeSeriesHandler(esMgr, querySvc)
 
 	// 创建路由（TAP 中间件链顺序不可变更）
@@ -251,6 +253,8 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 
 	// 健康检查（双入口共用同一实现，响应不含 ES/版本信息）
 	r.GET("/health", healthHandler.Health)
+	// 就绪探针：检查依赖可用性；失败详情只写日志，响应只含 ready/unready。
+	r.GET("/ready", readyHandler.Ready)
 
 	// TAP 数据面：收敛后仅保留 timeseries（供授权数据面板；Bearer + IP 白名单）
 	api := r.Group("/data")
@@ -266,6 +270,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	jobsSvc := jobs.NewService(cfg, clusterMgr, st)
 	apiV2 := r.Group("/api/v2")
 	apiV2.GET("/joblens/health", healthHandler.Health)
+	apiV2.GET("/joblens/ready", readyHandler.Ready)
 	vizapi.RegisterStreamRoutes(apiV2, vizapi.StreamDeps{
 		Config:  cfg,
 		Store:   st,

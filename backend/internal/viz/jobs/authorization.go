@@ -52,10 +52,17 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 	}
 	slices.Sort(tags)
 	tags = slices.Compact(tags)
+	if len(tags) == 0 {
+		// 没有可查询的 tag 是配置/元数据问题，不能返回 J01 误导成“作业不存在”。
+		return nil, fmt.Errorf("%w: cluster %q", ErrNoSchedulerTags, name)
+	}
 	if rc.Type == "slurm" && s.vizConfig().SlurmBackend == "restd" && !s.slurmSourceBound(name, tags) {
 		return nil, ErrJobNotVisible
 	}
 	scope := &AuthorizedJobScope{username: req.Username, jobID: req.JobID, cluster: ResolvedCluster{Name: name, DisplayName: rc.DisplayName, Type: rc.Type}, bounds: make(map[string]JobTimeBounds), historical: true}
+	// lookupErrs 记录失败的 tag：管理员路径允许个别 schedd 下线时继续尝试其它 tag，
+	// 但只要最终没有命中任何作业/grant，就不能断言“作业不存在”（那会变成 J01）。
+	lookupErrs := make([]error, 0, len(tags))
 	for _, tag := range tags {
 		key := store.JobGrantKey{ClusterName: name, Tag: tag, JobID: req.JobID}
 		observed := s.now().UTC()
@@ -67,9 +74,10 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			if req.IsAdmin {
 				slog.Warn("admin authorization skipped unreachable tag",
 					"cluster", name, "tag", tag, "job_id", req.JobID, "error", err)
+				lookupErrs = append(lookupErrs, fmt.Errorf("tag %q: %w", tag, err))
 				continue
 			}
-			return nil, fmt.Errorf("authorize job tag %q: %w", tag, err)
+			return nil, fmt.Errorf("%w: authorize job tag %q: %w", ErrSchedulerUnavailable, tag, err)
 		}
 		var grant *store.JobOwnershipGrant
 		if job != nil {
@@ -77,8 +85,12 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				continue
 			}
 			submitted, err := parseJobTime(job.QueueTime)
-			if err != nil || submitted.After(observed) {
-				return nil, ErrJobNotVisible
+			if err != nil {
+				return nil, fmt.Errorf("%w: job %s has invalid queue time %q: %v", ErrInvalidJobEvidence, req.JobID, job.QueueTime, err)
+			}
+			if submitted.After(observed) {
+				// 调度器时间明显超前（时钟漂移/脏数据）属于证据异常，不是“不可见”。
+				return nil, fmt.Errorf("%w: job %s queue time %s is after now %s", ErrInvalidJobEvidence, req.JobID, submitted, observed)
 			}
 			grant = &store.JobOwnershipGrant{JobGrantKey: key, Owner: job.Owner, SubmittedAt: submitted, VerifiedUntil: observed}
 			if s.store != nil {
@@ -155,6 +167,11 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 		scope.bounds[tag] = JobTimeBounds{SubmittedAt: grant.SubmittedAt, VerifiedUntil: grant.VerifiedUntil}
 	}
 	if len(scope.tags) == 0 {
+		if len(lookupErrs) > 0 {
+			// 只要有一个 tag 没查成，就无法确认作业不存在；返回上游异常，
+			// 由端点映射为可重试状态（J07），绝不返回 J01。
+			return nil, fmt.Errorf("%w: %d of %d tags failed: %w", ErrSchedulerUnavailable, len(lookupErrs), len(tags), errors.Join(lookupErrs...))
+		}
 		return nil, ErrJobNotVisible
 	}
 	return scope, nil

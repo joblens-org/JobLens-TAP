@@ -6,6 +6,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,17 +131,31 @@ func TestJobExistsAcrossTagsOrSemantics(t *testing.T) {
 	}
 }
 
-func TestJobExistsAcrossTagsAllFailReturnsFalse(t *testing.T) {
+func TestJobExistsAcrossTagsAllFailReturnsUnavailable(t *testing.T) {
 	srv, _ := condorTestServer(t, "s1")
 	viz := &config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}
 	rc := condorRC([]string{"s1"})
 
 	exists, err := jobExistsAcrossTags(context.Background(), viz, rc, "alice", "1.0", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if exists {
-		t.Fatal("全部失败应视为不存在")
+		t.Fatal("全部失败不能报告为存在")
+	}
+	if !errors.Is(err, ErrSchedulerUnavailable) {
+		t.Fatalf("全部失败应返回上游异常，got=%v", err)
+	}
+}
+
+func TestFindJobsAcrossTagsAllFailReturnsUnavailable(t *testing.T) {
+	srv, _ := condorTestServer(t, "s1")
+	viz := &config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}
+	rc := condorRC([]string{"s1"})
+
+	jobs, err := findJobsAcrossTags(context.Background(), viz, rc, "alice", "1.0", nil)
+	if len(jobs) != 0 {
+		t.Fatalf("全部失败不应返回作业：%v", jobs)
+	}
+	if !errors.Is(err, ErrSchedulerUnavailable) {
+		t.Fatalf("全部失败应返回上游异常，got=%v", err)
 	}
 }
 

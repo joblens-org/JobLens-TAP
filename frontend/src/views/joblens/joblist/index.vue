@@ -85,6 +85,16 @@
       </div>
     </section>
 
+    <!-- 调度器部分不可用时，列表可能不完整：显式提示而不是静默空列表 -->
+    <el-alert
+      v-if="partialWarning"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="partial-warning"
+      title="Some scheduler data sources are currently unavailable; the job list may be incomplete."
+    />
+
     <!-- 高级筛选栏（可折叠） -->
     <section class="advanced-filter-bar" aria-label="Advanced job filters">
       <div class="advanced-filter-toggle" @click="advancedFilterOpen = !advancedFilterOpen">
@@ -349,6 +359,8 @@ const targetUsername = ref('')
 
 /** 当前页作业列表（后端服务端分页返回） */
 const currentPageJobs = ref<any[]>([])
+/** 是否有调度器数据源不可用（后端 partial=true），此时列表可能不完整 */
+const partialWarning = ref(false)
 /** 筛选后的作业总数（后端返回） */
 const totalJobs = ref(0)
 /** 当前页码 */
@@ -692,8 +704,9 @@ async function fetchData(silent = false, forceRefresh = false) {
     }
     loadError.value = false
 
-    // 后端返回格式: { joblist: [], total: number, stats: {...} }
+    // 后端返回格式: { joblist: [], total: number, stats: {...}, partial?: boolean }
     currentPageJobs.value = Array.isArray(res.joblist) ? res.joblist : []
+    partialWarning.value = res.partial === true
     totalJobs.value = typeof res.total === 'number' ? res.total : 0
     if (res.stats) {
       stats.value = {
@@ -710,6 +723,7 @@ async function fetchData(silent = false, forceRefresh = false) {
     if (!silent) {
       fullscreenLoading.value = false
     }
+    partialWarning.value = false
     loadError.value = true
     showError(error, 'Failed to fetch job list')
   }
@@ -1079,6 +1093,12 @@ async function fetchPageJobStatus(pageData: any[]) {
   padding-bottom: var(--spacing-md);
   border-bottom: 1px solid var(--border-color-light);
   flex-shrink: 0;
+}
+
+/* 调度器部分不可用时的提示条 */
+.partial-warning {
+  flex-shrink: 0;
+  margin-bottom: var(--spacing-md);
 }
 
 /* ---- 高级筛选栏 ----

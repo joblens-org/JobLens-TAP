@@ -34,14 +34,24 @@ func TestAuthorizeJobBobCannotEraseAliceHistory(t *testing.T) {
 }
 
 func TestAuthorizeJobInvalidEvidencePreservesGrant(t *testing.T) {
-	for _, invalid := range []*scheduler.Job{{JobID: "other", Owner: "alice"}, {JobID: "1.0", Owner: "alice"}, {JobID: "1.0", QueueTime: "2026-09-20T10:00:00Z"}} {
+	cases := []struct {
+		job  *scheduler.Job
+		want error
+	}{
+		// jobId 不一致 / 缺失 owner：明确不属于该作业 → 不可见。
+		{&scheduler.Job{JobID: "other", Owner: "alice"}, ErrJobNotVisible},
+		{&scheduler.Job{JobID: "1.0", QueueTime: "2026-09-20T10:00:00Z"}, ErrJobNotVisible},
+		// 缺少提交时间：证据异常，不能掩盖成“作业不存在”。
+		{&scheduler.Job{JobID: "1.0", Owner: "alice"}, ErrInvalidJobEvidence},
+	}
+	for _, c := range cases {
 		svc, req, live := authorizationFixture(t)
 		if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
 			t.Fatal(err)
 		}
-		live["a"] = invalid
-		if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
-			t.Fatalf("invalid err=%v", err)
+		live["a"] = c.job
+		if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, c.want) {
+			t.Fatalf("job=%+v err=%v want=%v", c.job, err, c.want)
 		}
 		delete(live, "a")
 		if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {

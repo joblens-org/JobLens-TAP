@@ -198,7 +198,7 @@ func TestJobVisiblePositiveResultCannotBecomeStaleGrant(t *testing.T) {
 	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		atomic.AddInt32(&calls, 1)
 		if calls > 1 {
-			return &scheduler.Job{JobID: "1.0", Owner: "bob"}, nil
+			return &scheduler.Job{JobID: "1.0", Owner: "bob", QueueTime: "2026-01-01T00:00:00Z"}, nil
 		}
 		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: "2026-01-01T00:00:00Z"}, nil
 	}

@@ -250,12 +250,13 @@ func isAdminAuthPath(path string) bool {
 
 // isExemptPath 是公网 fail-closed 认证的豁免表（不在表内一律要求有效会话）。
 //   - /health 与 /api/v2/joblens/health：统一健康探针（监控面板与前端双入口）；
+//   - /ready 与 /api/v2/joblens/ready：依赖就绪探针（只返回 ready/unready）；
 //   - /data/：TAP 数据面，由 TAPAuth（Bearer 访问令牌 + IP 白名单）自行鉴权；
 //   - /auth/：认证面，登录流程与 session/CSRF 逻辑均由面内处理；
 //   - /api/v2/agent/：访问令牌面，由路径 token 校验处理。
 func isExemptPath(path string) bool {
 	switch path {
-	case "/health", "/api/v2/joblens/health":
+	case "/health", "/api/v2/joblens/health", "/ready", "/api/v2/joblens/ready":
 		return true
 	}
 	for _, prefix := range []string{"/data/", "/auth/", "/api/v2/agent/"} {

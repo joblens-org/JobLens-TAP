@@ -88,6 +88,8 @@ func TestAuthMiddlewareFailClosedExemptsOnlyPublicPaths(t *testing.T) {
 	stub := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	env.engine.GET("/health", stub)
 	env.engine.GET("/api/v2/joblens/health", stub)
+	env.engine.GET("/ready", stub)
+	env.engine.GET("/api/v2/joblens/ready", stub)
 	env.engine.GET("/api/v2/agent/:token/guide", stub)
 	env.engine.POST("/api/v2/joblens/job_monitor_data/stream", stub)
 	env.engine.GET("/api/v2/joblens/query_clusters", stub)
@@ -97,6 +99,8 @@ func TestAuthMiddlewareFailClosedExemptsOnlyPublicPaths(t *testing.T) {
 	exempt := []struct{ method, path string }{
 		{http.MethodGet, "/health"},
 		{http.MethodGet, "/api/v2/joblens/health"},
+		{http.MethodGet, "/ready"},
+		{http.MethodGet, "/api/v2/joblens/ready"},
 		{http.MethodGet, "/api/v2/agent/tok/guide"},
 		{http.MethodGet, "/auth/mode"},
 	}

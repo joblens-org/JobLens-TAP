@@ -11,6 +11,12 @@ import (
 var ErrJobNotVisible = errors.New("job not visible")
 var ErrInvalidJobWindow = errors.New("invalid authorized job window")
 
+// 上游/配置异常与「作业不存在」必须区分：前者不能返回 J01，否则依赖故障会被
+// 伪装成合法的“作业已删除”，前端也无法提示重试。
+var ErrSchedulerUnavailable = errors.New("scheduler temporarily unavailable")
+var ErrNoSchedulerTags = errors.New("no scheduler tags configured")
+var ErrInvalidJobEvidence = errors.New("invalid scheduler job evidence")
+
 type JobAccessRequest struct {
 	ClusterName string
 	Username    string

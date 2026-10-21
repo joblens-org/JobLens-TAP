@@ -28,7 +28,7 @@ func (h *agentHandler) requireJobVisible(c *gin.Context) {
 	}
 	groups := share.ParseUserGroups(row.UserGroups)
 	scope, err := h.jobs.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: c.Param("cluster"), Username: row.Username, JobID: c.Param("job"), Groups: groups, IsAdmin: row.IsAdmin})
-	if errors.Is(err, jobs.ErrJobNotVisible) {
+	if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 		abortDetail(c, http.StatusForbidden, "job is not visible")
 		return
 	}

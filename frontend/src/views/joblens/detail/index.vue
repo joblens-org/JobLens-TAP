@@ -23,11 +23,11 @@
     />
 
     <!-- 详情页只读渲染:JobInfoPanel + 多标签看板 -->
-    <JobInfoPanel v-if="!invalidJob && !loadError" :jobInfo="jobInfo" />
+    <JobInfoPanel v-if="!invalidJob && !jobNotFound && !loadError" :jobInfo="jobInfo" />
 
     <!-- 多标签看板:遍历 dashboardConfig.tabs,每个 tab 渲染自己的 DashboardView -->
     <el-tabs
-      v-if="!invalidJob && !loadError"
+      v-if="!invalidJob && !jobNotFound && !loadError"
       v-model="activeTabId"
       type="border-card"
       class="detail-tabs"
@@ -43,16 +43,24 @@
       </el-tab-pane>
     </el-tabs>
 
-    <!-- 非法作业 ID 空状态 -->
-    <div v-if="invalidJob && !loadError" class="invalid-job-container">
+    <!-- 非法作业 ID 空状态（仅 URL 中的 jobid 格式非法） -->
+    <div v-if="invalidJob && !jobNotFound && !loadError" class="invalid-job-container">
       <el-empty description="Invalid job ID. Please open the detail page from the job list.">
         <el-button type="primary" @click="goBackToList">Back to Job List</el-button>
       </el-empty>
     </div>
 
-    <!-- 数据加载失败状态:提供重试入口,避免白屏 -->
+    <!-- 作业不存在或不可见（J01）：保留后端 msg，不再误报为非法 ID -->
+    <div v-if="jobNotFound && !loadError" class="invalid-job-container">
+      <el-empty :description="notFoundMessage">
+        <el-button type="primary" @click="goBackToList">Back to Job List</el-button>
+        <el-button @click="retryLoad">Retry</el-button>
+      </el-empty>
+    </div>
+
+    <!-- 数据加载失败状态（J07/500/未知）:提供重试入口,避免白屏 -->
     <div v-if="loadError" class="invalid-job-container">
-      <el-empty description="Failed to load job data. Please check the network or backend service.">
+      <el-empty :description="loadErrorMessage">
         <el-button type="primary" @click="retryLoad">Retry</el-button>
       </el-empty>
     </div>
@@ -94,7 +102,7 @@ import {
 } from '@/domain/datetime'
 import { useClock } from './composables/useClock'
 import { useDashboardConfig } from './composables/useDashboardConfig'
-import { showError, showBusinessError } from '@/utils/errors'
+import { showError, showBusinessError, extractErrorMessage, getFriendlyStatusMessage } from '@/utils/errors'
 import { createIntervalGate } from '@/utils/intervalGate'
 import { useDetailStream } from './composables/useDetailStream'
 import { useAuth } from '@/composables/useAuth'
@@ -134,10 +142,14 @@ const autoCollectTriggered = ref(false)
 /** 分享弹窗可见性 */
 const shareDialogVisible = ref(false)
 
-/** 非法作业 ID（无 jobid 或校验失败），展示空状态而非空白页 */
+/** 非法作业 ID（仅 URL 中 jobid 格式非法），展示空状态而非空白页 */
 const invalidJob = ref(false)
-/** 数据加载失败标记：与 invalidJob 区分，展示错误空态与重试按钮 */
+/** 作业确认不存在/不可见（J01），与格式非法、加载失败分开提示 */
+const jobNotFound = ref(false)
+const notFoundMessage = ref('Job not found or no longer visible.')
+/** 数据加载失败标记（J07/500/网络异常），展示错误空态与重试按钮 */
 const loadError = ref(false)
+const loadErrorMessage = ref('Failed to load job data. Please check the network or backend service.')
 
 // 作业信息
 const jobInfo = reactive<JobInfo>({
@@ -424,6 +436,12 @@ async function ensureCollection(): Promise<void> {
 }
 
 async function loadJobData() {
+  invalidJob.value = false
+  jobNotFound.value = false
+  loadError.value = false
+  notFoundMessage.value = 'Job not found or no longer visible.'
+  loadErrorMessage.value = 'Failed to load job data. Please check the network or backend service.'
+
   if (!/^\d+(\.\d+)?$/.test(jobId)) {
     invalidJob.value = true
     return
@@ -439,7 +457,6 @@ async function loadJobData() {
   }
 
   fullscreenLoading.value = true
-  loadError.value = false
   try {
     const res: any = await jobIsExist(data)
     fullscreenLoading.value = false
@@ -448,9 +465,10 @@ async function loadJobData() {
       // 兼容 data 为数组（新版）或对象（旧版）两种格式
       const jobDetail = Array.isArray(res.data) ? res.data[0] : res.data
       applyJobInfo(jobDetail)
-      // jobDetail 缺失或没有有效 jobId：按非法作业展示空状态，而非崩溃
+      // jobDetail 缺失或没有有效 jobId：这是数据异常，不应误报为“非法 jobid”。
       if (!jobInfo.jobId) {
-        invalidJob.value = true
+        loadError.value = true
+        loadErrorMessage.value = 'Job data was incomplete. Please retry.'
         return
       }
       initialize(parseServerTime(jobInfo.startTime)?.getTime())
@@ -470,9 +488,10 @@ async function loadJobData() {
       startPolling()
     } else if (res.status === 'J05') {
       const record = res.data
-      // 防御：历史记录缺字段时按非法作业展示空状态
+      // 防御：历史记录缺字段时按数据异常处理，而不是误报为非法 jobid。
       if (!record || typeof record !== 'object' || !record.jobId) {
-        invalidJob.value = true
+        loadError.value = true
+        loadErrorMessage.value = 'Job record was incomplete. Please retry.'
         return
       }
       jobInfo.owner = record.owner || ''
@@ -488,12 +507,25 @@ async function loadJobData() {
         })
       }
       startPolling()
+    } else if (res.status === 'J01') {
+      // 后端确认作业不存在/不可见；保留后端 msg，避免误报为非法 ID。
+      jobNotFound.value = true
+      notFoundMessage.value = res.msg || 'Job not found or no longer visible.'
     } else {
-      // 后端返回无法识别的状态：没有可展示的数据，显示空状态引导返回
-      invalidJob.value = true
+      // J07（调度器暂不可用）/500/未知状态：可重试的加载失败，不是非法 ID。
+      loadError.value = true
+      loadErrorMessage.value = getFriendlyStatusMessage(
+        res.status,
+        res.msg,
+        'Failed to load job data. Please check the network or backend service.',
+      )
     }
   } catch (error) {
     fullscreenLoading.value = false
+    loadErrorMessage.value = extractErrorMessage(
+      error,
+      'Failed to load job data. Please check the network or backend service.',
+    )
     loadError.value = true
     jobInfo.jobId = jobId
     showError(error, 'Internet Error')
@@ -514,6 +546,7 @@ function openDebug() {
 function retryLoad() {
   loadError.value = false
   invalidJob.value = false
+  jobNotFound.value = false
   loadJobData()
 }
 

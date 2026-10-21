@@ -7,6 +7,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -82,9 +83,11 @@ func requirePool(viz *config.VizConfig, rc *ResolvedCluster, operation string) e
 }
 
 // scanResult 是单个 tag 的查询结果（jobs 与 error 二选一）。
+// err 保留上游原因，供调用方区分「确实不存在」与「没查成」。
 type scanResult struct {
 	jobs  []map[string]any
 	isErr bool
+	err   error
 }
 
 // queryUserJobsAcrossTags 对齐 *_by_cluster 的 get_user_jobs 编排：
@@ -98,7 +101,7 @@ func queryUserJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Res
 	results := runParallel(ctx, viz, rc, tags, func(ctx context.Context, provider scheduler.Provider, tag string) scanResult {
 		jobs, err := provider.GetUserJobs(ctx, scheduler.Query{Username: username, UserGroups: groups})
 		if err != nil {
-			return scanResult{isErr: true}
+			return scanResult{isErr: true, err: fmt.Errorf("tag %q: %w", tag, err)}
 		}
 		raws := make([]map[string]any, 0, len(jobs))
 		for _, job := range jobs {
@@ -112,6 +115,9 @@ func queryUserJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Res
 	for _, res := range results {
 		if res.isErr {
 			partial = true
+			if res.err != nil {
+				slog.Warn("job list tag query failed", "cluster", rc.Name, "user", username, "error", res.err)
+			}
 			continue
 		}
 		allJobs = append(allJobs, res.jobs...)
@@ -122,8 +128,9 @@ func queryUserJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Res
 	return allJobs, partial, nil
 }
 
-// jobExistsAcrossTags 对齐 *_by_cluster 的 job_is_exist 编排：OR 合并各 tag 结果，
-// 单 tag 失败按「不存在」处理（Python query_one except 返回 []）。
+// jobExistsAcrossTags 对齐 *_by_cluster 的 job_is_exist 编排：OR 合并各 tag 结果。
+// 任一 tag 命中即存在；若没有命中但有 tag 查询失败，则返回上游异常而不是 false——
+// false 会被端点解释成 J01「作业不存在」，从而掩盖依赖故障。
 func jobExistsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *ResolvedCluster, username, jobid string, groups []string) (bool, error) {
 	if err := requirePool(viz, rc, "job_is_exist"); err != nil {
 		return false, err
@@ -132,24 +139,31 @@ func jobExistsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Resolve
 	results := runParallel(ctx, viz, rc, tags, func(ctx context.Context, provider scheduler.Provider, tag string) scanResult {
 		exists, err := provider.JobExists(ctx, scheduler.Query{Username: username, JobID: jobid, UserGroups: groups})
 		if err != nil {
-			return scanResult{isErr: true}
+			return scanResult{isErr: true, err: fmt.Errorf("tag %q: %w", tag, err)}
 		}
 		if exists {
 			return scanResult{jobs: []map[string]any{{"exists": true}}}
 		}
 		return scanResult{}
 	})
+	var lookupErrs []error
 	for _, res := range results {
 		if !res.isErr && len(res.jobs) > 0 {
 			return true, nil
 		}
+		if res.err != nil {
+			lookupErrs = append(lookupErrs, res.err)
+		}
+	}
+	if len(lookupErrs) > 0 {
+		return false, fmt.Errorf("%w: %d of %d tags failed: %w", ErrSchedulerUnavailable, len(lookupErrs), len(tags), errors.Join(lookupErrs...))
 	}
 	return false, nil
 }
 
 // findJobsAcrossTags 对齐 job_service.job_exists 的 list[dict] 返回：跨 tag 并行取
-// 用户作业并按 jobId 精确匹配，返回命中条目（空结果表示作业不存在）。单 tag 失败
-// 按不存在处理（与 jobExistsAcrossTags 同一容错口径）。
+// 用户作业并按 jobId 精确匹配，返回命中条目（空结果表示作业不存在）。若没有命中
+// 但有 tag 查询失败，返回上游异常而不是空列表（与 jobExistsAcrossTags 同口径）。
 func findJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *ResolvedCluster, username, jobid string, groups []string) ([]map[string]any, error) {
 	if err := requirePool(viz, rc, "job_is_exist"); err != nil {
 		return nil, err
@@ -158,7 +172,7 @@ func findJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Resolved
 	results := runParallel(ctx, viz, rc, tags, func(ctx context.Context, provider scheduler.Provider, tag string) scanResult {
 		jobs, err := provider.GetUserJobs(ctx, scheduler.Query{Username: username, UserGroups: groups})
 		if err != nil {
-			return scanResult{isErr: true}
+			return scanResult{isErr: true, err: fmt.Errorf("tag %q: %w", tag, err)}
 		}
 		raws := make([]map[string]any, 0, len(jobs))
 		for _, job := range jobs {
@@ -170,11 +184,18 @@ func findJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Resolved
 		return scanResult{jobs: raws}
 	})
 	out := make([]map[string]any, 0, 1)
+	var lookupErrs []error
 	for _, res := range results {
 		if res.isErr {
+			if res.err != nil {
+				lookupErrs = append(lookupErrs, res.err)
+			}
 			continue
 		}
 		out = append(out, res.jobs...)
+	}
+	if len(out) == 0 && len(lookupErrs) > 0 {
+		return nil, fmt.Errorf("%w: %d of %d tags failed: %w", ErrSchedulerUnavailable, len(lookupErrs), len(tags), errors.Join(lookupErrs...))
 	}
 	return out, nil
 }
@@ -197,7 +218,7 @@ func runParallel(
 			defer wg.Done()
 			provider, err := providerForTag(viz, rc.Type, tag, rc.Entry)
 			if err != nil {
-				results[i] = scanResult{isErr: true}
+				results[i] = scanResult{isErr: true, err: fmt.Errorf("tag %q provider: %w", tag, err)}
 				return
 			}
 			results[i] = fn(ctx, provider, tag)

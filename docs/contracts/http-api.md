@@ -6,9 +6,12 @@
 > **契约 v2 变更（2026-09-19，公网收敛）**：
 > - 认证列全面收紧：前端面端点（含原公共端点 `query_clusters`/`collectors`/`job_opt`/详情流）
 >   一律要求有效会话（fail-closed）；豁免面见 `auth-storage.md` 的 v2 注记。
-> - 删除端点：`/api/v2/joblens/ready`、`/api/v2/joblens/es_health`、`POST /api/v2/joblens/share`。
+> - 删除端点：`/api/v2/joblens/es_health`、`POST /api/v2/joblens/share`。
 > - 统一 health：`GET /health` 与 `GET /api/v2/joblens/health` 同一实现，响应 `{"status":"healthy"}`
 >   （不含 ES/版本信息）。
+> - 就绪探针：`GET /ready` 与 `GET /api/v2/joblens/ready` 检查管理 API、registry、调度器与
+>   SQLite；成功返回 `{"status":"ready"}`，失败返回 503 + `{"status":"unready"}`。
+>   **失败项、地址和错误只写服务端日志**（状态变化时），响应不暴露依赖细节。
 > - 访问令牌面（原 share/agent）路径与语义见 `agent-api.md`（v2）。
 >
 > 权威来源（v2）：`backend/cmd/joblens/main.go`、`backend/internal/vizapi/`。
@@ -49,7 +52,7 @@
 | 6 | POST /joblens/monitor_record | cookie | B: `{jobInfo{jobId,...},tgt_username,cluster_name,user_groups[]}` | 旧 `{status:"200"}`（:283-320）|
 | 7 | GET /joblens/is_recorded | cookie | Q: job_id*,cluster_name*,user_groups | 旧；无记录时 `status=J06`（:326-354）|
 | 8 | GET /joblens/user_records | cookie | Q: tgt_username,user_groups | 旧 `{status:"200",data:records[]}`（:360-388）|
-| 9 | POST /joblens/job_is_exist | cookie | B: `{jobId,target_username,cluster_name,user_groups}` | 旧；分支 `J05`/`J01`（:394-455）|
+| 9 | POST /joblens/job_is_exist | cookie | B: `{jobId,target_username,cluster_name,user_groups}` | 旧；分支 `J05`/`J01`/`J07`（:394-455；J07 为 Go 侧上游故障扩展）|
 | 10 | POST /joblens/job_monitor_data | cookie | B: `{jobId,target_username,start_time*,end_time,cluster_name,user_groups,sections,interval,since,cursor,limit}` | 旧（monitor_service 返回；404 软状态=未采集）（:461-522）|
 | 11 | POST /joblens/job_is_monitoring | cookie | B: `{jobId,cluster_name,user_groups}` | 旧 `{status:"200",data:{is_monitoring,time_diff,first_seen,last_seen,observed_hosts}}`（:528-576）；`first_seen/last_seen` 是监控首末样本时间（Time 缺失时为 null），`observed_hosts` 为授权范围内样本最多 64 个去重主机名（无样本为空数组），不是完整的调度器执行节点列表。停止作业详情仅在历史启动时间/节点缺失时分别以 `First Monitored` / `Observed Node` 展示观测值，不冒充调度器元数据。|
 | 12 | GET /joblens/health | 公开 | 无 | 新 `ok(data)`；失败 err+500（:582-592）|
@@ -154,6 +157,7 @@
 | J02 | JOB_ADD_ERROR | #5 job_opt：TAP 采集触发失败（collect_service.py:73）|
 | J05 | STOP_BUT_RECORDED | #9：作业已停止但 SQLite 有记录，data=记录（joblens.py:434）|
 | J06 | NO_RECORD_FOR_JOB | #7 is_recorded：无监控记录（joblens.py:344）|
+| J07 | SCHEDULER_UNAVAILABLE | #9 job_is_exist：调度器查询失败，无法确认作业是否存在（可重试）；**不得**与 J01 混用。空 tag/畸形证据仍为 500 |
 | "404" | （字符串软状态） | #1 集群不可用/隐藏（joblens.py:149）；#10 数据未采集（monitor_service.py:105）；#3 组查询 ValueError（joblens.py:214）|
 | "403" | （字符串软状态） | #10 作业不可见（joblens.py:497）；dashboards 403（dashboards.py:38）|
 | "400" | （字符串软状态） | #8 无用户名（joblens.py:369）；#9 缺 cluster_name（joblens.py:411）；#10 缺 start_time（joblens.py:488）|

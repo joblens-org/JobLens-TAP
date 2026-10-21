@@ -54,11 +54,20 @@ func TestAuthorizeJobNewSubmissionReplacesOldInstance(t *testing.T) {
 }
 
 func TestAuthorizeJobMismatchedIDAndMissingSubmissionDeny(t *testing.T) {
-	for _, job := range []*scheduler.Job{{JobID: "2.0", Owner: "alice", QueueTime: "2026-09-20T10:00:00Z"}, {JobID: "1.0", Owner: "alice"}} {
+	cases := []struct {
+		job  *scheduler.Job
+		want error
+	}{
+		// jobId 不一致：明确不属于该作业 → 不可见。
+		{&scheduler.Job{JobID: "2.0", Owner: "alice", QueueTime: "2026-09-20T10:00:00Z"}, ErrJobNotVisible},
+		// 缺少提交时间：调度器证据异常，不能断言“不存在”。
+		{&scheduler.Job{JobID: "1.0", Owner: "alice"}, ErrInvalidJobEvidence},
+	}
+	for _, c := range cases {
 		svc, req, live := authorizationFixture(t)
-		live["a"] = job
-		if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
-			t.Fatalf("err=%v", err)
+		live["a"] = c.job
+		if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, c.want) {
+			t.Fatalf("job=%+v err=%v want=%v", c.job, err, c.want)
 		}
 	}
 }

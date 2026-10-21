@@ -291,7 +291,7 @@ func (s *Service) QueryJobs(ctx context.Context, p QueryParams) (QueryResult, er
 // JobVisibleToUser 保留旧签名，只委托可信授权，不缓存所有权判定。
 func (s *Service) JobVisibleToUser(ctx context.Context, clusterName, username, jobid string, groups []string, groupsStr *string) (bool, error) {
 	_, err := s.AuthorizeJob(ctx, JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobid, Groups: groups})
-	if errors.Is(err, ErrJobNotVisible) {
+	if errors.Is(err, ErrJobNotVisible) || errors.Is(err, ErrNoSchedulerTags) {
 		return false, nil
 	}
 	return err == nil, err

@@ -316,6 +316,75 @@ func TestJobIsExistNotFound(t *testing.T) {
 	}
 }
 
+// withLookupError 注入“调度器不可达”的查询接缝，用于验证上游故障不能伪装成 J01。
+func withLookupError(err error) func(*recordHandler) {
+	return func(h *recordHandler) {
+		h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor", Tags: []string{"tag"}}, nil
+		}
+		h.jobs.LookupJobFunc = func(context.Context, *jobs.ResolvedCluster, string, string) (*scheduler.Job, error) {
+			return nil, err
+		}
+	}
+}
+
+func TestJobIsExistSchedulerUnavailable(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withLookupError(errors.New(`Get "http://internal.example/api": connection refused`)))
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	if code != http.StatusOK || resp["status"] != pluginUpstreamUnavailable {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+	// 上游地址/错误细节只能进服务端日志，不能出现在响应里。
+	if strings.Contains(fmt.Sprint(resp), "internal.example") || strings.Contains(fmt.Sprint(resp), "connection refused") {
+		t.Fatalf("响应泄露上游细节: %v", resp)
+	}
+}
+
+func TestJobIsExistSchedulerUnavailableForAdmin(t *testing.T) {
+	env := newRecordEnv(t, "passwd", withLookupError(errors.New("condor restd GET: HTTP 503")))
+	root := env.session("root", true)
+	// 显式组避免测试环境走远端用户组查询；管理员 + 全 tag 失败仍应返回 J07。
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", root,
+		map[string]any{"jobId": "1.0", "cluster_name": "c", "target_username": "alice", "user_groups": []string{"ga"}})
+	if code != http.StatusOK || resp["status"] != pluginUpstreamUnavailable {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestJobIsExistNoSchedulerTags(t *testing.T) {
+	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
+		h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor"}, nil
+		}
+	})
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	// 空 tag 是配置/路由问题，返回 500 而不是 J01（也不能谎称调度器暂不可用）。
+	if code != http.StatusOK || resp["status"] != pluginInternalError {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
+func TestJobIsExistInvalidEvidence(t *testing.T) {
+	env := newRecordEnv(t, "passwd", func(h *recordHandler) {
+		h.jobs.ResolveFunc = func(name string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{Name: name, DisplayName: name, Type: "condor", Tags: []string{"tag"}}, nil
+		}
+		h.jobs.LookupJobFunc = func(_ context.Context, _ *jobs.ResolvedCluster, _, id string) (*scheduler.Job, error) {
+			return &scheduler.Job{JobID: id, Owner: "alice", QueueTime: ""}, nil
+		}
+	})
+	alice := env.session("alice", false)
+	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
+		map[string]any{"jobId": "1.0", "cluster_name": "c"})
+	if code != http.StatusOK || resp["status"] != pluginInternalError {
+		t.Fatalf("code=%d body=%v", code, resp)
+	}
+}
+
 func TestJobIsExistStopButRecorded(t *testing.T) {
 	env := newRecordEnv(t, "passwd", withFindJobs(nil, nil))
 	alice := env.session("alice", false)
@@ -534,7 +603,8 @@ func TestJobIsExistSchedulerFailure(t *testing.T) {
 	alice := env.session("alice", false)
 	code, resp := env.request(http.MethodPost, "/api/v2/joblens/job_is_exist", alice,
 		map[string]any{"jobId": "1.0", "cluster_name": "c"})
-	if code != http.StatusOK || resp["status"] != "500" {
+	// 上游失败返回可重试的 J07，而不是 J01「作业不存在」。
+	if code != http.StatusOK || resp["status"] != pluginUpstreamUnavailable {
 		t.Fatalf("code=%d body=%v", code, resp)
 	}
 }

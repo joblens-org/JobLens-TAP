@@ -223,12 +223,13 @@ func TestAuthorizeJobAdminSkipsUnreachableTag(t *testing.T) {
 	if !reflect.DeepEqual(scope.Tags(), []string{"a"}) {
 		t.Fatalf("tags=%v want=[a]", scope.Tags())
 	}
-	// 管理员且全部 tag 失败 → 不可见（fail-closed 拒绝，不越权）。
+	// 管理员且全部 tag 失败 → 无法确认作业不存在，返回上游异常（fail-closed，
+	// 且不能伪装成 J01）。
 	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
 		return nil, errors.New("condor restd GET: HTTP 503")
 	}
-	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrJobNotVisible) {
-		t.Fatalf("all-tags-down err=%v want=ErrJobNotVisible", err)
+	if _, err := svc.AuthorizeJob(context.Background(), req); !errors.Is(err, ErrSchedulerUnavailable) {
+		t.Fatalf("all-tags-down err=%v want=ErrSchedulerUnavailable", err)
 	}
 	// 普通用户：单 tag 上游失败仍整体失败关闭（既有契约回归锁定）。
 	req.IsAdmin = false

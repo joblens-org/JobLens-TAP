@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -300,6 +301,13 @@ func (h *jobHandler) queryServices(c *gin.Context) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// registry 非 2xx 时不能把它当成服务列表解码后返回 200；否则依赖故障会被
+	// 静默伪装成“没有服务”。
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		slog.Warn("registry services query failed", "status_code", resp.StatusCode)
+		writeLegacyServices(c, "500", "Err:registry temporarily unavailable", nil)
+		return
+	}
 	// 对齐 Python json.loads(req.content.decode())：数字保留原始形态（UseNumber）。
 	dec := json.NewDecoder(resp.Body)
 	dec.UseNumber()
@@ -367,7 +375,7 @@ func (h *jobHandler) jobMonitorData(c *gin.Context) {
 	}
 
 	scope, err := h.service.AuthorizeJob(c.Request.Context(), jobs.JobAccessRequest{ClusterName: clusterName, Username: username, JobID: jobID, Groups: groups, IsAdmin: user != nil && user.IsAdmin})
-	if errors.Is(err, jobs.ErrJobNotVisible) {
+	if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 		writeLegacyMonitor(c, monitor.Result{
 			Status: "403",
 			Msg:    fmt.Sprintf("User %s is not authorized to query job %s", username, jobID),
@@ -447,7 +455,7 @@ func (h *jobHandler) jobIsMonitoring(c *gin.Context) {
 		if c.IsAborted() {
 			return
 		}
-		if errors.Is(err, jobs.ErrJobNotVisible) {
+		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 			writeLegacyServices(c, "403", "job is not visible", nil)
 			return
 		}
@@ -514,7 +522,7 @@ func (h *jobHandler) jobOpt(c *gin.Context) {
 		if c.IsAborted() {
 			return
 		}
-		if errors.Is(err, jobs.ErrJobNotVisible) {
+		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 			writeLegacyServices(c, "403", "job is not visible", nil)
 			return
 		}
