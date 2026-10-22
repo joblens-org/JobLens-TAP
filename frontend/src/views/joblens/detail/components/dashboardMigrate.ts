@@ -25,18 +25,38 @@ export function normalizeDashboardConfig(raw: unknown): DashboardConfigV2 {
 
     // 1. 已是 v2:含合法 tabs 数组 → 校验清理后返回
     if (Array.isArray(obj.tabs) && obj.tabs.length > 0) {
-      return migrateIoPanels(sanitizeV2(obj.tabs), obj.ioPanelVersion === 1)
+      return normalizeFullWidthPanels(migrateIoPanels(sanitizeV2(obj.tabs), obj.ioPanelVersion === 1))
     }
 
     // 2. v1:含 panels 数组 → 分组迁移
     if (Array.isArray(obj.panels)) {
-      return migrateIoPanels(migrateV1(obj.panels as PanelConfig[]), false)
+      return normalizeFullWidthPanels(migrateIoPanels(migrateV1(obj.panels as PanelConfig[]), false))
     }
 
     // 3. 其他形态 → 默认
     return cloneDefault()
   } catch {
     return cloneDefault()
+  }
+}
+
+/** 复合面板（GPU/File IO/热力图/FS Metadata）内部均为多图或多列表，12 列布局下必须占满整行。
+ * 历史配置可能因编辑器在隐藏标签页中初始化而把坐标写成 x=11/w=1 等，刷新后表现为面板缩到最右侧；
+ * 读取时统一修正为 x=0/w=12，保留 y/h。 */
+const FULL_WIDTH_PANEL_TYPES = new Set<PanelConfig['type']>(['gpu', 'fileio', 'ioheat', 'fsmeta'])
+
+function normalizeFullWidthPanels(config: DashboardConfigV2): DashboardConfigV2 {
+  return {
+    ...config,
+    tabs: config.tabs.map(tab => ({
+      ...tab,
+      panels: tab.panels.map(panel => {
+        if (!FULL_WIDTH_PANEL_TYPES.has(panel.type)) return panel
+        const grid = panel.grid ?? { x: 0, y: 0, w: 12, h: 8 }
+        if (grid.x === 0 && grid.w === 12) return panel
+        return { ...panel, grid: { ...grid, x: 0, w: 12 } }
+      }),
+    })),
   }
 }
 

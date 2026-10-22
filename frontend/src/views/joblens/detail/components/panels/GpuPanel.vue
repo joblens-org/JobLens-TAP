@@ -176,7 +176,7 @@ function buildSingleSeriesOption(
       series,
     }
   }
-  const dataValues = leaf
+  const dataValues = scaleDownByPower(leaf, scalePower)
   const cleanData = dataValues.map((v: number | null) => (v === null ? 0 : v))
   const dataLength = cleanData.length
 
