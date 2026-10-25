@@ -10,6 +10,10 @@
 >
 > 权威来源：`backend/internal/vizapi/{agent.go,agent_auth.go,relay.go,share_stream.go,availability.go}`、
 > `backend/internal/viz/share/`。v1 细节见 git 历史。
+>
+> **采集控制迁移**（2026-10-25，§5）：Spectra 下发给节点 Agent 的采集控制改为「能力协商 + 原生身份选择器」，
+> 只有 Agent 明确不具备该能力时才退回旧 `opt=add` 载荷；旧载荷不再携带 Spectra 拼接/哈希出来的内部 ID。
+> 权威来源：`backend/internal/service/agent_control.go`、`backend/internal/admin/batches.go`。
 
 ## 1. 端点清单（v2 全量）
 
@@ -38,6 +42,10 @@
 - 字段别名与 ES 路径：部署采集器注册表（`internal/model/registry.go`），经 `/guide` 的
   「Registered metric aliases」段渲染；
 - Agent 端点清单：路由注册（`internal/vizapi/agent.go`）与 `/skill` 手册；
+- 节点采集控制：路由常量、载荷构造、能力判定与缓存/回退判据同源于
+  `internal/service/agent_control.go`（`AgentCapabilitiesPath`/`AgentCollectionPath`、
+  `buildCollectionPayloads`、`SupportsNativeIdentityControl`、`CapabilityCache`），
+  §5 只描述该实现；Trigger 网关仅做边界校验与透传（`trigger/api/routes.py`）；
 - 发布基线（`ver-*@<hash>`）：`internal/version`（`version.Baseline`），于渲染 `guide`/`skill`/
   `data-intro` 时注入。
 
@@ -108,6 +116,199 @@ stream / coverage 的窗口裁剪产生）统一返回 **422，不可重试**；
   `null`、`collectors` 为空对象。
 - **data-intro/version**：版本为文档内容 SHA-256 前缀，变更流程与 v1 相同；缓存策略
   由 `public, max-age=3600` 改为 `private, no-store`（凭证内容不公开缓存）。
+
+## 5. 节点 Agent 采集控制（能力协商）
+
+本节是 Spectra 作为客户端**下行**调用节点 Agent（JobLens Trigger + Core）的契约，方向与 §1 #4 的 `collect`
+入口相反：那里是 Agent 触发 Spectra，这里是 Spectra 触发节点采集。普通触发
+（`service.AgentClient.TriggerAgentCollection`）与管理员批次（`admin.Service.dispatchItem`）共用同一条
+构造路径（`buildCollectionPayloads`）与同一条下发路径（`ControlDispatcher.Dispatch`），两者只差重试参数，
+不存在第二套身份推导。
+
+### 5.1 能力发现 `GET /joblens/capabilities`
+
+Trigger 的 `capabilities()` 只把 Core 的 `JobRegistry/capabilities` 原样透传，不代 Core 声明能力：
+RPC 不可用回 503 `rpc_unavailable`，Core 返回非对象或字段校验失败回 502 `core_response_invalid`。
+即「新 Trigger + 旧 Core」不会伪造能力声明，而是一个 503。
+
+Spectra 读取的字段（`parseAgentCapabilities`）：
+
+| 字段 | 类型 | 用途 |
+|------|------|------|
+| `collection_control_version` | int | **参与判定**：>= 1 |
+| `native_identity_selectors` | bool | **参与判定**：必须为 true |
+| `inventory_version` | int | 仅解析保留，不参与判定 |
+| `job_scope` | string | 仅解析保留（如 `current_local_instances`），不参与判定 |
+| `schema_version` | string | 仅解析保留。Trigger 模型声明的是 `db_schema_version`，故该字段在真实 Agent 上恒空 |
+
+判定规则（`SupportsNativeIdentityControl`）：`collection_control_version >= 1 && native_identity_selectors == true`。
+数字/布尔若以字符串形式返回（`intValue`/`boolValue`）也接受；缺失、类型不符或版本不足一律视为不支持。
+
+响应处理：
+
+| Agent 响应 | Spectra 行为 |
+|------------|--------------|
+| 200 + JSON 对象 | 解析字段并按上表判定 |
+| 200 但正文不是 JSON 对象 | 视为「未声明能力」，记 warn 后走旧载荷 |
+| 404 / 405 / 501 | 明确「路由不存在/未实现」（`UnsupportedRoute`），记为不支持 |
+| 其它状态（401/403/5xx 等） | 返回 `AgentResponseError`，不缓存、不降级 |
+| 传输错误、超时 | 返回错误，不缓存、不降级 |
+| 响应体超过 8 MiB（`agentResponseLimit`） | 按错误处理 |
+
+缓存（`CapabilityCache`）：
+
+- key 为规范化 Agent base URL（`agentBaseURL`：scheme + host + path，去尾斜杠；地址非法时退化为去尾斜杠的原串）。
+- 进程内共享实例 `defaultCapabilityCache` 默认 **TTL 10 分钟、上限 256 条**，可由
+  `ControlOptions.Capabilities` 覆盖；管理员批次与普通触发若未注入即共用同一份缓存。
+- 只有**探测成功**才写入缓存（支持与明确不支持都写）；传输错误、鉴权失败与 5xx 一律不写，也绝不据此降级。
+- 读取时超过 TTL 的条目立即删除并重新探测；写入时先清过期条目，再按时间淘汰最旧条目，保证条目数不超上限
+  （淘汰最旧 = 最近写入时间最早，不是 LRU）。
+- 失效：`POST /joblens/collection` 返回 404/405/501 时立即 `Invalidate` 该 Agent 并让**本次**请求改发旧载荷；
+  该路径不把「不支持」回写缓存，下一次请求会重新探测（升级后的 Agent 不必等待 TTL）。
+
+### 5.2 `POST /joblens/collection` 请求
+
+| 字段 | 类型 | 本版本取值 |
+|------|------|------------|
+| `selector` | object | 恒为原生身份形态（见下） |
+| `scope` | `instance` \| `job` | 按身份推导（见下） |
+| `ensure_registered` | bool | 恒 `true`：要求 Agent 先刷新发现再匹配 |
+| `operation` | `set` \| `reset_auto` | 恒 `set`；构造器支持 `reset_auto`，但本版本没有调用方 |
+| `collectors` | string[] | 节点侧实例名（注册中心别名映射后），`set` 时非空 |
+| `expected_revision` | uint64 | 省略：无条件绑定，最后写入者生效 |
+
+`selector` 两种形态只能取其一：
+
+| 形态 | 字段 |
+|------|------|
+| 原生身份 | `scheduler_type`、`cluster_name`、`native_job_id` 必填；`cluster_tag`、`step_id` 可选 |
+| 实例句柄 | `instance_id` |
+
+Spectra 只使用原生身份形态：`buildCollectionPayloads` 只填 `selector` 的原生字段，从不发送 `instance_id`
+（Spectra 不持有 Agent 实例句柄，也不为 Agent 分配内部 ID）。Trigger 侧边界校验：两种形态同时出现 →
+400 `invalid_request`；原生形态缺必填字段 → 400 并列出缺失项；`instance_id` 配 `scope=job` → 400；
+`expected_revision` 配 `scope!=instance` → 400。显式空串、布尔或对象等非字符串值被拒绝（`native_job_id`/`step_id`
+的整数形式会被无损转成字符串，其余字段的整数形式拒绝）。
+
+原生身份归一化（`NativeJobIdentity`）：
+
+| `scheduler_type` | 接受 | 拒绝 |
+|------------------|------|------|
+| `condor` | `"ClusterId.ProcId"`，两段都是十进制，原样透传 | 缺 proc、空段、三段（`1.2.3`）、带 `step_id` |
+| `slurm` | 十进制逻辑作业号，可带 `.step` 后缀（`67890`、`67890.3`） | 非十进制、step 非十进制、`step_id` 与后缀冲突 |
+| 其它 | - | `unsupported cluster type` |
+
+发送时 `native_job_id` 不带 step 后缀（Slurm 也只发逻辑作业号），step 单独放 `step_id`；
+`cluster_tag`/`step_id` 为空时字段省略（`omitempty`）。不拼接数字、不哈希、不转换成内部 JobID。
+
+`scope` 语义与推导（`CollectionScopeInstance`/`CollectionScopeJob`）：
+
+- `instance`：只改该实例的绑定。
+- `job`：Agent 解析其**当前本地全部实例/step**（能力声明里的 `job_scope=current_local_instances`）；
+  响应 `targets` 列出实际命中的实例，调用方不得把本次快照当成对未来 step 的订阅。
+- 缺省推导：Condor → `instance`；Slurm 带 step → `instance`；Slurm 不带 step → `job`（不猜测 step 0）。
+- 显式 `scope=job` 配 Condor 在构造阶段收窄为 `instance`（Condor 库存按执行实例计）。
+
+`operation` 与 `collectors` 规则（构造阶段直接拒绝，不依赖 Agent 兜底）：
+
+- `set`：必须给出非空 `collectors`；显式 `[]` 表示持久停止采集，Spectra 本版本没有停止入口，故拒绝。
+- `reset_auto`：必须省略 `collectors`，携带即拒绝。
+- 未知操作拒绝；`collectors` 中出现空名拒绝。
+
+重试（`ControlDispatcher.do`）：只对传输错误与 5xx 重试，**501 除外**（属于显式不支持）；4xx 是确定性结果，
+不重试。普通触发沿用配置的重试参数，管理员批次固定 1 次（`add` 不重试，响应不确定后重读登记而不是重发）。
+
+### 5.3 成功响应与结构化错误
+
+成功响应（Trigger `CollectionControlResponse`）：
+
+```json
+{
+  "status": "accepted",
+  "targets": [{
+    "instance_id": "opaque-handle",
+    "internal_job_id": "42",
+    "native_job_id": "172.0",
+    "binding_revision": 3,
+    "mode": "manual",
+    "desired_collectors": ["cpumem_collector"],
+    "applied_collectors": [],
+    "applied_revision": 2,
+    "errors": []
+  }]
+}
+```
+
+`targets` 是「被精确解析到的实例」清单，字段含义：`internal_job_id` 为十进制字符串（防 JS uint64 精度丢失）；
+`native_job_id` 为调度器原生字符串，Slurm 不含 step；`binding_revision`/`applied_revision` 是期望/已生效的绑定修订号；
+`mode` 是绑定模式（`manual`/`auto`）；`desired_collectors`/`applied_collectors` 是期望/已生效采集器；
+`errors` 是逐实例应用错误（如 `collector_init_failed`），可以非空而整体仍是 200。响应必须满足上述模型，
+否则 Trigger 回 502 `core_response_invalid`。
+
+Spectra 的受理判据只有 `status`（`ControlResult.Accepted`：`ok`/`success`/`accepted`，忽略大小写与空白）。
+普通触发把响应体原样回传（仅追加 `node_name` 便于前端定位节点）；管理员批次只使用 `status`，`targets` 不落库，
+受理后才记录登记时间，随后仍以「该节点与 step 的各所需采集器是否出现新样本」作为成功判据。
+
+结构化错误信封：Agent 侧为 `{"status":"error","code":...,"message":...,"candidates":[...]}`；Trigger 归一化后的
+HTTP 错误体为 `{"code":...,"message":...}`（有候选时附 `candidates`，不带 `status`）。Trigger 兼容嵌套
+`{"error":{...}}`、`error_code`、`candidate_instance_ids` 与旧 `msg`，`candidates` 只暴露实例句柄；
+**无法识别的 code 一律回 503**（Core 未给 code 时兜底为 `core_error`，同样落到 503）。
+code 与 HTTP 状态的对应（`_COLLECTION_ERROR_STATUS`）：
+
+| 状态 | code |
+|------|------|
+| 400 | `invalid_request`、`invalid_argument`、`invalid_selector`、`invalid_collectors`、`unknown_collector` |
+| 404 | `not_found`、`no_verified_instance`、`instance_not_found`、`job_not_found` |
+| 409 | `ambiguous_selector`、`ambiguous`、`stale_revision`、`revision_conflict`、`generation_closing`、`closing_generation`、`snapshot_changed`、`cursor_invalidated` |
+| 502 | `core_response_invalid`（Trigger 自产：Core 响应不合契约） |
+| 503 | `unavailable`、`identity_unavailable`、`persistence_unavailable`、`store_unavailable`、`control_unavailable`、`service_unavailable`、`not_ready`、`rpc_unavailable`（Trigger 自产） |
+
+Spectra **不解析** `code`/`message`：非 2xx 一律按 HTTP 状态作为失败返回（`AgentResponseError`），
+批次项记 `unknown` 并重读登记，不做「按错误码猜测身份」的重试。因此 409（歧义/过期修订）必须由调用方
+重新预检，而不是由 Spectra 自动改写选择器。
+
+### 5.4 旧协议回退（仅限明确不支持）
+
+只有 Agent **明确不具备**新能力时才发旧载荷：
+
+| 判据 | 说明 |
+|------|------|
+| 能力路由 404/405/501 | 路由不存在或未实现 |
+| 能力路由 200 但缺必需声明 | `collection_control_version < 1` 或 `native_identity_selectors != true` |
+| 能力路由 200 但正文不是 JSON 对象 | 视为未声明能力 |
+| `/joblens/collection` 返回 404/405/501 | 声明了能力但路由缺失，先失效缓存再补发一次旧载荷 |
+
+**绝不降级**的情形：409、503、其它 5xx、401/403、传输错误与超时（含能力探测阶段的 5xx），以及
+`reset_auto` 等旧协议无法表达的操作。降级只针对单次请求，不改写后续请求的契约选择。
+
+旧载荷（`LegacyCollectionRequest`）：`POST /joblens/{condor|slurm}_job`，body 为
+`{"opt":"add","slot":...,"Lens":[节点侧实例名],"sub_attr":{...}}`：
+
+- Condor：`slot` 必填（旧协议无法确认执行 slot 时直接报错，不做猜测）；`sub_attr` 为
+  `{"cluster_id":<uint64>,"proc_id":<uint64>}`，`owner` 有值才带。
+- Slurm：`sub_attr` 为 `{"job_id":<uint64>,"step_id":<uint64>}`，step 缺省 `0`，`user` 有值才带；`job_id` 为 0 拒绝。
+- **没有 `JobID` 字段**：身份由 typed `sub_attr` 提供，旧 Agent 自行解析本地证据并分配内部 ID；Spectra 既不拼接
+  数字也不分配哈希，也不发 `instance_id`。
+- 旧协议只有 `opt=add`：`reset_auto` 直接报错，不会改写成 `opt=add` + 空 `Lens` 假装成功。
+
+> 代际差异（as-implemented，未在本版本修正）：本仓 Trigger 的旧路由仍要求 `JobID`
+> （`SlurmJobRequest.JobID` 必填；`CondorJobRequest.JobID` 虽可选但 `add_condorjob`/`add_slurmjob` 在缺失时报错），
+> 因此上面的无 `JobID` 旧载荷只对更早一代「按 typed `sub_attr` 解析身份」的 Agent 有效；
+> 「新 Trigger + 旧 Core」组合在能力路由上得到 503，Spectra 按 §5.4 不降级，直接报错。
+> 部署时必须把 Trigger 与 Core 作为同一代升级。
+
+### 5.5 语义边界（有意为之）
+
+- **旧协议 remove 语义本版本不变**：Spectra 不发送 `opt=remove`，Trigger 的 `condor_job`/`slurm_job` 也只接受
+  `opt=add`；「移除/停止采集」在本版本没有下发入口，不能通过空 `Lens` 伪造。设计文档中「legacy remove 变为
+  停止采集」的语义变更属于后续版本，尚未落地。
+- **Slurm 批次按 item 自身的 step 下发**：预检把每个已知 step 展开为独立 item（无登记信息时按 Trigger 既有的
+  step `0` 约定，不推测其他 step），下发时 `dispatchItem` 传该 item 的 `StepID`；普通触发不传 step，
+  由 §5.2 的 scope 推导决定（Slurm 无 step → `job`，交给 Agent 解析本地全部 step）。
+- **普通触发与管理员批次共用同一构造器**：`buildCollectionPayloads` 是唯一载荷来源，区别只有重试参数和
+  `collectors` 的来源（普通触发取请求采集器，批次取 Agent 已配置作业级采集器与 Spectra 支持集的交集），
+  两者都先把 Spectra 采集器名映射为节点侧实例名。
+- 采集控制与读取授权解耦：本地实例句柄不是授权凭证，采集命中范围不能扩大 §2 的令牌授权或 §4 的读取窗口。
 
 ## 长作业身份和观测边界
 
