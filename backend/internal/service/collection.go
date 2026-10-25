@@ -167,13 +167,14 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 		}
 
 		agentResp, err := s.agentClient.TriggerAgentCollection(
+			ctx,
 			nodeBaseURL,
+			clusterName,
 			cluster.Type,
 			clusterTag,
 			jobID,
 			scriptOutput.Slot,
 			collectors,
-			jobInfo,
 		)
 		if err != nil {
 			slog.Warn("[TriggerCollection] agent request failed",
@@ -185,9 +186,9 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 			continue
 		}
 
-		if respMap, ok := agentResp.(map[string]any); ok {
-			respMap["node_name"] = nodeName
-			agentResponses = append(agentResponses, respMap)
+		if agentResp != nil {
+			agentResp["node_name"] = nodeName
+			agentResponses = append(agentResponses, agentResp)
 		}
 	}
 
@@ -314,13 +315,14 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 	}
 
 	agentResp, err := s.agentClient.TriggerAgentCollection(
+		ctx,
 		nodeBaseURL,
+		req.ClusterName,
 		cluster.Type,
 		req.ClusterTag,
 		req.JobID,
 		req.Slot,
 		collectors,
-		jobInfo,
 	)
 	if err != nil {
 		slog.Warn("[TriggerDirectCollection] agent request failed",
@@ -341,8 +343,8 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 		}, nil
 	}
 
-	if respMap, ok := agentResp.(map[string]any); ok {
-		respMap["node_name"] = req.Node
+	if agentResp != nil {
+		agentResp["node_name"] = req.Node
 	}
 
 	slog.Info("[TriggerDirectCollection] completed",

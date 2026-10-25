@@ -23,7 +23,11 @@ type batchHarness struct {
 	nodes         []string
 	registrations map[string][]map[string]any
 	adds          map[string]int
+	legacyAdds    map[string]int
 	probes        map[string]int
+	capProbes     map[string]int
+	capabilities  string
+	clusterType   string
 	response      string
 	moveOnProbe   bool
 	samples       []Sample
@@ -31,11 +35,12 @@ type batchHarness struct {
 	db            *store.Store
 	svc           *Service
 	beforeAdd     func()
+	lastBody      map[string]any
 }
 
 func newBatchHarness(t *testing.T) *batchHarness {
 	t.Helper()
-	h := &batchHarness{now: time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC), nodes: []string{"node1", "node2"}, registrations: map[string][]map[string]any{}, adds: map[string]int{}, probes: map[string]int{}, response: "ok"}
+	h := &batchHarness{now: time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC), nodes: []string{"node1", "node2"}, registrations: map[string][]map[string]any{}, adds: map[string]int{}, legacyAdds: map[string]int{}, probes: map[string]int{}, capProbes: map[string]int{}, capabilities: "new", clusterType: "condor", response: "ok"}
 	h.job = jobs.AdminJob{ClusterName: "c", ClusterType: "condor", Tag: "t", JobID: "1.0", Owner: "alice", Status: "RUNNING", SubmittedAt: h.now.Add(-time.Hour).Format(time.RFC3339), Nodes: []string{"node1", "node2", "outside"}, Slot: "slot1_2"}
 	h.server = httptest.NewServer(http.HandlerFunc(h.serve))
 	var err error
@@ -50,8 +55,10 @@ func newBatchHarness(t *testing.T) *batchHarness {
 
 func (h *batchHarness) dependencies() Dependencies {
 	return Dependencies{RegistryURL: h.server.URL, Store: h.db,
-		Now:      func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now },
-		Clusters: func() []jobs.ClusterInfo { return []jobs.ClusterInfo{{Name: "c", Type: "condor", Tags: []string{"t"}}} },
+		Now: func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now },
+		Clusters: func() []jobs.ClusterInfo {
+			return []jobs.ClusterInfo{{Name: "c", Type: h.clusterType, Tags: []string{"t"}}}
+		},
 		Lookup: func(context.Context, string, string, string) (jobs.AdminJob, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -71,7 +78,7 @@ func (h *batchHarness) dependencies() Dependencies {
 }
 
 func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
-	if strings.HasSuffix(r.URL.Path, "/joblens/condor_job") && h.beforeAdd != nil {
+	if strings.HasSuffix(r.URL.Path, "/joblens/collection") && h.beforeAdd != nil {
 		h.beforeAdd()
 	}
 	h.mu.Lock()
@@ -80,7 +87,7 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/services" {
 		services := []any{}
 		for _, host := range h.nodes {
-			services = append(services, map[string]any{"service_id": host, "host": host, "base_url": h.server.URL + "/" + host, "status": "healthy", "metadata": map[string]any{"cluster_discovery": []any{map[string]any{"name": "c", "type": "condor", "tag": "t"}}}})
+			services = append(services, map[string]any{"service_id": host, "host": host, "base_url": h.server.URL + "/" + host, "status": "healthy", "metadata": map[string]any{"cluster_discovery": []any{map[string]any{"name": "c", "type": h.clusterType, "tag": "t"}}}})
 		}
 		json.NewEncoder(w).Encode(services)
 		return
@@ -92,6 +99,16 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	host, path := parts[0], parts[1]
 	switch path {
+	case "joblens/capabilities":
+		h.capProbes[host]++
+		switch h.capabilities {
+		case "new":
+			w.Write([]byte(`{"inventory_version":1,"collection_control_version":1,"native_identity_selectors":true}`))
+		case "broken":
+			http.Error(w, "capabilities unavailable", 503)
+		default:
+			http.Error(w, "no such route", 404)
+		}
 	case "joblens/collectors/status":
 		w.Write([]byte(`{"status":"ok","collectors":[{"name":"cpumem_collector","scope":"job","period_ms":1000,"state":"idle"}]}`))
 	case "joblens/jobs":
@@ -105,12 +122,22 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 			list = []map[string]any{}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"status": "ok", "jobs": list})
-	case "joblens/condor_job":
+	case "joblens/collection":
 		h.adds[host]++
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
+		h.lastBody = body
+		selector, _ := body["selector"].(map[string]any)
+		native, _ := selector["native_job_id"].(string)
+		lens, _ := body["collectors"].([]any)
+		collectors := make([]string, 0, len(lens))
+		for _, c := range lens {
+			if name, ok := c.(string); ok {
+				collectors = append(collectors, name)
+			}
+		}
 		if h.response != "empty" {
-			h.registrations[host] = []map[string]any{{"JobID": body["JobID"], "NativeJobID": "1.0", "clusterTag": "t", "subtype": "condor", "sub_attr": map[string]any{"owner": "alice"}, "CollectorNames": body["Lens"]}}
+			h.registrations[host] = []map[string]any{{"JobID": 11, "NativeJobID": native, "clusterTag": "t", "subtype": "condor", "sub_attr": map[string]any{"owner": "alice"}, "CollectorNames": collectors}}
 		}
 		if h.response == "uncertain" {
 			http.Error(w, "response lost", 503)
@@ -120,6 +147,12 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte(`{}`))
 			return
 		}
+		w.Write([]byte(`{"status":"accepted","targets":[]}`))
+	case "joblens/condor_job":
+		h.legacyAdds[host]++
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		h.lastBody = body
 		w.Write([]byte(`{"status":"ok"}`))
 	default:
 		w.Write([]byte(`{"status":"ok"}`))
@@ -200,6 +233,10 @@ func TestBatchPreviewProbesEachAgentOnceForFiftyJobs(t *testing.T) {
 
 func (h *batchHarness) request() BatchRequest {
 	return BatchRequest{ClusterName: "c", IdempotencyKey: "test-request-123", Jobs: []JobRequest{{Tag: "t", JobID: "1.0", SubmittedAt: h.job.SubmittedAt}}}
+}
+
+func (h *batchHarness) requestFor(j jobs.AdminJob) BatchRequest {
+	return BatchRequest{ClusterName: "c", IdempotencyKey: "test-request-123", Jobs: []JobRequest{{Tag: j.Tag, JobID: j.JobID, SubmittedAt: j.SubmittedAt}}}
 }
 
 func awaitBatch(t *testing.T, s *Service, id, status string) Batch {

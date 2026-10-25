@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
@@ -111,11 +112,13 @@ type Dependencies struct {
 	Config        *config.Config
 	Store         *store.Store
 	HTTPClient    *http.Client
-	Clusters      func() []jobs.ClusterInfo
-	Scheduler     func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error)
-	Lookup        func(context.Context, string, string, string) (jobs.AdminJob, error)
-	ReadSamples   func(context.Context, string, []jobs.AdminJob, time.Time) ([]Sample, error)
-	Now           func() time.Time
+	// Control 采集控制下发器；缺省时按 HTTPClient/Now 构造。
+	Control     *service.ControlDispatcher
+	Clusters    func() []jobs.ClusterInfo
+	Scheduler   func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error)
+	Lookup      func(context.Context, string, string, string) (jobs.AdminJob, error)
+	ReadSamples func(context.Context, string, []jobs.AdminJob, time.Time) ([]Sample, error)
+	Now         func() time.Time
 }
 
 func identity(parts ...string) string {

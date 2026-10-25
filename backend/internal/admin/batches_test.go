@@ -86,23 +86,3 @@ func TestBatchRejectsReusedJobIDBeforeDispatch(t *testing.T) {
 		t.Fatal("reused ID was accepted")
 	}
 }
-
-func TestCondorCollectionPayloadPreservesNativeIdentityWithinCoreKeyRange(t *testing.T) {
-	s := New(Dependencies{})
-	defer s.Close()
-	seen := map[uint64]bool{}
-	for _, id := range []string{"11.11", "111.1"} {
-		p, err := s.collectionPayload(jobs.AdminJob{ClusterName: "c", ClusterType: "condor", Tag: "t", JobID: id, Owner: "alice", Slot: "slot1_2", SubmittedAt: "2026-09-23T03:00:00Z"}, []string{"cpumem"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		key := p["JobID"].(uint64)
-		if key == 0 || key > uint64(1<<32-1) || seen[key] {
-			t.Fatalf("unsafe core key for %s: %d", id, key)
-		}
-		seen[key] = true
-		if p["slot"] != "slot1_2" || p["sub_attr"].(map[string]any)["owner"] != "alice" {
-			t.Fatalf("identity lost: %+v", p)
-		}
-	}
-}

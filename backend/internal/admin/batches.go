@@ -7,13 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
@@ -620,13 +619,21 @@ func (s *Service) dispatchItem(ctx context.Context, cluster string, item BatchIt
 	if item.RegisteredAt != "" {
 		return fail("waiting_samples", "登记已满足，等待该节点和 step 的各采集器产生新样本")
 	}
-	payload, e := s.collectionPayload(j, item.Collectors)
-	if e != nil {
-		return fail("failed", e.Error())
-	}
-	var response map[string]any
-	_, e = s.request(ctx, http.MethodPost, serviceURL(n, "/joblens/"+j.ClusterType+"_job"), payload, &response)
-	if e != nil || (response["status"] != "ok" && response["status"] != "success") {
+	// 普通触发与管理员批次共用同一条原生身份控制路径：选择器携带原生身份与命名空间，
+	// 不拼接数字、不分配哈希，也不指定 Agent 内部 JobID。
+	result, e := s.control.Dispatch(ctx, service.ControlTarget{
+		Endpoint:      nodeBaseURL(n),
+		SchedulerType: j.ClusterType,
+		ClusterName:   cluster,
+		ClusterTag:    j.Tag,
+		NativeJobID:   j.JobID,
+		StepID:        item.StepID,
+		Owner:         j.Owner,
+		Slot:          j.Slot,
+		Collectors:    s.agentNames(item.Collectors),
+		Operation:     service.CollectionOperationSet,
+	})
+	if e != nil || !result.Accepted() {
 		// 超时和重复添加竞态都必须重新读登记；不重试 add。
 		checkCtx, cancel := context.WithTimeout(s.ctx, 25*time.Second)
 		s.observeNodeLocked(checkCtx, &n, true)
@@ -635,6 +642,9 @@ func (s *Service) dispatchItem(ctx context.Context, cluster string, item BatchIt
 		if rechecked.Status == "ready" && rechecked.RegisteredAt != "" && sameCollectors(item.Collectors, rechecked.Collectors) {
 			item = rechecked
 			return fail("waiting_samples", "响应不确定后已核实登记满足，继续等待新样本")
+		}
+		if e != nil {
+			return fail("unknown", e.Error())
 		}
 		return fail("unknown", "登记响应未确认；未重试下发，再次提交前需核对登记")
 	}
@@ -677,53 +687,21 @@ func (s *Service) visitActiveBatches(ctx context.Context, visit func(Batch) erro
 		after = rows[len(rows)-1].ID
 	}
 }
-func (s *Service) collectionPayload(j jobs.AdminJob, collectors []string) (map[string]any, error) {
-	names := []string{}
+
+// agentNames 把 Spectra 采集器名映射为节点侧实例名（别名映射语义保持不变）。
+func (s *Service) agentNames(collectors []string) []string {
+	names := make([]string, 0, len(collectors))
 	for _, c := range collectors {
 		names = append(names, s.agentName(c))
 	}
-	body := map[string]any{"opt": "add", "Lens": names}
-	switch j.ClusterType {
-	case "condor":
-		parts := strings.Split(j.JobID, ".")
-		if len(parts) != 2 || j.Slot == "" {
-			return nil, fmt.Errorf("无法确认 Condor 作业身份或执行 slot")
-		}
-		cid, e := strconv.ParseUint(parts[0], 10, 64)
-		if e != nil {
-			return nil, e
-		}
-		pid, e := strconv.ParseUint(parts[1], 10, 64)
-		if e != nil {
-			return nil, e
-		}
-		// 核心 json2JobOpt 以 uint32 读取节点内键；命名空间哈希必须在该范围内。
-		internal, _ := strconv.ParseUint(identity(j.ClusterName, j.Tag, j.JobID, j.SubmittedAt)[:8], 16, 32)
-		if internal == 0 {
-			internal = 1
-		}
-		body["JobID"] = internal
-		body["slot"] = j.Slot
-		body["sub_attr"] = map[string]any{"cluster_id": cid, "proc_id": pid, "owner": j.Owner}
-	case "slurm":
-		parts := strings.Split(j.JobID, ".")
-		jid, e := strconv.ParseUint(parts[0], 10, 64)
-		if e != nil || jid == 0 {
-			return nil, fmt.Errorf("Slurm 作业 ID 无效")
-		}
-		step := uint64(0)
-		if len(parts) > 1 {
-			step, e = strconv.ParseUint(parts[1], 10, 32)
-			if e != nil {
-				return nil, e
-			}
-		}
-		body["JobID"] = jid
-		body["sub_attr"] = map[string]any{"job_id": jid, "step_id": step, "user": j.Owner}
-	default:
-		return nil, fmt.Errorf("不支持该调度器类型")
+	return names
+}
+
+func nodeBaseURL(n Node) string {
+	if len(n.endpoints) == 0 {
+		return ""
 	}
-	return body, nil
+	return strings.TrimRight(n.endpoints[0].BaseURL, "/")
 }
 
 // observeBatches 按集群合并活动批次的 ES 读取；作业离开调度队列后仍可确认到达样本。

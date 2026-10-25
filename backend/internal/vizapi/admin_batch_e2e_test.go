@@ -65,21 +65,28 @@ func TestAdminBatchEndToEndMultiNodeWithElasticsearch(t *testing.T) {
 		switch path {
 		case "joblens/collectors/status":
 			fmt.Fprint(w, `{"status":"ok","collectors":[{"name":"cpumem_collector","scope":"job","period_ms":1000,"state":"idle"}]}`)
+		case "joblens/capabilities":
+			fmt.Fprint(w, `{"inventory_version":1,"collection_control_version":1,"native_identity_selectors":true}`)
 		case "joblens/jobs":
 			list := []any{}
 			if registration := registrations[host]; registration != nil {
 				list = append(list, registration)
 			}
 			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "jobs": list})
-		case "joblens/condor_job":
+		case "joblens/collection":
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
-			if body["slot"] != "slot1_2" {
-				t.Errorf("dynamic slot lost: %+v", body)
+			selector, _ := body["selector"].(map[string]any)
+			// 端到端链路只允许原生选择器，命名空间与原生 ID 必须原样到达 Agent。
+			if selector["native_job_id"] != "1.0" || selector["cluster_name"] != "c" || selector["cluster_tag"] != "t" {
+				t.Errorf("native selector lost: %+v", body)
+			}
+			if _, ok := body["JobID"]; ok {
+				t.Errorf("fabricated internal ID dispatched: %+v", body)
 			}
 			adds[host]++
-			registrations[host] = map[string]any{"JobID": body["JobID"], "NativeJobID": "1.0", "clusterTag": "t", "subtype": "condor", "sub_attr": map[string]any{"owner": "alice"}, "CollectorNames": body["Lens"]}
-			fmt.Fprint(w, `{"status":"ok"}`)
+			registrations[host] = map[string]any{"JobID": 11, "NativeJobID": "1.0", "clusterTag": "t", "subtype": "condor", "sub_attr": map[string]any{"owner": "alice"}, "CollectorNames": body["collectors"]}
+			fmt.Fprint(w, `{"status":"accepted"}`)
 		default:
 			fmt.Fprint(w, `{"status":"ok"}`)
 		}

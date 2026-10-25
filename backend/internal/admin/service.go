@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -23,6 +24,7 @@ type snapshotCache struct {
 type Service struct {
 	deps            Dependencies
 	client          *http.Client
+	control         *service.ControlDispatcher
 	now             func() time.Time
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -55,8 +57,13 @@ func New(d Dependencies) *Service {
 	if now == nil {
 		now = time.Now
 	}
+	control := d.Control
+	if control == nil {
+		// add 不重试：保留“响应不确定后重新读登记”的既有语义。
+		control = service.NewControlDispatcher(service.ControlOptions{Client: c})
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{deps: d, client: c, now: now, ctx: ctx, cancel: cancel, snapshots: map[string]snapshotCache{}, observations: map[string]nodeObservation{}, hardware: map[string]hardwareObservation{}, nodeLocks: map[string]nodeGate{}, queued: map[string]bool{}, nodeQueue: make(chan Node, 512), batchQueue: make(chan string, 128), preflightSlots: make(chan struct{}, 4), dispatchSlots: make(chan struct{}, 2)}
+	return &Service{deps: d, client: c, control: control, now: now, ctx: ctx, cancel: cancel, snapshots: map[string]snapshotCache{}, observations: map[string]nodeObservation{}, hardware: map[string]hardwareObservation{}, nodeLocks: map[string]nodeGate{}, queued: map[string]bool{}, nodeQueue: make(chan Node, 512), batchQueue: make(chan string, 128), preflightSlots: make(chan struct{}, 4), dispatchSlots: make(chan struct{}, 2)}
 }
 func (s *Service) Close() { s.cancel(); s.wg.Wait() }
 func (s *Service) clusters() []jobs.ClusterInfo {
