@@ -586,8 +586,13 @@ func (d *ControlDispatcher) discoverCapabilities(ctx context.Context, base strin
 
 func parseAgentCapabilities(document map[string]any) AgentCapabilities {
 	caps := AgentCapabilities{
-		JobScope:      stringValue(document["job_scope"]),
-		SchemaVersion: stringValue(document["schema_version"]),
+		JobScope: stringValue(document["job_scope"]),
+		// The Agent capability field is db_schema_version; schema_version is
+		// accepted as a legacy alias so older spellings still surface.
+		SchemaVersion: stringValue(document["db_schema_version"]),
+	}
+	if caps.SchemaVersion == "" {
+		caps.SchemaVersion = stringValue(document["schema_version"])
 	}
 	if v, ok := intValue(document["inventory_version"]); ok {
 		caps.InventoryVersion = v

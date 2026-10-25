@@ -623,3 +623,20 @@ func collectFieldNames(value any) map[string]bool {
 	}
 	return names
 }
+
+func TestParseAgentCapabilitiesPrefersDBSchemaVersion(t *testing.T) {
+	caps := parseAgentCapabilities(map[string]any{
+		"inventory_version":          1,
+		"collection_control_version": 1,
+		"native_identity_selectors":  true,
+		"db_schema_version":          "3",
+		"schema_version":             "legacy",
+	})
+	if caps.SchemaVersion != "3" {
+		t.Fatalf("expected primary db_schema_version, got %q", caps.SchemaVersion)
+	}
+	legacy := parseAgentCapabilities(map[string]any{"schema_version": "2"})
+	if legacy.SchemaVersion != "2" {
+		t.Fatalf("expected legacy schema_version alias to work, got %q", legacy.SchemaVersion)
+	}
+}
