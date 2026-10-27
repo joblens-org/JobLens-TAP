@@ -14,10 +14,10 @@ import (
 
 // MappingEntry 单个集群的本地补充配置（顶层 map 的值），四个键对齐 legacy extra_cfg
 type MappingEntry struct {
-	Pool           string            `yaml:"pool"`            // condor 收集池
-	FallbackSchedd string            `yaml:"fallback_schedd"` // 组不匹配时的默认 schedd
+	Pool           string            `yaml:"pool"`             // condor 收集池
+	FallbackSchedd string            `yaml:"fallback_schedd"`  // 组不匹配时的默认 schedd
 	GroupScheddMap map[string]string `yaml:"group_schedd_map"` // 用户组 → schedd
-	SlurmConf      string            `yaml:"slurm_conf"`      // slurm 集群配置文件路径（可相对）
+	SlurmConf      string            `yaml:"slurm_conf"`       // slurm 集群配置文件路径（可相对）
 }
 
 // Mappings 已解析的集群映射（cluster_name → MappingEntry）

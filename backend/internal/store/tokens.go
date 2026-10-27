@@ -15,14 +15,14 @@ import (
 
 // AgentToken 对应 agent_tokens 一行（username 为主键）。
 type AgentToken struct {
-	Username    string
-	Token       string
-	UserGroups  string
-	IsAdmin     bool
-	CreatedAt   string
-	ExpiresAt   string
-	Revoked     bool
-	LastUsedAt  sql.NullString
+	Username   string
+	Token      string
+	UserGroups string
+	IsAdmin    bool
+	CreatedAt  string
+	ExpiresAt  string
+	Revoked    bool
+	LastUsedAt sql.NullString
 }
 
 const agentTokenColumns = `username, token, user_groups, is_admin, created_at, expires_at,

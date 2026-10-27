@@ -25,9 +25,9 @@ func TestRepoRegistryFile(t *testing.T) {
 	}
 
 	agentNames := map[string]string{
-		"cpumem":      "cpumem_collector",
+		"cpumem":       "cpumem_collector",
 		"new_io_usage": "new_io_usage_collector",
-		"fs_metadata": "fs_metadata_collector",
+		"fs_metadata":  "fs_metadata_collector",
 	}
 	for collector, want := range agentNames {
 		if got := r.GetAgentName(collector); got != want {

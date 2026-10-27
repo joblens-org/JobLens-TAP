@@ -79,9 +79,9 @@ func TestBuildDefaultRegistry_Aliases(t *testing.T) {
 
 	// 内置别名能否正确解析
 	cases := []struct {
-		alias   string
-		wantES  string
-		wantOK  bool
+		alias  string
+		wantES string
+		wantOK bool
 	}{
 		{"cpu", "data.summary.cpuPercent", true},
 		{"mem", "data.summary.mem_rss_kb", true},
