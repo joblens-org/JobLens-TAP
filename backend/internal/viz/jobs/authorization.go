@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/scheduler"
@@ -30,8 +32,64 @@ func (s *Service) lookupJob(ctx context.Context, rc *ResolvedCluster, tag, jobID
 	return lookup.LookupJob(ctx, scheduler.Query{JobID: jobID})
 }
 
-// cachedLookupJob 走进程内 TTL 缓存的权威查询：正结果（调度器命中）缓存
-// VisibilityCacheTTL（默认 30s），负结果（调度器确认不存在）缓存 2s，错误不缓存。
+// maxConcurrentProbes 限制进程内并发调度器探测总数：批量授权（作业间并行 × tag
+// 并行）的瞬时并发上界，保护 RESTD/condor_q 不被单机突发打爆。
+const maxConcurrentProbes = 32
+
+// grantSaveEntry 记录最近一次成功落库的 grant：同 owner/submitted 且窗口内跳过重复写。
+type grantSaveEntry struct {
+	owner     string
+	submitted time.Time
+	savedAt   time.Time
+}
+
+// grantSaveDedupTTL 是 grant 写入去重窗口（探测正缓存 TTL 的一半，缓存禁用时为 0
+// 即不去重）。窗口内跳过落库只影响 VerifiedUntil 推进粒度（≤ 窗口长），
+// 历史窗口在窗口过期后的下次落库追平。
+func (s *Service) grantSaveDedupTTL() time.Duration {
+	if s.lookupCache == nil || s.lookupCache.positive <= 0 {
+		return 0
+	}
+	return s.lookupCache.positive / 2
+}
+
+// shouldSaveGrant 报告该 grant 是否需要落库：与去重窗口内已落库记录的
+// owner/submitted 一致时跳过（重复轮询仅推进 VerifiedUntil，无需每次持久化）。
+func (s *Service) shouldSaveGrant(key store.JobGrantKey, grant *store.JobOwnershipGrant, observed time.Time) bool {
+	ttl := s.grantSaveDedupTTL()
+	if ttl <= 0 || s.grantSaves == nil {
+		return true
+	}
+	k := grantSaveKey(key)
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	entry, ok := s.grantSaves[k]
+	return !ok || entry.owner != grant.Owner || !entry.submitted.Equal(grant.SubmittedAt) || observed.Sub(entry.savedAt) >= ttl
+}
+
+// rememberGrantSave 记录一次成功落库；容量超限时整体重置（去重仅是写频优化，
+// 丢失窗口只造成一次多余写入）。
+func (s *Service) rememberGrantSave(key store.JobGrantKey, grant *store.JobOwnershipGrant, observed time.Time) {
+	if s.grantSaves == nil {
+		return
+	}
+	const maxGrantSaveEntries = 8192
+	k := grantSaveKey(key)
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
+	if len(s.grantSaves) >= maxGrantSaveEntries {
+		s.grantSaves = make(map[string]grantSaveEntry)
+	}
+	s.grantSaves[k] = grantSaveEntry{owner: grant.Owner, submitted: grant.SubmittedAt, savedAt: observed}
+}
+
+// grantSaveKey 归一 grant 写入去重键（与 store 键字段一一对应）。
+func grantSaveKey(key store.JobGrantKey) string {
+	return key.ClusterName + "|" + key.Tag + "|" + key.JobID
+}
+
+// cachedLookupJob 走进程内 TTL 缓存的权威查询：正结果与负结果对称缓存
+// VisibilityCacheTTL（默认 30s，见 JobLookupCache），错误不缓存。
 // key 绑定真实集群名 + tag + jobID，避免跨集群/跨 schedd 串扰。
 func (s *Service) cachedLookupJob(ctx context.Context, rc *ResolvedCluster, clusterName, tag, jobID string) (*scheduler.Job, error) {
 	if s.lookupCache == nil {
@@ -79,13 +137,36 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 		return nil, ErrJobNotVisible
 	}
 	scope := &AuthorizedJobScope{username: req.Username, jobID: req.JobID, cluster: ResolvedCluster{Name: name, DisplayName: rc.DisplayName, Type: rc.Type}, bounds: make(map[string]JobTimeBounds), historical: true}
+	// 先并行探测全部 tag（调度器查询相互独立，是授权时延的大头）；grant 判定与
+	// 落库保持串行，保持既有失败降级、窗口交叉与去重语义。probeSem 限制进程内
+	// 并发探测总数，避免批量授权瞬间打爆 RESTD/condor_q。
+	type tagProbe struct {
+		job *scheduler.Job
+		err error
+	}
+	probes := make([]tagProbe, len(tags))
+	var probeWg sync.WaitGroup
+	for i, tag := range tags {
+		probeWg.Add(1)
+		go func(i int, tag string) {
+			defer probeWg.Done()
+			if s.probeSem != nil {
+				s.probeSem <- struct{}{}
+				defer func() { <-s.probeSem }()
+			}
+			job, err := s.cachedLookupJob(ctx, rc, name, tag, req.JobID)
+			probes[i] = tagProbe{job: job, err: err}
+		}(i, tag)
+	}
+	probeWg.Wait()
+
 	// lookupErrs 记录失败的 tag：管理员路径允许个别 schedd 下线时继续尝试其它 tag，
 	// 但只要最终没有命中任何作业/grant，就不能断言“作业不存在”（那会变成 J01）。
 	lookupErrs := make([]error, 0, len(tags))
-	for _, tag := range tags {
+	for i, tag := range tags {
 		key := store.JobGrantKey{ClusterName: name, Tag: tag, JobID: req.JobID}
 		observed := s.now().UTC()
-		job, err := s.cachedLookupJob(ctx, rc, name, tag, req.JobID)
+		job, err := probes[i].job, probes[i].err
 		if err != nil {
 			// 管理员全量 tag 是"尽力覆盖"语义：个别 schedd 下线时降级跳过，
 			// 最坏结果是该 tag 上的作业对管理员不可见（fail-closed 拒绝，不越权）；
@@ -112,7 +193,10 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				return nil, fmt.Errorf("%w: job %s queue time %s is after now %s", ErrInvalidJobEvidence, req.JobID, submitted, observed)
 			}
 			grant = &store.JobOwnershipGrant{JobGrantKey: key, Owner: job.Owner, SubmittedAt: submitted, VerifiedUntil: observed}
-			if s.store != nil {
+			// 活跃作业的重复轮询会以相同 owner/submitted 反复落库（仅 VerifiedUntil
+			// 推进），SQLite 写频从每请求每作业降为每去重窗口每作业；窗口内跳过
+			// 落库只影响 VerifiedUntil 推进粒度（≤ 窗口长），历史窗口在下次落库追平。
+			if s.store != nil && s.shouldSaveGrant(key, grant, observed) {
 				if err := s.store.SaveJobOwnershipGrant(ctx, *grant); err != nil {
 					if errors.Is(err, store.ErrStaleJobObservation) {
 						current, currentErr := s.store.GetJobOwnershipGrant(ctx, key)
@@ -126,6 +210,8 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 					} else {
 						return nil, err
 					}
+				} else {
+					s.rememberGrantSave(key, grant, observed)
 				}
 			}
 			if job.Owner != req.Username {

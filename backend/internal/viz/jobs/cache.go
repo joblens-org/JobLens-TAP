@@ -225,8 +225,11 @@ type lookupEntry struct {
 //
 //   - 正结果（调度器报告作业存在）缓存 positiveTTL（取 VisibilityCacheTTL，默认 30s）：
 //     joblist 每 30s 静默刷新整页作业时，同一作业的调度器探测直接命中，不再逐次打上游；
-//   - 负结果（调度器确认不存在）缓存 negativeTTL（默认 2s，对齐 VisibilityCache）：
-//     避免刚提交、尚未被调度器索引到的作业被隐藏；
+//   - 负结果（调度器确认不存在）与正结果同 TTL：探测语义是「该 jobID 是否在此
+//     schedd」，作业实例不会迁移 schedd，负结果翻转仅发生在跨 schedd 撞号（罕见）。
+//     若沿用秒级负 TTL，「1 个 tag 命中、其余 tag 未命中」的多 schedd 集群会在每次
+//     刷新时对全部未命中 tag 重新串行探测，成为授权热路径的主导成本；对称缓存的
+//     最坏影响是刚提交作业的可见延迟与正缓存同阶（≤30s，前端下轮刷新自愈）；
 //   - 上游错误不缓存：调度器暂时不可用不得在 TTL 内被固化为不可见；
 //   - positiveTTLSeconds <= 0 时禁用（测试与特殊配置）。
 //
@@ -240,11 +243,12 @@ type JobLookupCache struct {
 	now      func() time.Time
 }
 
-// NewJobLookupCache 以默认负 TTL（2s）构造；positiveTTLSeconds <= 0 表示禁用。
+// NewJobLookupCache 构造；positiveTTLSeconds <= 0 表示禁用（负结果对称同 TTL）。
 func NewJobLookupCache(positiveTTLSeconds int) *JobLookupCache {
+	ttl := time.Duration(positiveTTLSeconds) * time.Second
 	return &JobLookupCache{
-		positive: time.Duration(positiveTTLSeconds) * time.Second,
-		negative: defaultNegativeVisibilityTTL,
+		positive: ttl,
+		negative: ttl,
 		entries:  make(map[string]lookupEntry),
 		now:      time.Now,
 	}

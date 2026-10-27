@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/joblens/tap/internal/cluster"
@@ -104,6 +105,9 @@ type Service struct {
 	jobCache    *JobQueryCache
 	visibility  *VisibilityCache
 	lookupCache *JobLookupCache
+	probeSem    chan struct{}
+	grantMu     sync.Mutex
+	grantSaves  map[string]grantSaveEntry
 	now         func() time.Time
 
 	// 可替换接缝（生产由 NewService 设定默认实现；测试可替换以隔离上游）。
@@ -132,6 +136,8 @@ func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) 
 		jobCache:    NewJobQueryCache(jobTTL),
 		visibility:  NewVisibilityCache(visTTL),
 		lookupCache: NewJobLookupCache(visTTL),
+		probeSem:    make(chan struct{}, maxConcurrentProbes),
+		grantSaves:  make(map[string]grantSaveEntry),
 		now:         time.Now,
 	}
 	svc.QueryUserJobs = func(ctx context.Context, rc *ResolvedCluster, username string, groups []string) ([]map[string]any, bool, error) {

@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/scheduler"
+	"github.com/joblens/tap/internal/store"
 )
 
 // ---- JobQueryCache ----
@@ -254,17 +257,17 @@ func TestLookupCachePositiveHitWithinTTL(t *testing.T) {
 	}
 }
 
-func TestLookupCacheNegativeHitWithinShortTTL(t *testing.T) {
+func TestLookupCacheNegativeMatchesPositiveTTL(t *testing.T) {
 	cache := NewJobLookupCache(30)
 	now := time.Unix(1_000_000, 0)
 	cache.now = func() time.Time { return now }
 	cache.Set("c|tag|1.0", nil)
 	if _, ok := cache.Get("c|tag|1.0"); !ok {
-		t.Fatal("负结果在 2s 内应命中（含 job=nil 与未命中的区分）")
+		t.Fatal("负结果在正 TTL 内应命中（含 job=nil 与未命中的区分）")
 	}
-	now = now.Add(2 * time.Second)
+	now = now.Add(30 * time.Second)
 	if _, ok := cache.Get("c|tag|1.0"); ok {
-		t.Fatal("到达负 TTL 应过期")
+		t.Fatal("对称 TTL 到期应过期")
 	}
 }
 
@@ -281,5 +284,86 @@ func TestLookupCacheKeyIsolation(t *testing.T) {
 	cache.Set("c1|tag|1.0", &scheduler.Job{JobID: "1.0"})
 	if _, ok := cache.Get("c2|tag|1.0"); ok {
 		t.Fatal("不同集群/ tag 的 key 不应互相命中")
+	}
+}
+
+// ---- AuthorizeJob 探测并行化与 grant 写入去重 ----
+
+// TestGrantSaveDedupWindow：窗口内同 owner/submitted 跳过落库；
+// owner 变化或窗口过期恢复落库。
+func TestGrantSaveDedupWindow(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Viz.VisibilityCacheTTL = 30
+	svc := NewService(cfg, nil, nil)
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+
+	key := store.JobGrantKey{ClusterName: "c", Tag: "a", JobID: "1.0"}
+	grant := &store.JobOwnershipGrant{JobGrantKey: key, Owner: "alice", SubmittedAt: now.Add(-time.Hour)}
+	other := &store.JobOwnershipGrant{JobGrantKey: key, Owner: "bob", SubmittedAt: grant.SubmittedAt}
+
+	if !svc.shouldSaveGrant(key, grant, now) {
+		t.Fatal("首次应落库")
+	}
+	svc.rememberGrantSave(key, grant, now)
+	if svc.shouldSaveGrant(key, grant, now.Add(5*time.Second)) {
+		t.Fatal("窗口内同 owner/submitted 应跳过")
+	}
+	if !svc.shouldSaveGrant(key, other, now.Add(6*time.Second)) {
+		t.Fatal("owner 变化应落库")
+	}
+	if !svc.shouldSaveGrant(key, grant, now.Add(20*time.Second)) {
+		t.Fatal("去重窗口过期应落库")
+	}
+}
+
+// TestAuthorizeJobSkipsRedundantGrantSave：端到端验证活跃作业重复轮询不再
+// 反复推进 VerifiedUntil 落库（去重窗口内），窗口过期后恢复推进。
+func TestAuthorizeJobSkipsRedundantGrantSave(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Viz.VisibilityCacheTTL = 30
+	svc := NewService(cfg, nil, openTestStore(t))
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return now }
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) {
+		return &ResolvedCluster{Name: "canonical", Type: "condor", Tags: []string{"a"}, Meta: &model.ClusterMeta{Name: "canonical", Type: "condor", Tags: []string{"a"}}}, nil
+	}
+	svc.LookupJobFunc = func(context.Context, *ResolvedCluster, string, string) (*scheduler.Job, error) {
+		return &scheduler.Job{JobID: "1.0", Owner: "alice", QueueTime: "2026-10-27T09:00:00Z"}, nil
+	}
+	req := JobAccessRequest{ClusterName: "canonical", Username: "alice", JobID: "1.0", Groups: []string{"ga"}}
+	key := store.JobGrantKey{ClusterName: "canonical", Tag: "a", JobID: "1.0"}
+	readVerifiedUntil := func() time.Time {
+		t.Helper()
+		saved, err := svc.store.GetJobOwnershipGrant(context.Background(), key)
+		if err != nil || saved == nil {
+			t.Fatalf("saved=%+v err=%v", saved, err)
+		}
+		return saved.VerifiedUntil
+	}
+
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVerifiedUntil(); !got.Equal(now) {
+		t.Fatalf("首次落库 VerifiedUntil=%s want %s", got, now)
+	}
+
+	// 去重窗口（15s）内重复轮询：不再落库，VerifiedUntil 停在首次观测。
+	now = now.Add(5 * time.Second)
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVerifiedUntil(); !got.Equal(time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("窗口内不应推进落库：VerifiedUntil=%s", got)
+	}
+
+	// 窗口过期后恢复推进。
+	now = now.Add(15 * time.Second)
+	if _, err := svc.AuthorizeJob(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := readVerifiedUntil(); !got.Equal(now) {
+		t.Fatalf("窗口过期应恢复推进：VerifiedUntil=%s want %s", got, now)
 	}
 }
