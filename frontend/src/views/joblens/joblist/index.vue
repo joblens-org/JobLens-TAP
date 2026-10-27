@@ -309,11 +309,11 @@ import {
   getHtcJobs,
   getJoblensServices,
   getUserGroups,
-  getJobIsMonitored,
+  getJobsAreMonitoring,
   updateMonitorRecordNote,
   updateMonitorRecordArchive,
 } from '@/api/joblens'
-import type { HtcJobQuery } from '@/api/joblens'
+import type { HtcJobQuery, JobsAreMonitoringData } from '@/api/joblens'
 import { calculateDuration, getStatusType, getShortHostname } from '@/utils/format'
 import { formatServerTimeLocal } from '@/domain/datetime'
 import { JOB_LIST_REFRESH_INTERVAL } from '@/utils/constants'
@@ -883,63 +883,62 @@ function getJobDetail(jobDetail: any) {
 // 并发作业状态查询
 // ============================================================
 
-/** 并发查询当前页所有作业的监视状态（并发池限制，旧批次响应失效丢弃） */
+/**
+ * 批量查询当前页 RUNNING 作业的监视状态（单次请求替代逐行 N+1）。
+ *
+ * - 只查询 Operation 列需要状态的行：RUNNING 且有工作节点；
+ *   其余行（非 RUNNING / 无节点）按钮恒禁用，无需状态；
+ * - 不查 ES：is_monitoring 由后端按调度器授权结果判定；
+ * - statusFetchBatch 仍是翻页/数据变化后的旧响应失效保护（非单飞合并，
+ *   批量请求本身已消除请求堆叠）。
+ */
 async function fetchPageJobStatus(pageData: any[]) {
   if (!Array.isArray(pageData) || pageData.length === 0) return
 
+  const targets = pageData.filter(job => job.jobStatus === 'RUNNING' && job.JobNodeList)
+  if (targets.length === 0) return
+
   // 新批次自增，使之前批次的响应全部失效
   const batch = ++statusFetchBatch
-  // 并发上限：避免 pageSize=100 时一次性发出 100 个并发请求
-  const CONCURRENCY = 6
-  const results: { jobId: string; status: any; success: boolean }[] = new Array(pageData.length)
-  let cursor = 0
 
-  const worker = async () => {
-    while (cursor < pageData.length) {
-      const index = cursor++
-      const job = pageData[index]
-      const payload = {
-        jobId: job.jobId,
-        // 统一使用原始集群名（selectedCluster），与 fetchData 保持一致；
-        // display_name 只用于展示，不能作为 API 参数
-        cluster_name: selectedCluster.value,
-        user_groups: job.HepJob_RealGroup ? [job.HepJob_RealGroup] : [],
-      }
-      try {
-        const response = await getJobIsMonitored(payload)
-        results[index] = { jobId: job.jobId, status: response, success: true }
-      } catch (error: any) {
-        console.error(`Job ${job.jobId} status query failed:`, error)
-        results[index] = { jobId: job.jobId, status: null, success: false }
-      }
+  const markAllFailed = () => {
+    const failed: Record<string, any> = {}
+    for (const job of targets) {
+      failed[job.jobId] = { is_monitoring: false, _error: true }
     }
+    jobStatusMap.value = { ...jobStatusMap.value, ...failed }
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, pageData.length) }, () => worker())
-  )
-
-  // 期间翻页/数据已变化：丢弃本次结果，避免旧状态污染新列表
-  if (batch !== statusFetchBatch) return
-
-  // 组装最终的状态字典
-  const newStatusMap: Record<string, any> = {}
-  results.forEach(res => {
-    if (!res) return
-    if (res.success) {
-      // 后端返回格式: { is_monitoring, time_diff }
-      newStatusMap[res.jobId] = res.status
-    } else {
-      // 查询失败哨兵：与 RunningJobTable 的 _error 分支配合，
-      // 显示失败态而非永久 Loading 转圈
-      newStatusMap[res.jobId] = { is_monitoring: false, _error: true }
+  try {
+    const payload: JobsAreMonitoringData = {
+      cluster_name: selectedCluster.value,
+      // 管理员代查时透传目标用户名；统一使用原始集群名（display_name 只用于展示）
+      jobs: targets.map(job => ({
+        jobId: job.jobId,
+        user_groups: job.HepJob_RealGroup ? [job.HepJob_RealGroup] : [],
+      })),
     }
-  })
+    if (isAdmin.value && targetUsername.value.trim()) {
+      payload.target_username = targetUsername.value.trim()
+    }
 
-  // 合并更新（Vue3 响应式直接赋值）
-  jobStatusMap.value = {
-    ...jobStatusMap.value,
-    ...newStatusMap,
+    const response = await getJobsAreMonitoring(payload)
+    if (batch !== statusFetchBatch) return
+
+    const statuses = response?.data?.statuses
+    if (response?.status !== '200' || !statuses) {
+      // HTTP 层错误已被 axios 拦截器归一为 resolved envelope，走这里标记失败态
+      markAllFailed()
+      return
+    }
+    jobStatusMap.value = {
+      ...jobStatusMap.value,
+      ...statuses,
+    }
+  } catch (error) {
+    if (batch !== statusFetchBatch) return
+    console.error('Batch job status query failed:', error)
+    markAllFailed()
   }
 }
 </script>

@@ -7,6 +7,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/joblens/tap/internal/scheduler"
 )
 
 // CachedQuery 是 JobQueryCache 缓存的值：汇聚后的全量作业列表 + partial 标记。
@@ -211,4 +213,71 @@ func (c *VisibilityCache) Lookup(ctx context.Context, key string, loader func(co
 	close(pending.done)
 	c.mu.Unlock()
 	return value, err
+}
+
+// lookupEntry 是单条调度器权威查询缓存：job 为 nil 表示「调度器确认不存在」（负缓存）。
+type lookupEntry struct {
+	job       *scheduler.Job
+	expiresAt time.Time
+}
+
+// JobLookupCache 进程内 TTL 缓存：AuthorizeJob 的 per-tag LookupJob 结果。
+//
+//   - 正结果（调度器报告作业存在）缓存 positiveTTL（取 VisibilityCacheTTL，默认 30s）：
+//     joblist 每 30s 静默刷新整页作业时，同一作业的调度器探测直接命中，不再逐次打上游；
+//   - 负结果（调度器确认不存在）缓存 negativeTTL（默认 2s，对齐 VisibilityCache）：
+//     避免刚提交、尚未被调度器索引到的作业被隐藏；
+//   - 上游错误不缓存：调度器暂时不可用不得在 TTL 内被固化为不可见；
+//   - positiveTTLSeconds <= 0 时禁用（测试与特殊配置）。
+//
+// 不做单飞合并：joblist 的状态查询已收敛为单条批量请求，批内作业天然去重，
+// 剩余的并发未命中重叠极小，重复一次探测的代价低于单飞槽位的复杂度。
+type JobLookupCache struct {
+	mu       sync.Mutex
+	positive time.Duration
+	negative time.Duration
+	entries  map[string]lookupEntry
+	now      func() time.Time
+}
+
+// NewJobLookupCache 以默认负 TTL（2s）构造；positiveTTLSeconds <= 0 表示禁用。
+func NewJobLookupCache(positiveTTLSeconds int) *JobLookupCache {
+	return &JobLookupCache{
+		positive: time.Duration(positiveTTLSeconds) * time.Second,
+		negative: defaultNegativeVisibilityTTL,
+		entries:  make(map[string]lookupEntry),
+		now:      time.Now,
+	}
+}
+
+// Get 取缓存；未命中/过期（惰性删除）返回 (nil, false)。
+func (c *JobLookupCache) Get(key string) (*scheduler.Job, bool) {
+	if c.positive <= 0 {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if !c.now().Before(entry.expiresAt) {
+		delete(c.entries, key)
+		return nil, false
+	}
+	return entry.job, true
+}
+
+// Set 写缓存：job 非 nil 按正 TTL，nil 按负 TTL；TTL 禁用时为空操作。
+func (c *JobLookupCache) Set(key string, job *scheduler.Job) {
+	if c.positive <= 0 {
+		return
+	}
+	ttl := c.positive
+	if job == nil {
+		ttl = c.negative
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[key] = lookupEntry{job: job, expiresAt: c.now().Add(ttl)}
 }

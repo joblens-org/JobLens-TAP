@@ -175,6 +175,30 @@ export interface JobIsMonitoredResponse {
   }
 }
 
+/** 批量监视状态查询（joblist 页专用，不查 ES，is_monitoring 取调度器授权结果） */
+export interface JobsAreMonitoringData {
+  cluster_name?: string
+  target_username?: string
+  jobs: Array<{
+    jobId: string
+    user_groups?: string[]
+  }>
+}
+
+export interface JobMonitorStatus {
+  is_monitoring: boolean
+  /** true 表示调度器查询失败（展示失败态，与「不可监视」区分） */
+  _error?: boolean
+}
+
+export interface JobsAreMonitoringResponse {
+  status: string
+  msg: string
+  data?: {
+    statuses?: Record<string, JobMonitorStatus>
+  }
+}
+
 export interface MonitorRecordData {
   jobInfo: Record<string, any>
   cluster_name: string

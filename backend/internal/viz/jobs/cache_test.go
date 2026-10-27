@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/joblens/tap/internal/scheduler"
 )
 
 // ---- JobQueryCache ----
@@ -231,5 +233,53 @@ func TestVisibilityClearResets(t *testing.T) {
 	cache.Clear()
 	if _, ok := cache.get("k", cache.now()); ok {
 		t.Fatal("Clear 后应未命中")
+	}
+}
+
+// ---- JobLookupCache ----
+
+func TestLookupCachePositiveHitWithinTTL(t *testing.T) {
+	cache := NewJobLookupCache(30)
+	now := time.Unix(1_000_000, 0)
+	cache.now = func() time.Time { return now }
+	want := &scheduler.Job{JobID: "1.0", Owner: "alice"}
+	cache.Set("c|tag|1.0", want)
+	got, ok := cache.Get("c|tag|1.0")
+	if !ok || got != want {
+		t.Fatalf("got=%+v ok=%v", got, ok)
+	}
+	now = now.Add(30 * time.Second)
+	if _, ok := cache.Get("c|tag|1.0"); ok {
+		t.Fatal("到达正 TTL 应过期")
+	}
+}
+
+func TestLookupCacheNegativeHitWithinShortTTL(t *testing.T) {
+	cache := NewJobLookupCache(30)
+	now := time.Unix(1_000_000, 0)
+	cache.now = func() time.Time { return now }
+	cache.Set("c|tag|1.0", nil)
+	if _, ok := cache.Get("c|tag|1.0"); !ok {
+		t.Fatal("负结果在 2s 内应命中（含 job=nil 与未命中的区分）")
+	}
+	now = now.Add(2 * time.Second)
+	if _, ok := cache.Get("c|tag|1.0"); ok {
+		t.Fatal("到达负 TTL 应过期")
+	}
+}
+
+func TestLookupCacheDisabledWhenTTLNonPositive(t *testing.T) {
+	cache := NewJobLookupCache(0)
+	cache.Set("c|tag|1.0", &scheduler.Job{JobID: "1.0"})
+	if _, ok := cache.Get("c|tag|1.0"); ok {
+		t.Fatal("ttl<=0 应禁用缓存")
+	}
+}
+
+func TestLookupCacheKeyIsolation(t *testing.T) {
+	cache := NewJobLookupCache(30)
+	cache.Set("c1|tag|1.0", &scheduler.Job{JobID: "1.0"})
+	if _, ok := cache.Get("c2|tag|1.0"); ok {
+		t.Fatal("不同集群/ tag 的 key 不应互相命中")
 	}
 }

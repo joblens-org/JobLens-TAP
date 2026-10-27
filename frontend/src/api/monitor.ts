@@ -6,7 +6,7 @@ import type { AxiosResponse } from 'axios'
 import apiClient from './index'
 import { unwrapData } from './_envelope'
 import type {
-  HealthResponse, JobMonitorDataQuery, JobMonitorDataResponse, JobOptData, JobOptResponse, JobIsMonitoredData, JobIsMonitoredResponse, MonitorRecordData, MonitorRecordResponse, UserMonitorRecordQuery, UserMonitorRecord, JobRecordQuery, JobRecordResponse,
+  HealthResponse, JobMonitorDataQuery, JobMonitorDataResponse, JobOptData, JobOptResponse, JobIsMonitoredData, JobIsMonitoredResponse, JobsAreMonitoringData, JobsAreMonitoringResponse, MonitorRecordData, MonitorRecordResponse, UserMonitorRecordQuery, UserMonitorRecord, JobRecordQuery, JobRecordResponse,
 } from './types'
 
 export function checkHealth(): Promise<HealthResponse> {
@@ -23,6 +23,10 @@ export function joblensJobOpt(data: JobOptData): Promise<JobOptResponse> {
 
 export function getJobIsMonitored(data: JobIsMonitoredData): Promise<JobIsMonitoredResponse> {
   return apiClient.post('/joblens/job_is_monitoring', data).then((res: AxiosResponse) => res.data)
+}
+
+export function getJobsAreMonitoring(data: JobsAreMonitoringData): Promise<JobsAreMonitoringResponse> {
+  return apiClient.post('/joblens/jobs_are_monitoring', data).then((res: AxiosResponse) => res.data)
 }
 
 export function addMonitoredJobToHis(data: MonitorRecordData): Promise<MonitorRecordResponse> {

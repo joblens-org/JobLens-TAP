@@ -30,6 +30,25 @@ func (s *Service) lookupJob(ctx context.Context, rc *ResolvedCluster, tag, jobID
 	return lookup.LookupJob(ctx, scheduler.Query{JobID: jobID})
 }
 
+// cachedLookupJob 走进程内 TTL 缓存的权威查询：正结果（调度器命中）缓存
+// VisibilityCacheTTL（默认 30s），负结果（调度器确认不存在）缓存 2s，错误不缓存。
+// key 绑定真实集群名 + tag + jobID，避免跨集群/跨 schedd 串扰。
+func (s *Service) cachedLookupJob(ctx context.Context, rc *ResolvedCluster, clusterName, tag, jobID string) (*scheduler.Job, error) {
+	if s.lookupCache == nil {
+		return s.LookupJobFunc(ctx, rc, tag, jobID)
+	}
+	key := clusterName + "|" + tag + "|" + jobID
+	if job, ok := s.lookupCache.Get(key); ok {
+		return job, nil
+	}
+	job, err := s.LookupJobFunc(ctx, rc, tag, jobID)
+	if err != nil {
+		return job, err
+	}
+	s.lookupCache.Set(key, job)
+	return job, nil
+}
+
 func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*AuthorizedJobScope, error) {
 	if req.Username == "" || req.JobID == "" {
 		return nil, ErrJobNotVisible
@@ -66,7 +85,7 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 	for _, tag := range tags {
 		key := store.JobGrantKey{ClusterName: name, Tag: tag, JobID: req.JobID}
 		observed := s.now().UTC()
-		job, err := s.LookupJobFunc(ctx, rc, tag, req.JobID)
+		job, err := s.cachedLookupJob(ctx, rc, name, tag, req.JobID)
 		if err != nil {
 			// 管理员全量 tag 是"尽力覆盖"语义：个别 schedd 下线时降级跳过，
 			// 最坏结果是该 tag 上的作业对管理员不可见（fail-closed 拒绝，不越权）；

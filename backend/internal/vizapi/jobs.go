@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -137,6 +138,7 @@ func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/query_services", h.queryServices)
 	rg.POST("/joblens/job_monitor_data", h.jobMonitorData)
 	rg.POST("/joblens/job_is_monitoring", h.jobIsMonitoring)
+	rg.POST("/joblens/jobs_are_monitoring", h.jobsAreMonitoring)
 	rg.POST("/joblens/job_opt", h.jobOpt)
 }
 
@@ -553,6 +555,131 @@ func writeLegacyCheckMonitoringError(c *gin.Context, err error) {
 		Msg:    "Failed to check job is monitoring: " + err.Error(),
 		Data:   nil,
 	})
+}
+
+// batchJobStatusConcurrency 是批量状态查询的作业级并发上限：折中冷缓存首次加载
+// 时延与调度器瞬时压力（替代旧前端逐行 6 并发 × 每请求内 tag 串行探测的组合）。
+const batchJobStatusConcurrency = 12
+
+// batchJobStatusLimit 是单次批量请求的作业数上限（joblist 每页最多 100 行，留余量）。
+const batchJobStatusLimit = 200
+
+// jobsAreMonitoring 是 joblist 页专用的批量版 job_is_monitoring：
+//   - 整页作业一次请求，消除前端逐行 N+1 请求与并发单飞；
+//   - 不查 ES：本页只需要「作业当前是否可监视」，is_monitoring 取调度器授权结果
+//     （授权通过且调度器命中=true；仅历史授权/不可见=false），ES 存在性检查由
+//     详情页的 job_is_monitoring 继续承担（time_diff/first_seen/last_seen 仍来自 ES）；
+//   - 作业间有界并行，per-tag 调度器探测走 AuthorizeJob 的进程内 TTL 缓存；
+//   - 响应为旧 {status,msg,data} 形态，data.statuses 以 jobId 为键，HTTP 恒 200。
+func (h *jobHandler) jobsAreMonitoring(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	var body map[string]any
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(&body); err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	clusterName := stringOrEmpty(body["cluster_name"])
+	if clusterName == "" {
+		writeLegacyServices(c, "500", "Err:'cluster_name'", nil)
+		return
+	}
+	rawJobs, _ := body["jobs"].([]any)
+	if len(rawJobs) == 0 {
+		writeLegacyServices(c, "500", "Err:'jobs'", nil)
+		return
+	}
+	if len(rawJobs) > batchJobStatusLimit {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:jobs exceeds limit %d", batchJobStatusLimit), nil)
+		return
+	}
+	type batchItem struct {
+		jobID  string
+		groups []string
+	}
+	items := make([]batchItem, 0, len(rawJobs))
+	for _, raw := range rawJobs {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			writeLegacyServices(c, "500", "Err:'jobs' items must be objects", nil)
+			return
+		}
+		jobIDValue, hasJob := item["jobId"]
+		if !hasJob {
+			writeLegacyServices(c, "500", "Err:'jobs[].jobId'", nil)
+			return
+		}
+		jobID := jsonScalarString(jobIDValue)
+		if jobID == "" {
+			writeLegacyServices(c, "500", "Err:'jobs[].jobId'", nil)
+			return
+		}
+		items = append(items, batchItem{jobID: jobID, groups: stringListOrNil(item["user_groups"])})
+	}
+
+	isAdmin := user != nil && user.IsAdmin
+	target := stringOrEmpty(body["target_username"])
+	// 远端/会话用户组每请求只解析一次（admin+target 的远端组查询不随作业数放大）；
+	// admin 的 per-job 显式组在批内直接采用，与 EffectiveUserGroups 的分支次序一致：
+	// 显式组 > 目标远端组 > 会话组；非 admin 的显式组一律忽略（越权防护）。
+	baseGroups, err := usergroups.EffectiveUserGroups(h.vizConfig(), usergroups.SessionGroups(user), username, isAdmin, optionalString(target), nil)
+	if err != nil {
+		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		return
+	}
+	queryUser := username
+	if isAdmin && target != "" {
+		queryUser = target
+	}
+
+	statuses := make(map[string]any, len(items))
+	var mu sync.Mutex
+	sem := make(chan struct{}, batchJobStatusConcurrency)
+	var wg sync.WaitGroup
+	for _, it := range items {
+		wg.Add(1)
+		go func(it batchItem) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			groups := baseGroups
+			if isAdmin && it.groups != nil {
+				groups = it.groups
+			}
+			status := h.batchJobStatus(c.Request.Context(), queryUser, isAdmin, clusterName, it.jobID, groups)
+			mu.Lock()
+			statuses[it.jobID] = status
+			mu.Unlock()
+		}(it)
+	}
+	wg.Wait()
+	writeLegacyServices(c, "200", "get jobs monitor", gin.H{"statuses": statuses})
+}
+
+// batchJobStatus 计算单个作业的批量监视状态（不做 ES 存在性检查，见 jobsAreMonitoring）：
+//   - 授权通过且调度器命中（非历史授权）→ is_monitoring=true；
+//   - 仅历史授权（作业已从调度器消失，经存量 grant 放行）或不可见 → is_monitoring=false；
+//   - 调度器故障/证据异常 → is_monitoring=false + _error=true（前端展示失败态，
+//     与「不可见」的普通 false 区分，避免把依赖故障渲染成可监视）。
+func (h *jobHandler) batchJobStatus(ctx context.Context, username string, isAdmin bool, clusterName, jobID string, groups []string) gin.H {
+	scope, err := h.service.AuthorizeJob(ctx, jobs.JobAccessRequest{
+		ClusterName: clusterName,
+		Username:    username,
+		JobID:       jobID,
+		Groups:      groups,
+		IsAdmin:     isAdmin,
+	})
+	if err != nil {
+		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
+			return gin.H{"is_monitoring": false}
+		}
+		return gin.H{"is_monitoring": false, "_error": true}
+	}
+	return gin.H{"is_monitoring": !scope.Historical()}
 }
 
 // checkDurationOrNil 返回 duration_sec；Time 缺失时对齐 Python 的 None。

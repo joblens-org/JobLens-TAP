@@ -163,8 +163,11 @@
                   监视按钮逻辑:
                   1. 非 RUNNING 或工作节点不在 joblensServices 范围内 → 禁用
                   2. jobStatusMap 中没有该 jobId → 加载中（禁用）
-                  3. jobStatusMap[jobId].is_monitoring === true → 绿色（正在监视）
-                  4. 否则 → 蓝色（可监视）
+                  3. jobStatusMap[jobId]._error === true → 红色（状态查询失败）
+                  4. jobStatusMap[jobId].is_monitoring === true → 绿色（调度器命中，作业存活）
+                  5. 否则 → 蓝色（可监视）
+                  注: 状态来自批量端点 jobs_are_monitoring（不查 ES），
+                  is_monitoring 表示调度器当前确认作业存活（非历史授权）。
                 -->
                 <el-button
                   v-if="!isMonitorable(row)"

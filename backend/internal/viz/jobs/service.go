@@ -97,13 +97,14 @@ type FindJobsFunc func(ctx context.Context, rc *ResolvedCluster, username, jobid
 
 // Service 作业查询服务：持有配置、集群管理器、映射、存储与两类缓存。
 type Service struct {
-	cfg        *config.Config
-	clusters   *cluster.Manager
-	mappings   *cluster.Mappings
-	store      *store.Store
-	jobCache   *JobQueryCache
-	visibility *VisibilityCache
-	now        func() time.Time
+	cfg         *config.Config
+	clusters    *cluster.Manager
+	mappings    *cluster.Mappings
+	store       *store.Store
+	jobCache    *JobQueryCache
+	visibility  *VisibilityCache
+	lookupCache *JobLookupCache
+	now         func() time.Time
 
 	// 可替换接缝（生产由 NewService 设定默认实现；测试可替换以隔离上游）。
 	QueryUserJobs UserJobsFunc
@@ -113,8 +114,9 @@ type Service struct {
 	ResolveFunc   func(name string) (*ResolvedCluster, error)
 }
 
-// NewService 构造作业查询服务：加载 CLUSTER_MAPPINGS，并按配置初始化两类缓存
-// （JobQueryCacheTTL / VisibilityCacheTTL，<=0 分别禁用/不缓存）。
+// NewService 构造作业查询服务：加载 CLUSTER_MAPPINGS，并按配置初始化三类缓存
+// （JobQueryCacheTTL / VisibilityCacheTTL / LookupJob 正结果沿用 VisibilityCacheTTL，
+// <=0 分别禁用/不缓存）。
 func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) *Service {
 	jobTTL := 0
 	visTTL := 0
@@ -123,13 +125,14 @@ func NewService(cfg *config.Config, clusters *cluster.Manager, st *store.Store) 
 		visTTL = cfg.Viz.VisibilityCacheTTL
 	}
 	svc := &Service{
-		cfg:        cfg,
-		clusters:   clusters,
-		mappings:   LoadClusterMappings(cfg),
-		store:      st,
-		jobCache:   NewJobQueryCache(jobTTL),
-		visibility: NewVisibilityCache(visTTL),
-		now:        time.Now,
+		cfg:         cfg,
+		clusters:    clusters,
+		mappings:    LoadClusterMappings(cfg),
+		store:       st,
+		jobCache:    NewJobQueryCache(jobTTL),
+		visibility:  NewVisibilityCache(visTTL),
+		lookupCache: NewJobLookupCache(visTTL),
+		now:         time.Now,
 	}
 	svc.QueryUserJobs = func(ctx context.Context, rc *ResolvedCluster, username string, groups []string) ([]map[string]any, bool, error) {
 		return queryUserJobsAcrossTags(ctx, svc.vizConfig(), rc, username, groups)
