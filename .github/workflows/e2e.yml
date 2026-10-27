@@ -1,0 +1,67 @@
+name: E2E (Playwright)
+
+# E2E 套件里 smoke/capture 等用例需要真实后端与真实数据
+# （E2E_CLUSTER/E2E_JOB），因此仅手动触发，需保证 runner 能连通目标后端。
+# 后续若在内网配置 self-hosted runner，可按需加 push 触发。
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: 'E2E 后端地址（E2E_BACKEND_TARGET，需与 runner 网络互通）'
+        required: false
+        default: 'http://127.0.0.1:8080'
+      cluster:
+        description: 'E2E_CLUSTER（smoke 用例期望的集群名）'
+        required: false
+        default: 'IHEPCondor'
+      job:
+        description: 'E2E_JOB（smoke 用例期望的作业 ID）'
+        required: false
+        default: '73992885.0'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: frontend
+
+jobs:
+  e2e:
+    name: 端到端测试
+    runs-on: ubuntu-latest
+    env:
+      E2E_BACKEND_TARGET: ${{ inputs.backend_url || 'http://127.0.0.1:8080' }}
+      E2E_CLUSTER: ${{ inputs.cluster || 'IHEPCondor' }}
+      E2E_JOB: ${{ inputs.job || '73992885.0' }}
+      E2E_REPORT: ${{ github.workspace }}/frontend/e2e-report.json
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装 Node 20
+        uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 安装 Chromium
+        run: npx playwright install --with-deps chromium
+
+      # webServer 由 playwright.config.ts 自动拉起 vite（代理到 E2E_BACKEND_TARGET）
+      - name: 运行 Playwright E2E
+        run: npx playwright test
+
+      - name: 上传 E2E 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: frontend/e2e-report.json
+          if-no-files-found: ignore
