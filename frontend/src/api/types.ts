@@ -266,7 +266,9 @@ export interface PanelGrid {
 
 export interface PanelConfig {
   id: string
+  /** detail 页八类 + 总览页三类（distribution/jobtype/jobs，overview panelRegistry 分发） */
   type: 'line' | 'stat' | 'table' | 'text' | 'gpu' | 'fileio' | 'ioheat' | 'fsmeta'
+    | 'distribution' | 'jobtype' | 'jobs'
   title: string
   grid: PanelGrid
   metric: { collector: string; output: string }
