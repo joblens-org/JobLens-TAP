@@ -1,0 +1,272 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  fetchClusterOverview,
+  fetchClusterTimeseries,
+  fetchRunningJobsLive,
+} from '@/api/joblens'
+import { getClusters } from '@/api/jobs'
+import type { ClusterInfo, ClusterOverview, ClusterTimeseries, JobLiveRow } from '@/api/types'
+
+import { normalizeClusters, useOverviewPage } from '../useOverviewPage'
+
+// node env、无 @vue/test-utils、无 vite vue 插件：.vue 组件无法被加载（Task 8 已核实的
+// 全仓测试约束）。页面测试分两层：
+// 1. 逻辑层——页面 setup 逻辑抽入 useOverviewPage 纯 composable 直接测试；
+// 2. 源级断言——以文本读取 index.vue / router / AppHeader 源码，钉住无法 import 的装配点。
+vi.mock('@/api/joblens', () => ({
+  fetchClusterOverview: vi.fn(),
+  fetchRunningJobsLive: vi.fn(),
+  fetchClusterTimeseries: vi.fn(),
+}))
+
+vi.mock('@/api/jobs', () => ({
+  getClusters: vi.fn(),
+}))
+
+const clusterInfoFixture: ClusterInfo[] = [
+  { cluster_name: 'c1', display_name: '集群一' },
+  { cluster_name: 'c2' },
+]
+
+const overviewFixture: ClusterOverview = {
+  total: 2,
+  stats: { total: 2, running: 1, idle: 1, holding: 0, completed: 0, other: 0 },
+  by_job_type: [{ name: 'simulation', count: 2 }],
+  by_host: [{ name: 'node01', count: 2 }],
+  by_group: [{ name: 'juno', count: 2 }],
+}
+
+const liveRowsFixture: JobLiveRow[] = [
+  {
+    job_id: '21601.0', cluster_tag: 'tagA', owner: 'wzycc',
+    job_type: 'simulation', group: 'juno', host: 'node01',
+    job_start_time: '2026-11-03T09:00:00+08:00',
+    cpu_percent: 250, mem_mb: 2, connections: 2, pid: '4320',
+    cpu_sample_time: '2026-11-03T09:00:10+08:00', net_sample_time: '2026-11-03T09:00:11+08:00',
+  },
+]
+
+const emptyTs: ClusterTimeseries = { timestamps: [], metrics: {} }
+
+/** fake timers 下的微任务冲刷：推进 0ms 并 await 排队的 promise 链 */
+async function flush(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0)
+}
+
+describe('normalizeClusters', () => {
+  it('旧实现 string[] 归一化为 ClusterInfo[]（joblist fetchClusters 同语义，键为 cluster_name）', () => {
+    expect(normalizeClusters(['c1', 'c2'] as unknown)).toEqual([
+      { cluster_name: 'c1', display_name: 'c1' },
+      { cluster_name: 'c2', display_name: 'c2' },
+    ])
+  })
+
+  it('现行 ClusterInfo[] 原样透传', () => {
+    expect(normalizeClusters(clusterInfoFixture as unknown)).toEqual(clusterInfoFixture)
+  })
+
+  it('非数组响应兜底为空列表', () => {
+    expect(normalizeClusters(null as unknown)).toEqual([])
+    expect(normalizeClusters({ name: 'c1' } as unknown)).toEqual([])
+  })
+})
+
+describe('useOverviewPage', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-03T12:00:00'))
+    vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
+    vi.mocked(fetchRunningJobsLive).mockResolvedValue(liveRowsFixture)
+    vi.mocked(fetchClusterTimeseries).mockResolvedValue(emptyTs)
+    vi.mocked(getClusters).mockResolvedValue(clusterInfoFixture)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
+
+  it('默认 cluster 加载流程：init 拉列表 → 默认选第一个并回写 URL → 启动轮询', async () => {
+    const syncCluster = vi.fn()
+    const page = useOverviewPage({ syncCluster }) // loadClusters 缺省走 getClusters
+    await page.init()
+    await flush()
+
+    expect(page.clusters.value).toEqual(clusterInfoFixture)
+    expect(page.clustersReady.value).toBe(true)
+    expect(page.clustersError.value).toBeNull()
+    expect(page.clusterName.value).toBe('c1')
+    expect(syncCluster).toHaveBeenCalledTimes(1)
+    expect(syncCluster).toHaveBeenCalledWith('c1')
+    // 轮询已启动：快照与实时作业都带选中的集群名
+    expect(fetchClusterOverview).toHaveBeenCalledWith('c1')
+    expect(fetchRunningJobsLive).toHaveBeenCalledWith('c1')
+    // 面板数据上下文可直接组装（Task 8 panelDispatch 契约四字段齐全）
+    expect(page.overview.value).toEqual(overviewFixture)
+    expect(page.liveLoaded.value).toBe(true)
+    expect(page.liveJobs.value).toEqual(liveRowsFixture)
+  })
+
+  it('URL ?cluster= 初始值直接采用：不回写 URL，轮询带该集群', async () => {
+    const syncCluster = vi.fn()
+    const page = useOverviewPage({ initialCluster: 'c2', syncCluster })
+    await page.init()
+    await flush()
+
+    expect(page.clusterName.value).toBe('c2')
+    expect(syncCluster).not.toHaveBeenCalled() // URL 已有集群，无需回写
+    expect(fetchClusterOverview).toHaveBeenCalledWith('c2')
+  })
+
+  it('selectCluster：更新集群、回写 URL 并全量重拉（含时序）', async () => {
+    const syncCluster = vi.fn()
+    const page = useOverviewPage({ initialCluster: 'c1', syncCluster })
+    await page.init()
+    await flush()
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 六面板共享四请求
+
+    page.selectCluster('c3')
+    await flush()
+
+    expect(page.clusterName.value).toBe('c3')
+    expect(syncCluster).toHaveBeenLastCalledWith('c3')
+    expect(fetchClusterOverview).toHaveBeenLastCalledWith('c3')
+    expect(fetchRunningJobsLive).toHaveBeenLastCalledWith('c3')
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // cluster 变更重拉时序
+  })
+
+  it('轮询启停接线：init 启动、dispose 停止、retry 重启', async () => {
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+
+    page.dispose()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // dispose 后不再轮询
+
+    await page.retry()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // retry 重新拉起
+  })
+
+  it('集群列表失败：记录 clustersError、无默认选择、不启动轮询；恢复后 retry 拉起', async () => {
+    const loadClusters = vi.fn(async () => clusterInfoFixture).mockRejectedValueOnce(new Error('boom'))
+    const syncCluster = vi.fn()
+    const page = useOverviewPage({ loadClusters, syncCluster })
+    await page.init()
+
+    expect(page.clustersError.value).toBe('boom')
+    expect(page.clusters.value).toEqual([])
+    expect(page.clustersReady.value).toBe(true)
+    expect(syncCluster).not.toHaveBeenCalled()
+    expect(fetchClusterOverview).not.toHaveBeenCalled() // 无集群不发起数据轮询
+
+    loadClusters.mockResolvedValueOnce(clusterInfoFixture)
+    await page.retry()
+    await flush()
+
+    expect(page.clustersError.value).toBeNull()
+    expect(page.clusterName.value).toBe('c1')
+    expect(syncCluster).toHaveBeenCalledWith('c1')
+    expect(fetchClusterOverview).toHaveBeenCalledWith('c1')
+  })
+
+  it('首拉失败（loading 结束且 liveLoaded=false 且 error）：firstLoadFailed 置位，retry 恢复', async () => {
+    vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('net down'))
+    vi.mocked(fetchRunningJobsLive).mockRejectedValueOnce(new Error('net down'))
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+
+    expect(page.loading.value).toBe(false)
+    expect(page.error.value).toContain('net down')
+    expect(page.liveLoaded.value).toBe(false)
+    expect(page.firstLoadFailed.value).toBe(true) // 页面层整页错误态，不放行 jobs 假空态
+
+    // 重试恢复：数据全部就位，错误态消解
+    await page.retry()
+    await flush()
+    expect(page.firstLoadFailed.value).toBe(false)
+    expect(page.overview.value).toEqual(overviewFixture)
+    expect(page.liveLoaded.value).toBe(true)
+  })
+
+  it('live 成功而 overview 首拉失败：liveLoaded 已置真，不触发整页错误态', async () => {
+    vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('net down'))
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+
+    expect(page.error.value).toContain('net down')
+    expect(page.liveLoaded.value).toBe(true) // live 数据真实，jobs 表非假空
+    expect(page.firstLoadFailed.value).toBe(false)
+    expect(page.liveJobs.value).toEqual(liveRowsFixture)
+  })
+
+  it('成功后的瞬时轮询失败：旧数据保留，不触发整页错误态', async () => {
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+    expect(page.firstLoadFailed.value).toBe(false)
+
+    vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('boom'))
+    vi.mocked(fetchRunningJobsLive).mockRejectedValueOnce(new Error('boom'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+
+    expect(page.error.value).toContain('boom')
+    expect(page.overview.value).toEqual(overviewFixture) // 旧数据保留
+    expect(page.firstLoadFailed.value).toBe(false) // liveLoaded=true，仅面板级错误提示
+  })
+})
+
+describe('页面装配源级断言', () => {
+  /** 以文本读取仓库源文件（.vue 在 node 测试环境无法 import，见文件头说明） */
+  function readSource(relative: string): string {
+    return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')
+  }
+
+  it('index.vue：GridStackPanel 只读布局 + OverviewPanelHost 分发 + JobStatsCards 装配', () => {
+    const source = readSource('../index.vue')
+    expect(source).toContain("import GridStackPanel from '@/components/GridStackPanel.vue'")
+    expect(source).toContain("import OverviewPanelHost from './components/OverviewPanelHost.vue'")
+    expect(source).toContain("import JobStatsCards from '@/views/joblens/joblist/components/JobStatsCards.vue'")
+    expect(source).toContain('DEFAULT_OVERVIEW_DASHBOARD')
+    expect(source).toContain(':editable="false"') // 只读看板（拖拽编辑属后置清单）
+    expect(source).toContain('#[`panel-${panel.id}`]') // GridStackPanel 具名插槽分发
+    expect(source).toContain(':data="panelContext"')
+    expect(source).toContain(':loading="loading"')
+    expect(source).toMatch(/:stats="overview\.stats"/)
+  })
+
+  it('index.vue：URL ?cluster= 同步、首拉失败兜底与轮询接线', () => {
+    const source = readSource('../index.vue')
+    expect(source).toContain("import { useOverviewPage } from './useOverviewPage'")
+    expect(source).toMatch(/route\.query\.cluster/) // 初始值来自 URL
+    expect(source).toMatch(/router\.replace\(\{ query: \{ \.\.\.route\.query, cluster \}\s*\}\)/) // 同步出口
+    expect(source).toMatch(/firstLoadFailed/) // 整页错误态分支
+    expect(source).toMatch(/clustersReady && panels\.length > 0 && clusterName/) // init 前不渲染面板，防 init 前空态闪现
+    expect(source).toMatch(/@click="retry"/) // 重试入口
+    expect(source).toMatch(/cluster: clusterName\.value/) // 「在作业列表中查看」带集群参数
+    expect(source).toMatch(/onMounted\(/)
+    expect(source).toMatch(/onUnmounted\(/) // dispose 提前释放接线
+  })
+
+  it('router：/joblens 壳内注册 overview 子路由', () => {
+    const source = readSource('../../../../router/index.ts')
+    expect(source).toMatch(/path: 'overview'/)
+    expect(source).toMatch(/name: 'ClusterOverview'/)
+    expect(source).toContain('@/views/joblens/overview/index.vue')
+  })
+
+  it('AppHeader：导航入口（下拉命令 → /joblens/overview）', () => {
+    const source = readSource('../../../../components/AppHeader.vue')
+    expect(source).toContain('command="cluster-overview"')
+    expect(source).toContain('集群总览')
+    expect(source).toMatch(/router\.push\('\/joblens\/overview'\)/)
+  })
+})

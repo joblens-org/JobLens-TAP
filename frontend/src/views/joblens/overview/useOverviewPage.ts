@@ -1,0 +1,118 @@
+/**
+ * useOverviewPage - 集群总览页 setup 逻辑（方案 v4.1 Task 9）。
+ *
+ * 职责边界：页面数据轮询委托 useClusterOverview（Task 7），本层只做页面装配——
+ * - cluster 下拉数据源：getClusters + 旧实现 string[] 兼容归一化（与 joblist fetchClusters 同语义）；
+ * - 默认集群：URL 未带 ?cluster= 时选列表第一个并回写 URL；
+ * - URL ?cluster= 同步：初始值由页面从 route.query 解析后注入，变更经 syncCluster 出口
+ *   （页面用 router.replace 实现；composable 不直接依赖 vue-router，node env 可测）；
+ * - 轮询接线：init（挂载）启动、dispose（卸载）提前释放——useClusterOverview 的
+ *   onScopeDispose 自清理是兜底，显式 stop 仍是正确用法；
+ * - 首拉失败整页兜底（评审钉死语义）：loading=false 且 liveLoaded=false 且 error 时
+ *   firstLoadFailed=true，页面渲染错误态 + 重试，不放行 jobs 面板的「暂无运行中作业」
+ *   假空态（panelDispatch 的 pending 分支只覆盖 loading 期间，首拉失败残窗归页面层）。
+ */
+import { computed, ref } from 'vue'
+
+import { getClusters } from '@/api/jobs'
+import type { ClusterInfo } from '@/api/types'
+
+import { useClusterOverview } from './composables/useClusterOverview'
+
+/** query_clusters 响应归一化：现行 ClusterInfo[]，旧实现 string[]（joblist fetchClusters 同语义） */
+export function normalizeClusters(raw: unknown): ClusterInfo[] {
+  if (!Array.isArray(raw)) return []
+  if (raw.length > 0 && typeof raw[0] === 'string') {
+    return (raw as string[]).map(name => ({ cluster_name: name, display_name: name }))
+  }
+  return raw as ClusterInfo[]
+}
+
+export interface OverviewPageOptions {
+  /** URL ?cluster= 初始值（页面从 route.query 解析后注入；缺省空串 = 无预选） */
+  initialCluster?: string
+  /** 集群列表数据源（默认 getClusters；响应形态由 normalizeClusters 兜底） */
+  loadClusters?: () => Promise<unknown>
+  /** cluster 变更的 URL 同步出口（页面用 router.replace 实现；测试注入 spy） */
+  syncCluster?: (cluster: string) => void
+}
+
+export function useOverviewPage(options: OverviewPageOptions = {}) {
+  const loadClusters = options.loadClusters ?? getClusters
+  const syncCluster = options.syncCluster
+
+  const clusters = ref<ClusterInfo[]>([])
+  const clustersError = ref<string | null>(null)
+  // 集群列表至少完成一次加载（成功或失败）：区分"加载中"与"加载完但为空"，
+  // 避免初始化在途时闪现「暂无可用集群」假空态
+  const clustersReady = ref(false)
+  const clusterName = ref(options.initialCluster ?? '')
+
+  const data = useClusterOverview(clusterName)
+
+  /**
+   * 首拉失败（评审钉死语义，逐字对齐派发令：loading=false 且 liveLoaded=false 且 error）。
+   * 覆盖两种首拉残窗：全部端点失败（overview=null 全空），以及 overview 成功但 live 失败
+   * （jobs 面板在 loading=false 后不再进骨架，会裸露「暂无运行中作业」假空态）。
+   * 成功后的瞬时轮询失败 liveLoaded 已置 true（旧数据仍真实），不触发整页错误态。
+   */
+  const firstLoadFailed = computed(() =>
+    !data.loading.value && !data.liveLoaded.value && data.error.value !== null)
+
+  async function loadClusterList(): Promise<void> {
+    clustersError.value = null
+    try {
+      clusters.value = normalizeClusters(await loadClusters())
+    } catch (reason) {
+      clustersError.value = reason instanceof Error ? reason.message : String(reason)
+    } finally {
+      clustersReady.value = true
+    }
+  }
+
+  /** cluster 下拉选择：更新数据源集群并回写 URL（唯一回写入口） */
+  function selectCluster(name: string): void {
+    clusterName.value = name
+    syncCluster?.(name)
+  }
+
+  /** 页面初始化：拉集群列表 → URL 无集群时默认选第一个（回写 URL）→ 有集群即启动轮询 */
+  async function init(): Promise<void> {
+    await loadClusterList()
+    if (!clusterName.value && clusters.value.length > 0) {
+      selectCluster(clusters.value[0].cluster_name)
+    }
+    // URL 带集群但列表失败时数据照常启动（下拉不可用但页面可用）
+    if (clusterName.value) data.start()
+  }
+
+  /** 重试入口：集群列表重拉；已选集群时先 stop 再 start（强制重拉全部数据） */
+  async function retry(): Promise<void> {
+    if (clusterName.value) data.stop()
+    await init()
+  }
+
+  /** 提前释放（页面 onUnmounted 接线；onScopeDispose 自清理仍在兜底） */
+  function dispose(): void {
+    data.stop()
+  }
+
+  return {
+    clusters,
+    clustersError,
+    clustersReady,
+    clusterName,
+    selectCluster,
+    overview: data.overview,
+    liveJobs: data.liveJobs,
+    liveLoaded: data.liveLoaded,
+    tsPanels: data.tsPanels,
+    timeseriesRange: data.timeseriesRange,
+    loading: data.loading,
+    error: data.error,
+    firstLoadFailed,
+    init,
+    retry,
+    dispose,
+  }
+}

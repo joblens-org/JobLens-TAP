@@ -76,6 +76,15 @@ const routes: RouteRecordRaw[] = [
         }
       },
       {
+        // 集群总览页：数据授权走会话两级语义（用户级=授权范围 / 管理员级=全集群）
+        path: 'overview',
+        name: 'ClusterOverview',
+        component: () => import('@/views/joblens/overview/index.vue'),
+        meta: {
+          title: 'Cluster Overview'
+        }
+      },
+      {
         // 管理员调试页：集中展示流状态/元数据/实体统计等诊断信息
         path: 'debug',
         name: 'JobDebug',
