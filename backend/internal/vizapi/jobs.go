@@ -431,7 +431,9 @@ func (h *jobHandler) runningJobsLive(c *gin.Context) {
 
 // selectRunningJobsLiveRows 过滤 RUNNING 行（键 jobStatus，对齐 BuildOverview 的
 // RUNNING 口径）；超过 runningJobsLiveLimit 时按 jobStartTime 降序稳定排序截断
-// （保留最新；空开始时间视为最旧、截断时先淘汰）。未超限时保持 AllJobs 行序。
+// （保留最新；空开始时间视为最旧、截断时先淘汰），jobStartTime 同序（含 admin
+// 全量路径 jobStartTime 全空）时按 jobSubmitTime 降序次级比较，两键皆空时保持
+// AllJobs 行序。未超限时保持 AllJobs 行序。
 func selectRunningJobsLiveRows(rows []map[string]any) []map[string]any {
 	running := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
@@ -443,7 +445,14 @@ func selectRunningJobsLiveRows(rows []map[string]any) []map[string]any {
 		return running
 	}
 	sort.SliceStable(running, func(i, j int) bool {
-		return jobRowString(running[i], "jobStartTime") > jobRowString(running[j], "jobStartTime")
+		startI, startJ := jobRowString(running[i], "jobStartTime"), jobRowString(running[j], "jobStartTime")
+		if startI != startJ {
+			return startI > startJ
+		}
+		// 主键全等时稳定排序会退化为行序（admin 全量路径 jobStartTime 全空、
+		// 行序 (Tag,JobID) 升序），截断将与「保留最新」脱钩；退到 jobSubmitTime
+		// 降序次级键，两键皆空时比较器恒 false、保持行序。
+		return jobRowString(running[i], "jobSubmitTime") > jobRowString(running[j], "jobSubmitTime")
 	})
 	return running[:runningJobsLiveLimit]
 }

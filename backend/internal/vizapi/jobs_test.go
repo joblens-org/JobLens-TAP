@@ -982,7 +982,9 @@ func TestRunningJobsLiveSameJobIDTwoTagsBothKept(t *testing.T) {
 }
 
 // 超限截断：runningJobsLiveLimit+2 条 RUNNING 按 jobStartTime 降序保留最新
-// 500（空开始时间视为最旧、先淘汰），refs 与响应行一致截断到 500。
+// 500（空开始时间视为最旧、先淘汰），refs 与响应行一致截断到 500；
+// 另覆盖 admin 全量场景（jobStartTime 全空、行序 (Tag,JobID) 升序）：
+// 主键全等时须退到 jobSubmitTime 次级键降序，仍保留提交最新的 500 条。
 func TestRunningJobsLiveTruncatesToNewestByStartTime(t *testing.T) {
 	rows := make([]map[string]any, 0, runningJobsLiveLimit+2)
 	for i := 1; i <= runningJobsLiveLimit; i++ {
@@ -1024,6 +1026,47 @@ func TestRunningJobsLiveTruncatesToNewestByStartTime(t *testing.T) {
 	}
 	if !keptIDs["1.0"] || !keptIDs[fmt.Sprintf("%d.0", runningJobsLiveLimit)] {
 		t.Fatal("全部非空开始时间的 500 条应保留")
+	}
+
+	// admin 全量场景（Task 1 契约）：adminJobRow 的 jobStartTime 全空，
+	// QueryAdminCluster 行序 (Tag,JobID) 升序 → 主排序键全等。构造行序
+	// jobId 升序 = jobSubmitTime 升序的 502 行，截断必须按 submit 降序
+	// 保留最新 500 条（行序头部的提交最旧者淘汰），否则「保留最新」被架空。
+	adminRows := make([]map[string]any, 0, runningJobsLiveLimit+2)
+	for i := 1; i <= runningJobsLiveLimit+2; i++ {
+		adminRows = append(adminRows, map[string]any{
+			"jobId": fmt.Sprintf("%d.0", i), "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "", "jobStartTime": "",
+			"jobSubmitTime": fmt.Sprintf("S%04d", i),
+		})
+	}
+	fake = &fakeLive{}
+	r = newLiveRouter(t, adminRows, fake)
+	code, body = doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	got = liveResponseRows(t, body)
+	if len(got) != runningJobsLiveLimit {
+		t.Fatalf("响应应截断到 %d 行：%d", runningJobsLiveLimit, len(got))
+	}
+	if len(fake.refs) != runningJobsLiveLimit {
+		t.Fatalf("refs 应截断到 %d：%d", runningJobsLiveLimit, len(fake.refs))
+	}
+	keptIDs = make(map[string]bool, len(got))
+	for _, row := range got {
+		jobID, _ := row["job_id"].(string)
+		keptIDs[jobID] = true
+	}
+	// 行序头部的 1.0/2.0 提交最旧，应淘汰；行序尾部的 502.0 提交最新，应保留。
+	for _, dropped := range []string{"1.0", "2.0"} {
+		if keptIDs[dropped] {
+			t.Fatalf("提交最旧作业 %s 应被截断淘汰", dropped)
+		}
+	}
+	if !keptIDs["3.0"] || !keptIDs[fmt.Sprintf("%d.0", runningJobsLiveLimit+2)] {
+		t.Fatal("提交最新的 500 条应保留")
 	}
 }
 
