@@ -74,6 +74,23 @@ export function formatServerTimeLocal(
   return `${y}-${mo}-${day} ${h}:${mi}:${s}`
 }
 
+/**
+ * 时长文案（与 utils/format calculateDuration 同风格："1d2h3m4s"）。
+ * 起点缺失/无法解析 → '—'；时钟偏移（起点在未来）→ 钳制为 0s。
+ * overview jobsTableRows 与 joblist 运行时长列共用此纯函数。
+ */
+export function formatDurationSince(startIso: string | null | undefined, now: Date): string {
+  const start = parseServerTime(startIso)
+  if (!start) return '—'
+  const diffSeconds = Math.max(0, Math.floor((now.getTime() - start.getTime()) / 1000))
+  if (diffSeconds < 60) return `${diffSeconds}s`
+  if (diffSeconds < 3600) return `${Math.floor(diffSeconds / 60)}m${diffSeconds % 60}s`
+  if (diffSeconds < 86400) {
+    return `${Math.floor(diffSeconds / 3600)}h${Math.floor((diffSeconds % 3600) / 60)}m${diffSeconds % 60}s`
+  }
+  return `${Math.floor(diffSeconds / 86400)}d${Math.floor((diffSeconds % 86400) / 3600)}h${Math.floor((diffSeconds % 3600) / 60)}m${diffSeconds % 60}s`
+}
+
 export function withTimezone(value: string): string {
   if (hasTimezoneSuffix(value)) return value
   const normalized = value.includes('T') ? value : value.replace(' ', 'T')

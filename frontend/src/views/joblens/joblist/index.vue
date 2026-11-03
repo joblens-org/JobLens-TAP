@@ -181,6 +181,7 @@
       <!-- 运行作业表格 -->
       <RunningJobTable
         :job-list="paginatedJobList"
+        :live-rows="liveRows"
         :joblens-services="joblensServices"
         :job-status-map="jobStatusMap"
         :current-page="currentPage"
@@ -310,10 +311,11 @@ import {
   getJoblensServices,
   getUserGroups,
   getJobsAreMonitoring,
+  fetchRunningJobsLive,
   updateMonitorRecordNote,
   updateMonitorRecordArchive,
 } from '@/api/joblens'
-import type { HtcJobQuery, JobsAreMonitoringData } from '@/api/joblens'
+import type { HtcJobQuery, JobLiveRow, JobsAreMonitoringData } from '@/api/joblens'
 import { calculateDuration, getStatusType, getShortHostname } from '@/utils/format'
 import { formatServerTimeLocal } from '@/domain/datetime'
 import { JOB_LIST_REFRESH_INTERVAL } from '@/utils/constants'
@@ -386,6 +388,9 @@ const filterStatus = ref('')
 /** 作业监视状态映射: { jobId: { is_monitoring, time_diff } } */
 const jobStatusMap = ref<Record<string, any>>({})
 
+/** RUNNING 作业实时样本（running_jobs_live），按复合键合并进表格实时资源列 */
+const liveRows = ref<JobLiveRow[]>([])
+
 /** 全屏加载状态 */
 const fullscreenLoading = ref(false)
 /** Agent API 弹窗可见性 */
@@ -408,6 +413,8 @@ let userGroupFetchSeq = 0
 let refreshInFlight = false
 /** 作业监视状态查询批次号：翻页/数据变化后旧批次的响应不再合并 */
 let statusFetchBatch = 0
+/** live 样本请求序号：列表与 live 各自独立作废在途响应，互不覆盖 */
+let liveFetchSeq = 0
 
 /** 统计信息 */
 const stats = ref({
@@ -588,6 +595,7 @@ function handleClusterChange() {
   currentPageJobs.value = []
   totalJobs.value = 0
   jobStatusMap.value = {}
+  liveRows.value = []
   loadError.value = false
   historyLoadError.value = false
   stats.value = { total: 0, running: 0, idle: 0, holding: 0, completed: 0, other: 0 }
@@ -718,6 +726,10 @@ async function fetchData(silent = false, forceRefresh = false) {
         other: res.stats.other ?? 0,
       }
     }
+
+    // 同轮刷新 RUNNING 实时样本：与列表刷新同一流程（手动刷新/翻页/30s 轮询），
+    // 不新增独立定时器
+    void fetchLiveRows()
   } catch (error: any) {
     if (seq !== fetchSeq) return
     if (!silent) {
@@ -726,6 +738,27 @@ async function fetchData(silent = false, forceRefresh = false) {
     partialWarning.value = false
     loadError.value = true
     showError(error, 'Failed to fetch job list')
+  }
+}
+
+/**
+ * 拉取 RUNNING 作业实时样本（running_jobs_live）。
+ * 由 fetchData 成功路径触发，共用列表刷新节奏（30s 轮询/翻页/手动刷新），无独立定时器；
+ * 失败保留上一轮样本（最多滞后一个周期），仅记录日志，不打断列表加载。
+ */
+async function fetchLiveRows() {
+  const seq = ++liveFetchSeq
+  try {
+    const rows = await fetchRunningJobsLive(
+      selectedCluster.value,
+      // 管理员代查时透传目标用户名，授权口径与 fetchPageJobStatus 一致
+      isAdmin.value ? (targetUsername.value.trim() || undefined) : undefined,
+    )
+    if (seq !== liveFetchSeq) return
+    liveRows.value = rows
+  } catch (error) {
+    if (seq !== liveFetchSeq) return
+    console.error('Running jobs live fetch failed:', error)
   }
 }
 

@@ -7,7 +7,7 @@
  * 行键用 jobKey 复合键 (cluster_tag, job_id)：双 tag 同 jobid 是两个作业，键不得冲突。
  */
 import { jobKey, type JobLiveRow } from '@/api/joblens'
-import { formatServerTimeLocal, parseServerTime } from '@/domain/datetime'
+import { formatDurationSince, formatServerTimeLocal } from '@/domain/datetime'
 
 /** 缺失族/缺字段的占位符 */
 export const EMPTY_CELL = '—'
@@ -37,20 +37,9 @@ function familyCell(sampleTime: string, format: () => string): string {
 }
 
 /**
- * 时长文案（与 utils/format calculateDuration 同风格："1d2h3m4s"）。
- * 起点缺失/无法解析 → '—'；时钟偏移（起点在未来）→ 钳制为 0s。
+ * 时长文案见 domain/datetime formatDurationSince（此处 re-export 供既有引用）。
  */
-export function formatDurationSince(startIso: string | undefined, now: Date): string {
-  const start = parseServerTime(startIso)
-  if (!start) return EMPTY_CELL
-  const diffSeconds = Math.max(0, Math.floor((now.getTime() - start.getTime()) / 1000))
-  if (diffSeconds < 60) return `${diffSeconds}s`
-  if (diffSeconds < 3600) return `${Math.floor(diffSeconds / 60)}m${diffSeconds % 60}s`
-  if (diffSeconds < 86400) {
-    return `${Math.floor(diffSeconds / 3600)}h${Math.floor((diffSeconds % 3600) / 60)}m${diffSeconds % 60}s`
-  }
-  return `${Math.floor(diffSeconds / 86400)}d${Math.floor((diffSeconds % 86400) / 3600)}h${Math.floor((diffSeconds % 3600) / 60)}m${diffSeconds % 60}s`
-}
+export { formatDurationSince }
 
 export function buildJobsTableRows(rows: JobLiveRow[], now: Date): JobsTableRowVM[] {
   return rows.map((row) => ({
