@@ -145,17 +145,22 @@ function tsCalls(): Array<Parameters<typeof fetchClusterTimeseries>[0]> {
   return vi.mocked(fetchClusterTimeseries).mock.calls.map(call => call[0])
 }
 
+/** 默认时序 mock：按 (collector, group_by) 查 fixture，未注册组合报错（测试内恢复失败注入后复用） */
+function respondWithTsFixtures(): void {
+  vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
+    const ts = tsFixtures[`${params.collector}|${params.groupBy}`]
+    if (!ts) throw new Error(`意外时序参数组合: ${params.collector}|${params.groupBy}`)
+    return ts
+  })
+}
+
 describe('useClusterOverview', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-03T12:00:00'))
     vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
     vi.mocked(fetchRunningJobsLive).mockResolvedValue(liveRowsFixture)
-    vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
-      const ts = tsFixtures[`${params.collector}|${params.groupBy}`]
-      if (!ts) throw new Error(`意外时序参数组合: ${params.collector}|${params.groupBy}`)
-      return ts
-    })
+    respondWithTsFixtures()
   })
 
   afterEach(() => {
@@ -387,6 +392,36 @@ describe('useClusterOverview', () => {
     expect(composable.error.value).toContain('boom')
     expect(composable.liveJobs.value).toEqual(liveRowsFixture)
     expect(composable.liveLoaded.value).toBe(true)
+  })
+
+  it('时序部分组合失败：tsError 记 N/M、失败组合保留旧面板数据；全部成功清 null', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.tsError.value).toBeNull()
+
+    // 仅 gpu 组合失败（1/4）：gpu 两面板保留旧数据（不静默清空），成功组合照常覆盖
+    const previousGpuUtil = composable.tsPanels.value.ts_gpu_util
+    const previousGpuMem = composable.tsPanels.value.ts_gpu_mem
+    vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
+      if (params.collector === 'gpu') throw new Error('bucket budget exceeded')
+      const ts = tsFixtures[`${params.collector}|${params.groupBy}`]
+      if (!ts) throw new Error(`意外时序参数组合: ${params.collector}|${params.groupBy}`)
+      return ts
+    })
+    composable.timeseriesRange.value = '6h'
+    await flush()
+    expect(composable.tsError.value).toBe('时序加载失败（1/4 组合）')
+    expect(composable.tsPanels.value.ts_gpu_util).toEqual(previousGpuUtil)
+    expect(composable.tsPanels.value.ts_gpu_mem).toEqual(previousGpuMem)
+    expect(composable.tsPanels.value.ts_cpu.timestamp).toEqual(['t0', 't1', 't2']) // 成功组合语义不变
+
+    // 全部成功：清 null，面板恢复照常合并
+    respondWithTsFixtures()
+    composable.timeseriesRange.value = '24h'
+    await flush()
+    expect(composable.tsError.value).toBeNull()
+    expect(composable.tsPanels.value.ts_gpu_util.timestamp).toEqual(['t0', 't1', 't2'])
   })
 
   it('时序在途响应被更新的请求作废：迟到响应不覆盖新数据', async () => {

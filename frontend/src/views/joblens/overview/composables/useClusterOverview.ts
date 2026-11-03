@@ -11,6 +11,8 @@
  *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none。
  * - liveLoaded：首次 running_jobs_live 成功即置 true 且不回退，消解 live 空数组的
  *   "未加载/真无作业"二义，是 jobs 面板骨架判定（isOverviewPanelPending）的依据。
+ * - 任一 ts 组合失败：tsError 记「时序加载失败（N/M 组合）」供页面渲染警告条（非致命，
+ *   不触发整页错误态）；失败组合面板保留旧数据（陈旧但可见告警），成功组合照常覆盖。
  */
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 
@@ -92,11 +94,22 @@ function timeseriesWindow(range: TimeseriesRange): { from: string; to: string; i
   }
 }
 
-/** 时序响应 → 六面板形状：只做键选取与缺失兜底（空序列/空记录），null 元素原样保留 */
-function buildTsPanels(responses: Map<string, ClusterTimeseries>): Record<string, PanelData> {
+/** 时序响应 → 六面板形状：只做键选取与缺失兜底（空序列/空记录），null 元素原样保留。
+ * 失败组合（failedCombos）在存在旧面板时保留旧数据：告警可见（tsError），面板不静默清空。 */
+function buildTsPanels(
+  responses: Map<string, ClusterTimeseries>,
+  previous: Record<string, PanelData>,
+  failedCombos: ReadonlySet<string>,
+): Record<string, PanelData> {
   const panels: Record<string, PanelData> = {}
   for (const spec of TS_PANEL_SPECS) {
-    const ts = responses.get(`${spec.collector}|${spec.groupBy}`)
+    const comboKey = `${spec.collector}|${spec.groupBy}`
+    const fallback = previous[spec.key]
+    if (failedCombos.has(comboKey) && fallback !== undefined) {
+      panels[spec.key] = fallback
+      continue
+    }
+    const ts = responses.get(comboKey)
     const series = ts?.metrics[spec.metric]
     panels[spec.key] = {
       timestamp: ts?.timestamps ?? [],
@@ -165,17 +178,19 @@ export function useClusterOverview(clusterName: Ref<string>) {
     )
     if (requestId !== tsRequestSeq) return // 已有更新请求或已 stop
     const responses = new Map<string, ClusterTimeseries>()
-    let firstError: string | null = null
+    const failedCombos = new Set<string>()
     settled.forEach((result, i) => {
       const combo = TS_REQUEST_COMBOS[i]
       if (result.status === 'fulfilled') {
         responses.set(`${combo.collector}|${combo.groupBy}`, result.value)
-      } else if (firstError === null) {
-        firstError = errorMessage(result.reason)
+      } else {
+        failedCombos.add(`${combo.collector}|${combo.groupBy}`)
       }
     })
-    tsError.value = firstError === null ? null : `时序加载失败: ${firstError}`
-    tsPanels.value = buildTsPanels(responses)
+    tsError.value = failedCombos.size === 0
+      ? null
+      : `时序加载失败（${failedCombos.size}/${TS_REQUEST_COMBOS.length} 组合）`
+    tsPanels.value = buildTsPanels(responses, tsPanels.value, failedCombos)
     tsLoading.value = false
   }
 
@@ -250,6 +265,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
     liveLoaded,
     tsPanels,
     timeseriesRange,
+    tsError,
     loading,
     error,
     start,

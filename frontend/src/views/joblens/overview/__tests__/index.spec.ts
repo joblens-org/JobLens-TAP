@@ -230,6 +230,22 @@ describe('useOverviewPage', () => {
     expect(page.overview.value).toEqual(overviewFixture) // 旧数据保留
     expect(page.firstLoadFailed.value).toBe(false) // liveLoaded=true，仅面板级错误提示
   })
+
+  it('时序组合失败：tsError 透出且非整页错误态；恢复成功后清除', async () => {
+    vi.mocked(fetchClusterTimeseries).mockRejectedValue(new Error('es down'))
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+
+    expect(page.tsError.value).toBe('时序加载失败（4/4 组合）')
+    expect(page.liveLoaded.value).toBe(true)
+    expect(page.firstLoadFailed.value).toBe(false) // live 成功：非 fatal，页面层仅渲染警告条
+
+    vi.mocked(fetchClusterTimeseries).mockResolvedValue(emptyTs)
+    await page.retry()
+    await flush()
+    expect(page.tsError.value).toBeNull()
+  })
 })
 
 describe('页面装配源级断言', () => {
@@ -262,6 +278,15 @@ describe('页面装配源级断言', () => {
     expect(source).toMatch(/cluster: clusterName\.value/) // 「在作业列表中查看」带集群参数
     expect(source).toMatch(/onMounted\(/)
     expect(source).toMatch(/onUnmounted\(/) // dispose 提前释放接线
+  })
+
+  it('index.vue：时序失败警告条（非 fatal 分支内 clustersReady + tsError → warning el-alert）', () => {
+    const source = readSource('../index.vue')
+    expect(source).toMatch(/v-if="clustersReady && tsError !== null"/) // 列表就绪后呈现，init 前不闪现
+    expect(source).toMatch(/:title="tsError"/)
+    expect(source).toMatch(/type="warning"/)
+    expect(source).toMatch(/:closable="false"/)
+    expect(source).toMatch(/show-icon/)
   })
 
   it('router：/joblens 壳内注册 overview 子路由', () => {

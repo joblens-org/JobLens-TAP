@@ -58,6 +58,14 @@
         v-else-if="clustersReady && clusters.length === 0"
         description="暂无可用集群"
       />
+      <!-- 时序组合失败（非致命）：警告条提示，失败组合面板保留旧数据；统计卡与面板照常渲染 -->
+      <el-alert
+        v-if="clustersReady && tsError !== null"
+        :title="tsError"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
       <JobStatsCards v-if="overview" :stats="overview.stats" />
       <!-- clustersReady 守卫：init 启动轮询前面板数据未开始加载，先渲染会闪现面板空态 -->
       <GridStackPanel
@@ -83,6 +91,7 @@
  * ClusterOverview - 集群总览页（方案 v4.1 Task 9）
  * 装配约定见文件头注释；页面逻辑（集群列表/默认选择/URL 同步/轮询启停/首拉失败兜底）
  * 全部在 useOverviewPage，本文件不写业务判断。
+ * 时序组合失败为非致命：warning el-alert 呈现 tsError，不进首拉失败整页错误态。
  */
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -118,6 +127,7 @@ const {
   liveLoaded,
   tsPanels,
   timeseriesRange,
+  tsError,
   loading,
   error,
   firstLoadFailed,

@@ -112,6 +112,8 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
     liveLoaded: data.liveLoaded,
     tsPanels: data.tsPanels,
     timeseriesRange: data.timeseriesRange,
+    // 非致命时序失败信号：页面渲染 warning 警告条（不进 firstLoadFailed 整页错误态）
+    tsError: data.tsError,
     loading: data.loading,
     error: data.error,
     firstLoadFailed,
