@@ -11,10 +11,12 @@
 import type { ClusterOverview, JobLiveRow, PanelConfig } from '@/api/joblens'
 import type { PanelData } from '../composables/useClusterOverview'
 
-/** 总览页数据上下文：useClusterOverview 返回的三份数据原样组装 */
+/** 总览页数据上下文：useClusterOverview 返回的数据原样组装 */
 export interface OverviewDataContext {
   overview: ClusterOverview | null
   live: JobLiveRow[]
+  /** running_jobs_live 是否已成功拉取过至少一次：空数组在 false 时是"未加载"而非"无作业" */
+  liveLoaded: boolean
   ts: Record<string, PanelData>
 }
 
@@ -63,6 +65,8 @@ export function isOverviewPanelPending(
   if (!loading) return false
   if (TS_PANEL_TYPES.has(panel.type)) return context.ts[panel.id] === undefined
   if (panel.type === 'distribution' || panel.type === 'jobtype') return context.overview === null
-  // jobs：live 恒为数组（空 = 真无作业），不存在"数据未到"的 pending 态
+  // jobs：空数组二义（真无作业 vs 未加载），以 liveLoaded 区分——
+  // 首拉失败后 loading=false、live 仍 []，不再渲染"暂无运行中作业"假空态
+  if (panel.type === 'jobs') return loading && !context.liveLoaded
   return false
 }

@@ -372,6 +372,23 @@ describe('useClusterOverview', () => {
     expect(composable.overview.value).toEqual(overviewFixture)
   })
 
+  it('liveLoaded：首次 running_jobs_live 成功后置 true，后续失败不回退', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    expect(composable.liveLoaded.value).toBe(false) // 初始未加载
+    composable.start()
+    await flush()
+    expect(composable.liveLoaded.value).toBe(true)
+
+    // 后续轮询失败：旧 live 数据保留，liveLoaded 不回退（失败后的空表 ≠ 未加载）
+    vi.mocked(fetchRunningJobsLive).mockRejectedValueOnce(new Error('boom'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(composable.error.value).toContain('实时作业')
+    expect(composable.error.value).toContain('boom')
+    expect(composable.liveJobs.value).toEqual(liveRowsFixture)
+    expect(composable.liveLoaded.value).toBe(true)
+  })
+
   it('时序在途响应被更新的请求作废：迟到响应不覆盖新数据', async () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()

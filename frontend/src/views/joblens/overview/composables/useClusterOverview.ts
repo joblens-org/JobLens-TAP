@@ -9,6 +9,8 @@
  *   转换只做键选取、原样透传，禁止 ?? 0 之类的补零。
  * - 六个 ts 面板共享四个请求：ts_cpu/ts_mem 共用 cpumem|none、
  *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none。
+ * - liveLoaded：首次 running_jobs_live 成功即置 true 且不回退，消解 live 空数组的
+ *   "未加载/真无作业"二义，是 jobs 面板骨架判定（isOverviewPanelPending）的依据。
  */
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 
@@ -109,6 +111,9 @@ function buildTsPanels(responses: Map<string, ClusterTimeseries>): Record<string
 export function useClusterOverview(clusterName: Ref<string>) {
   const overview = ref<ClusterOverview | null>(null)
   const liveJobs = ref<JobLiveRow[]>([])
+  // 首次 running_jobs_live 成功即置 true 且不回退：区分"未加载的空数组"与"真无作业"，
+  // 供 jobs 面板骨架判定（panelDispatch isOverviewPanelPending）使用
+  const liveLoaded = ref(false)
   const tsPanels = ref<Record<string, PanelData>>({})
   const timeseriesRange = ref<TimeseriesRange>('1h')
   const snapshotLoading = ref(false)
@@ -141,8 +146,10 @@ export function useClusterOverview(clusterName: Ref<string>) {
     const errors: string[] = []
     if (overviewResult.status === 'fulfilled') overview.value = overviewResult.value
     else errors.push(`集群总览加载失败: ${errorMessage(overviewResult.reason)}`)
-    if (liveResult.status === 'fulfilled') liveJobs.value = liveResult.value
-    else errors.push(`实时作业加载失败: ${errorMessage(liveResult.reason)}`)
+    if (liveResult.status === 'fulfilled') {
+      liveJobs.value = liveResult.value
+      liveLoaded.value = true
+    } else errors.push(`实时作业加载失败: ${errorMessage(liveResult.reason)}`)
     snapshotError.value = errors.length > 0 ? errors.join('；') : null
     snapshotLoading.value = false
   }
@@ -240,6 +247,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
   return {
     overview,
     liveJobs,
+    liveLoaded,
     tsPanels,
     timeseriesRange,
     loading,
