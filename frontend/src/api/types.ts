@@ -303,3 +303,38 @@ export interface DashboardRow {
   created_at: string
   updated_at: string
 }
+
+// ---- 集群总览三端点（方案 v4.1 Task 6；键契约与后端真实序列化同源，
+// 参考 backend/internal/vizapi/jobs.go 与 jobs_test.go/jobs_ts_test.go）----
+
+/** 分布桶：name/count 计数对（top20，count 降序、同数 name 升序） */
+export interface NameCount { name: string; count: number }
+
+/** GET /joblens/cluster_overview 数据体：授权范围快照统计与三个 top20 分布 */
+export interface ClusterOverview {
+  total: number
+  stats: { total: number; running: number; idle: number; holding: number; completed: number; other: number }
+  by_job_type: NameCount[]; by_host: NameCount[]; by_group: NameCount[]
+}
+
+/** GET /joblens/running_jobs_live 响应行：调度器基础字段 + 实时样本内联；
+ * 无样本 RUNNING 行 live 字段零值、两采样时间为空串（后端无 omitempty，键恒返回） */
+export interface JobLiveRow {
+  job_id: string; cluster_tag: string; owner?: string; job_type?: string; group?: string; host?: string
+  job_start_time?: string
+  cpu_percent: number; mem_mb: number; connections: number; pid: string
+  cpu_sample_time: string; net_sample_time: string
+}
+
+/** GET /joblens/cluster_timeseries 数据体：metrics[metric][seriesKey] 值序列；
+ * seriesKey：none=total / host=hostname / job=tag|jobid；null=该桶无样本（断线），非实测零 */
+export interface ClusterTimeseries {
+  timestamps: string[]
+  metrics: Record<string, Record<string, (number | null)[]>>
+}
+
+/** live 行复合键 (cluster_tag, job_id)：与后端 join 键同源，禁止拆成独立维度
+ * （双 tag 同 jobid 是两个不同作业，map 键必须按配对合并） */
+export function jobKey(row: Pick<JobLiveRow, 'cluster_tag' | 'job_id'>): string {
+  return JSON.stringify([row.cluster_tag, row.job_id])
+}
