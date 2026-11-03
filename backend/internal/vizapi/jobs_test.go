@@ -7,10 +7,12 @@ package vizapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/viz/jobs"
+	"github.com/joblens/tap/internal/viz/monitor"
 )
 
 func init() { gin.SetMode(gin.TestMode) }
@@ -808,4 +811,283 @@ func TestClusterOverviewAdminProxyOnlyTargetUser(t *testing.T) {
 	}
 	byJobType := nameCountItems(t, data["by_job_type"])
 	assertNameCount(t, "by_job_type", byJobType, 0, "simulation", 1)
+}
+
+// ---- running_jobs_live（方案 v4.1 Task 4）----
+
+// fakeLive 是 liveService 接缝的测试替身：记录调用入参并回放固定样本/错误。
+type fakeLive struct {
+	calls int
+	rc    *jobs.ResolvedCluster
+	refs  []monitor.JobRef
+	rows  []monitor.JobLive
+	err   error
+}
+
+func (f *fakeLive) LatestByJobs(_ context.Context, rc *jobs.ResolvedCluster, refs []monitor.JobRef) ([]monitor.JobLive, error) {
+	f.calls++
+	f.rc = rc
+	f.refs = append([]monitor.JobRef(nil), refs...)
+	return f.rows, f.err
+}
+
+// liveJobRows 构造 RUNNING（有样本/无样本各一，job_type 覆盖 HepJob_JobType 与
+// jobType 回退两种口径）+ 1 IDLE 的调度器作业行。
+func liveJobRows() []map[string]any {
+	return []map[string]any{
+		{
+			"jobId": "21601.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "wzycc", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "slot1@node01.example.com", "jobStartTime": "2026-11-03T09:00:00+08:00",
+		},
+		{
+			"jobId": "21602.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "", "jobType": "simulation",
+			"HepJob_RealGroup": "cms", "JobNodeList": "slot1@node02.example.com",
+			"jobStartTime": "2026-11-03T09:30:00+08:00",
+		},
+		{
+			"jobId": "21603.0", "jobStatus": "IDLE", "_cluster_tag": "tagA",
+			"owner": "bob", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "", "jobStartTime": "",
+		},
+	}
+}
+
+// newLiveRouter 构造 running_jobs_live 测试路由：注入 AllJobs 行与 live fake。
+func newLiveRouter(t *testing.T, rows []map[string]any, fake *fakeLive) *gin.Engine {
+	t.Helper()
+	return newTestRouter(t, nil, func(h *jobHandler) {
+		withResolveAndJobs(h, func(context.Context, *jobs.ResolvedCluster, string, []string) ([]map[string]any, bool, error) {
+			return rows, false, nil
+		})
+		h.live = fake
+	})
+}
+
+// liveResponseRows 断言响应为新信封并取出 jobs 行数组。
+func liveResponseRows(t *testing.T, body map[string]any) []map[string]any {
+	t.Helper()
+	data := dataObject(t, body)
+	items, ok := data["jobs"].([]any)
+	if !ok {
+		t.Fatalf("jobs 非数组：%#v", data["jobs"])
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("jobs 元素非对象：%#v", item)
+		}
+		out = append(out, obj)
+	}
+	return out
+}
+
+// 基础字段 + live 字段内联：有样本行完整合并（job_type 走 HepJob_JobType 口径、
+// host 取短主机名）；无样本 RUNNING 行 live 字段零值、两采样时间为空但仍返回；
+// IDLE 不出现；refs 为服务端授权配对（复合键 (tag, jobid) 顺序与行序一致）。
+func TestRunningJobsLiveMergesBaseAndLiveFields(t *testing.T) {
+	fake := &fakeLive{rows: []monitor.JobLive{{
+		JobID: "21601.0", Tag: "tagA",
+		CPUPercent: 250, MemMB: 2, Connections: 2, PID: "4320",
+		CPUSampleTime: "2026-11-03T09:00:10+08:00", NetSampleTime: "2026-11-03T09:00:11+08:00",
+	}}}
+	r := newLiveRouter(t, liveJobRows(), fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c1")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if _, ok := body["meta"]; !ok {
+		t.Fatal("新信封应含 meta")
+	}
+	rows := liveResponseRows(t, body)
+	if len(rows) != 2 {
+		t.Fatalf("应只含两条 RUNNING（IDLE 不出现）：%v", rows)
+	}
+	first := rows[0]
+	wantFirst := map[string]any{
+		"job_id": "21601.0", "cluster_tag": "tagA", "owner": "wzycc",
+		"job_type": "jupyter", "group": "juno", "host": "node01",
+		"job_start_time": "2026-11-03T09:00:00+08:00",
+		"cpu_percent":    float64(250), "mem_mb": float64(2), "connections": float64(2),
+		"pid":             "4320",
+		"cpu_sample_time": "2026-11-03T09:00:10+08:00", "net_sample_time": "2026-11-03T09:00:11+08:00",
+	}
+	for key, want := range wantFirst {
+		if first[key] != want {
+			t.Fatalf("jobs[0].%s = %v, want %v", key, first[key], want)
+		}
+	}
+	second := rows[1]
+	wantSecond := map[string]any{
+		"job_id": "21602.0", "cluster_tag": "tagA", "owner": "alice",
+		"job_type": "simulation", "group": "cms", "host": "node02",
+		"job_start_time": "2026-11-03T09:30:00+08:00",
+		"cpu_percent":    float64(0), "mem_mb": float64(0), "connections": float64(0),
+		"pid": "", "cpu_sample_time": "", "net_sample_time": "",
+	}
+	for key, want := range wantSecond {
+		if second[key] != want {
+			t.Fatalf("jobs[1].%s = %v, want %v", key, second[key], want)
+		}
+	}
+	if fake.calls != 1 {
+		t.Fatalf("live 调用次数=%d", fake.calls)
+	}
+	if fake.rc == nil {
+		t.Fatal("应传入解析后的 rc")
+	}
+	wantRefs := []monitor.JobRef{{JobID: "21601.0", Tag: "tagA"}, {JobID: "21602.0", Tag: "tagA"}}
+	if !reflect.DeepEqual(fake.refs, wantRefs) {
+		t.Fatalf("refs=%v want %v", fake.refs, wantRefs)
+	}
+}
+
+// 双 tag 同 jobid：join 一律复合键 [cluster_tag, job_id]，两行都保留且各取各的
+// 样本（CPU/PID 不在双 tag 间串数据）。
+func TestRunningJobsLiveSameJobIDTwoTagsBothKept(t *testing.T) {
+	rows := []map[string]any{
+		{
+			"jobId": "300.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "slot1@node01.example.com", "jobStartTime": "2026-11-03T09:00:00+08:00",
+		},
+		{
+			"jobId": "300.0", "jobStatus": "RUNNING", "_cluster_tag": "tagB",
+			"owner": "bob", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "slot1@node02.example.com", "jobStartTime": "2026-11-03T09:00:00+08:00",
+		},
+	}
+	fake := &fakeLive{rows: []monitor.JobLive{
+		{JobID: "300.0", Tag: "tagA", CPUPercent: 100, PID: "100"},
+		{JobID: "300.0", Tag: "tagB", CPUPercent: 200, PID: "200"},
+	}}
+	r := newLiveRouter(t, rows, fake)
+	_, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c")
+	got := liveResponseRows(t, body)
+	if len(got) != 2 {
+		t.Fatalf("双 tag 同 jobid 应保留两行：%v", got)
+	}
+	if got[0]["owner"] != "alice" || got[0]["cpu_percent"] != float64(100) || got[0]["pid"] != "100" {
+		t.Fatalf("tagA 行应取 tagA 样本：%v", got[0])
+	}
+	if got[1]["owner"] != "bob" || got[1]["cpu_percent"] != float64(200) || got[1]["pid"] != "200" {
+		t.Fatalf("tagB 行应取 tagB 样本：%v", got[1])
+	}
+	wantRefs := []monitor.JobRef{{JobID: "300.0", Tag: "tagA"}, {JobID: "300.0", Tag: "tagB"}}
+	if !reflect.DeepEqual(fake.refs, wantRefs) {
+		t.Fatalf("refs=%v want %v", fake.refs, wantRefs)
+	}
+}
+
+// 超限截断：runningJobsLiveLimit+2 条 RUNNING 按 jobStartTime 降序保留最新
+// 500（空开始时间视为最旧、先淘汰），refs 与响应行一致截断到 500。
+func TestRunningJobsLiveTruncatesToNewestByStartTime(t *testing.T) {
+	rows := make([]map[string]any, 0, runningJobsLiveLimit+2)
+	for i := 1; i <= runningJobsLiveLimit; i++ {
+		rows = append(rows, map[string]any{
+			"jobId": fmt.Sprintf("%d.0", i), "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "", "jobStartTime": fmt.Sprintf("T%04d", i),
+		})
+	}
+	for _, jobID := range []string{"8001.0", "8002.0"} {
+		rows = append(rows, map[string]any{
+			"jobId": jobID, "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "", "jobStartTime": "",
+		})
+	}
+	fake := &fakeLive{}
+	r := newLiveRouter(t, rows, fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	got := liveResponseRows(t, body)
+	if len(got) != runningJobsLiveLimit {
+		t.Fatalf("响应应截断到 %d 行：%d", runningJobsLiveLimit, len(got))
+	}
+	if len(fake.refs) != runningJobsLiveLimit {
+		t.Fatalf("refs 应截断到 %d：%d", runningJobsLiveLimit, len(fake.refs))
+	}
+	keptIDs := make(map[string]bool, len(got))
+	for _, row := range got {
+		jobID, _ := row["job_id"].(string)
+		keptIDs[jobID] = true
+	}
+	for _, dropped := range []string{"8001.0", "8002.0"} {
+		if keptIDs[dropped] {
+			t.Fatalf("空开始时间作业 %s 应被截断淘汰", dropped)
+		}
+	}
+	if !keptIDs["1.0"] || !keptIDs[fmt.Sprintf("%d.0", runningJobsLiveLimit)] {
+		t.Fatal("全部非空开始时间的 500 条应保留")
+	}
+}
+
+// 无会话 401：external_ticket 模式无会话 → {"detail":"No valid session"}，
+// 且不触发 live 查询（门卫对齐 queryJob/clusterOverview 的 currentUsername）。
+func TestRunningJobsLiveNoSession401(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "external_ticket"
+	fake := &fakeLive{}
+	r := newTestRouter(t, cfg, func(h *jobHandler) {
+		withResolveAndJobs(h, func(context.Context, *jobs.ResolvedCluster, string, []string) ([]map[string]any, bool, error) {
+			return liveJobRows(), false, nil
+		})
+		h.live = fake
+	})
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c1")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] != "No valid session" {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+	if fake.calls != 0 {
+		t.Fatal("401 不应触发 live 查询")
+	}
+}
+
+// live 上游故障 502：LatestByJobs 失败按上游故障 502（Task 3/4 冻结错误码，
+// 错误体 {"detail":...}）。
+func TestRunningJobsLiveUpstreamFailure502(t *testing.T) {
+	fake := &fakeLive{err: errors.New("es down")}
+	r := newLiveRouter(t, liveJobRows(), fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c1")
+	if code != http.StatusBadGateway {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] == nil {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+}
+
+// 集群不存在/被隐藏 404：真实 Manager + 隐藏列表（完整链路），错误码与
+// clusterOverview 的 ClusterNotFoundError 分支一致。
+func TestRunningJobsLiveHiddenCluster404(t *testing.T) {
+	mgr := newClusterManager(t, []map[string]any{clusterMetaJSON("c2", "condor", "", "t2")})
+	r := newManagerRouter(t, mgr, []string{"c2"}, nil)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c2")
+	if code != http.StatusNotFound {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] == nil {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+}
+
+// 必填校验：cluster_name 缺失 → FastAPI 请求校验形态 422（同 clusterOverview）。
+func TestRunningJobsLiveMissingClusterName422(t *testing.T) {
+	r := newTestRouter(t, nil, nil)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live")
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("code=%d want 422 body=%v", code, body)
+	}
+	detail, ok := body["detail"].([]any)
+	if !ok || len(detail) != 1 {
+		t.Fatalf("detail=%#v", body["detail"])
+	}
 }

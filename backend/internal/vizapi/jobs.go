@@ -1,12 +1,14 @@
 // jobs.go 前端面基础查询路由（Phase 3 Task 2）。
 //
-// 8 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
+// 10 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
 //
-//	GET /joblens/query_job        作业列表（筛选/排序/分页/统计 + 缓存）
-//	GET /joblens/cluster_overview 授权范围快照统计与分布（方案 v4.1 Task 3，新信封）
-//	GET /joblens/query_clusters   逻辑集群列表
-//	GET /joblens/user_groups      用户组（session/远端/linux 三来源）
-//	GET /joblens/query_services   服务注册中心转发
+//	GET /joblens/query_job         作业列表（筛选/排序/分页/统计 + 缓存）
+//	GET /joblens/cluster_overview  授权范围快照统计与分布（方案 v4.1 Task 3，新信封）
+//	GET /joblens/running_jobs_live RUNNING 作业实时样本 + 基础字段内联（方案 v4.1
+//	                               Task 4，新信封）
+//	GET /joblens/query_clusters    逻辑集群列表
+//	GET /joblens/user_groups       用户组（session/远端/linux 三来源）
+//	GET /joblens/query_services    服务注册中心转发
 //
 // 移植权威：legacy/backend/api/joblens.py L44–248（query_job/query_clusters/
 // user_groups/query_services），docs/contracts/http-api.md §1.1/§2。
@@ -29,6 +31,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,6 +82,12 @@ type collectService interface {
 	TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.CollectParams) monitor.CollectResult
 }
 
+// liveService 是 running_jobs_live 的接缝（生产 *monitor.Service 方法值，测试注入
+// fake）。与 monitorService/checkService 分离，避免破坏既有 fake（接口隔离）。
+type liveService interface {
+	LatestByJobs(ctx context.Context, rc *jobs.ResolvedCluster, refs []monitor.JobRef) ([]monitor.JobLive, error)
+}
+
 // jobHandler 持有路由共享依赖：查询服务、认证解析、ES 健康探针与 HTTP 客户端。
 type jobHandler struct {
 	deps     JobDeps
@@ -94,6 +103,8 @@ type jobHandler struct {
 	checker checkService
 	// collector 是 job_opt 采集触发组合接缝（T5，生产为 *monitor.Service）。
 	collector collectService
+	// live 是 running_jobs_live 的实时样本接缝（Task 4，生产为 *monitor.Service）。
+	live liveService
 	// jobVisible 是作业可见性接缝（生产默认 jobs.Service.JobVisibleToUser）。
 	jobVisible func(ctx context.Context, clusterName, username, jobID string, groups []string, groupsStr *string) (bool, error)
 }
@@ -128,6 +139,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 	h.monitor = monitorSvc
 	h.checker = monitorSvc
 	h.collector = monitorSvc
+	h.live = monitorSvc
 	h.jobVisible = h.service.JobVisibleToUser
 	return h
 }
@@ -135,6 +147,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/query_job", h.queryJob)
 	rg.GET("/joblens/cluster_overview", h.clusterOverview)
+	rg.GET("/joblens/running_jobs_live", h.runningJobsLive)
 	rg.GET("/joblens/query_clusters", h.queryClusters)
 	rg.GET("/joblens/user_groups", h.userGroups)
 	rg.GET("/joblens/query_services", h.queryServices)
@@ -306,6 +319,211 @@ func (h *jobHandler) clusterOverview(c *gin.Context) {
 		return
 	}
 	WriteOK(c, overview, nil)
+}
+
+// runningJobsLiveLimit 是 running_jobs_live 单次下发的授权配对上限（方案 v4.1）：
+// 超限按 jobStartTime 降序截断保留最新。
+const runningJobsLiveLimit = 500
+
+// runningJobsLiveRow 是 running_jobs_live 的响应行：调度器基础字段 + 实时样本
+// 字段（复合键 [cluster_tag, job_id] join；无样本作业 live 字段零值、采样时间为空）。
+type runningJobsLiveRow struct {
+	JobID        string `json:"job_id"`
+	ClusterTag   string `json:"cluster_tag"`
+	Owner        string `json:"owner"`
+	JobType      string `json:"job_type"`
+	Group        string `json:"group"`
+	Host         string `json:"host"`
+	JobStartTime string `json:"job_start_time"`
+
+	CPUPercent    float64 `json:"cpu_percent"`
+	MemMB         float64 `json:"mem_mb"`
+	Connections   int     `json:"connections"`
+	PID           string  `json:"pid"`
+	CPUSampleTime string  `json:"cpu_sample_time"`
+	NetSampleTime string  `json:"net_sample_time"`
+}
+
+// runningJobsLiveResult 是 running_jobs_live 的响应数据；Jobs 恒非 nil（空序列化
+// 为 []，对齐 OverviewResult 的空态约定）。
+type runningJobsLiveResult struct {
+	Jobs []runningJobsLiveRow `json:"jobs"`
+}
+
+// runningJobsLive 对齐方案 v4.1 Task 4：RUNNING 作业的实时样本与调度器基础字段
+// 内联返回。授权链逐行对齐 clusterOverview：currentUsername → EffectiveUserGroups
+// （explicitGroups 恒 nil，非 admin 无法借参数跨组）→ admin 代查覆盖 username →
+// AllJobs 三范围取数。refs 由 AllJobs 行的 (_cluster_tag, jobId) 复合构造（服务端
+// 授权配对，禁止拆成独立条件）；join 一律复合键 tag+"\x00"+jobid，与前端 map 键
+// 一致。错误码沿用 Task 3 冻结约定：集群不存在 404 / 用户组解析失败 500 / 上游
+// 故障（调度器或 ES）502，错误体 {"detail":...}。
+func (h *jobHandler) runningJobsLive(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+
+	// FastAPI Query(...) 必填：缺失 → 422（请求校验体，先于业务分支，同 clusterOverview）。
+	clusterName := c.Query("cluster_name")
+	if clusterName == "" {
+		abortValidationMissing(c, "cluster_name")
+		return
+	}
+
+	originalUsername := username
+	target := c.Query("target_username")
+	if isAdmin && target != "" {
+		username = target
+	}
+
+	groups, err := usergroups.EffectiveUserGroups(
+		h.vizConfig(),
+		usergroups.SessionGroups(user),
+		originalUsername,
+		isAdmin,
+		optionalString(target),
+		nil,
+	)
+	if err != nil {
+		abortDetail(c, http.StatusInternalServerError, fmt.Sprintf("Get user %s jobs failed: %v.", username, err))
+		return
+	}
+
+	rows, _, allErr := h.service.AllJobs(c.Request.Context(), jobs.AllJobsParams{
+		ClusterName:    clusterName,
+		Username:       username,
+		Groups:         groups,
+		IsAdmin:        isAdmin,
+		TargetUsername: target,
+	})
+	if allErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(allErr, &notFound) {
+			abortDetail(c, http.StatusNotFound, allErr.Error())
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, allErr.Error())
+		return
+	}
+
+	// rc：AllJobs 内部已完成集群解析但不回传，此处按 jobMonitorData 的 ResolveCluster
+	// 用法补一次（Manager 查找有缓存，代价可忽略）；错误分支与 AllJobs 同码。
+	rc, resolveErr := h.service.ResolveCluster(clusterName)
+	if resolveErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(resolveErr, &notFound) {
+			abortDetail(c, http.StatusNotFound, resolveErr.Error())
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, resolveErr.Error())
+		return
+	}
+
+	kept := selectRunningJobsLiveRows(rows)
+	liveRows, liveErr := h.live.LatestByJobs(c.Request.Context(), rc, runningJobsLiveRefs(kept))
+	if liveErr != nil {
+		abortDetail(c, http.StatusBadGateway, liveErr.Error())
+		return
+	}
+	WriteOK(c, runningJobsLiveResult{Jobs: runningJobsLiveRows(kept, liveRows)}, nil)
+}
+
+// selectRunningJobsLiveRows 过滤 RUNNING 行（键 jobStatus，对齐 BuildOverview 的
+// RUNNING 口径）；超过 runningJobsLiveLimit 时按 jobStartTime 降序稳定排序截断
+// （保留最新；空开始时间视为最旧、截断时先淘汰）。未超限时保持 AllJobs 行序。
+func selectRunningJobsLiveRows(rows []map[string]any) []map[string]any {
+	running := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		if jobRowString(row, "jobStatus") == "RUNNING" {
+			running = append(running, row)
+		}
+	}
+	if len(running) <= runningJobsLiveLimit {
+		return running
+	}
+	sort.SliceStable(running, func(i, j int) bool {
+		return jobRowString(running[i], "jobStartTime") > jobRowString(running[j], "jobStartTime")
+	})
+	return running[:runningJobsLiveLimit]
+}
+
+// runningJobsLiveRefs 从截断后的 RUNNING 行构造服务端授权配对 refs（复合键去重）。
+// tag 或 jobid 为空的行属上游缺陷：不进 refs（配对不完整无法安全下发 ES 查询），
+// 但仍保留在响应行中（live 字段零值）——数据面不静默丢作业，也不因单行缺陷
+// 失败整个端点。
+func runningJobsLiveRefs(rows []map[string]any) []monitor.JobRef {
+	refs := make([]monitor.JobRef, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		tag := jobRowString(row, "_cluster_tag")
+		jobID := jobRowString(row, "jobId")
+		if tag == "" || jobID == "" {
+			continue
+		}
+		key := tag + "\x00" + jobID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		refs = append(refs, monitor.JobRef{JobID: jobID, Tag: tag})
+	}
+	return refs
+}
+
+// runningJobsLiveRows 把截断后的 RUNNING 行与实时样本按复合键 join 成响应行：
+// 基础字段取自调度器行，live 字段查 liveByKey（无样本时零值、两采样时间为空）。
+func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive) []runningJobsLiveRow {
+	liveByKey := make(map[string]monitor.JobLive, len(liveRows))
+	for _, liveRow := range liveRows {
+		liveByKey[liveRow.Tag+"\x00"+liveRow.JobID] = liveRow
+	}
+	out := make([]runningJobsLiveRow, 0, len(rows))
+	for _, row := range rows {
+		tag := jobRowString(row, "_cluster_tag")
+		jobID := jobRowString(row, "jobId")
+		live := liveByKey[tag+"\x00"+jobID]
+		out = append(out, runningJobsLiveRow{
+			JobID:        jobID,
+			ClusterTag:   tag,
+			Owner:        jobRowString(row, "owner"),
+			JobType:      runningJobsLiveJobType(row),
+			Group:        jobRowString(row, "HepJob_RealGroup"),
+			Host:         jobs.ShortHostnameFromNodelist(jobRowString(row, "JobNodeList")),
+			JobStartTime: jobRowString(row, "jobStartTime"),
+
+			CPUPercent:    live.CPUPercent,
+			MemMB:         live.MemMB,
+			Connections:   live.Connections,
+			PID:           live.PID,
+			CPUSampleTime: live.CPUSampleTime,
+			NetSampleTime: live.NetSampleTime,
+		})
+	}
+	return out
+}
+
+// runningJobsLiveJobType 对齐 viz/jobs jobTypeOf 口径：HepJob_JobType 优先，
+// 空则回退 jobType（该 helper 未导出，vizapi 侧按同口径自取键）。
+func runningJobsLiveJobType(row map[string]any) string {
+	if hepType := jobRowString(row, "HepJob_JobType"); hepType != "" {
+		return hepType
+	}
+	return jobRowString(row, "jobType")
+}
+
+// jobRowString 取调度器作业行字段的字符串值（对齐 viz/jobs jobString 的 Python
+// str(j.get(key) or "") 语义：缺失/None → ""；字符串原样；其余标量按既有
+// jsonScalarString 的 Python str 形态转换）。
+func jobRowString(row map[string]any, key string) string {
+	value, ok := row[key]
+	if !ok || value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return jsonScalarString(value)
 }
 
 // queryClusters 对齐 query_clusters（joblens.py:162-182）：新信封 ok(list)。
