@@ -104,6 +104,11 @@ describe('useOverviewPage', () => {
     // 轮询已启动：快照与实时作业都带选中的集群名
     expect(fetchClusterOverview).toHaveBeenCalledWith('c1')
     expect(fetchRunningJobsLive).toHaveBeenCalledWith('c1')
+    // 默认集群路径恰好一轮首拉：watcher 必须在 started=false 时排空，
+    // 不与 start() 的 loadAll 重复（重复即每次冷访问 12 请求而非 6）
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+    expect(fetchRunningJobsLive).toHaveBeenCalledTimes(1)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 六面板共享四请求
     // 面板数据上下文可直接组装（Task 8 panelDispatch 契约四字段齐全）
     expect(page.overview.value).toEqual(overviewFixture)
     expect(page.liveLoaded.value).toBe(true)
@@ -173,6 +178,9 @@ describe('useOverviewPage', () => {
     expect(page.clusterName.value).toBe('c1')
     expect(syncCluster).toHaveBeenCalledWith('c1')
     expect(fetchClusterOverview).toHaveBeenCalledWith('c1')
+    // retry 恢复路径同样恰好一轮首拉（默认选择 → start 不与 watcher 重复）
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
   })
 
   it('首拉失败（loading 结束且 liveLoaded=false 且 error）：firstLoadFailed 置位，retry 恢复', async () => {

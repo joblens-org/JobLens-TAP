@@ -12,7 +12,7 @@
  *   firstLoadFailed=true，页面渲染错误态 + 重试，不放行 jobs 面板的「暂无运行中作业」
  *   假空态（panelDispatch 的 pending 分支只覆盖 loading 期间，首拉失败残窗归页面层）。
  */
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 
 import { getClusters } from '@/api/jobs'
 import type { ClusterInfo } from '@/api/types'
@@ -81,6 +81,10 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
     await loadClusterList()
     if (!clusterName.value && clusters.value.length > 0) {
       selectCluster(clusters.value[0].cluster_name)
+      // 让 watch(clusterName) 在 started=false 时先排空（其回调对未启动是 no-op）：
+      // 若不等待，watcher 在 start() 的 loadAll 之后才运行，会再发一轮全量重复首拉
+      // （每次冷访问 12 请求而非 6，含 ES 聚合），retry 恢复路径同理。
+      await nextTick()
     }
     // URL 带集群但列表失败时数据照常启动（下拉不可用但页面可用）
     if (clusterName.value) data.start()
