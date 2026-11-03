@@ -7,9 +7,11 @@ package vizapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -477,3 +480,332 @@ func TestQueryServicesForwardsRegistryResponse(t *testing.T) {
 // ---- health / es_health / ready 的测试已随端点收敛删除 ----
 // 统一 health 端点由 cmd/joblens 注册（/health 与 /api/v2/joblens/health 双入口），
 // 响应固定 {"status":"healthy"}，不再有 es_health/ready。
+
+// ---- cluster_overview（方案 v4.1 Task 3）----
+
+// overviewJobRows 构造 3 RUNNING（两 type 两 host 两 group）+ 1 IDLE + 1 HOLDING
+// 的作业行（含 HepJob_JobType 空串回退 jobType 的行，覆盖 jobTypeOf 口径）。
+func overviewJobRows() []map[string]any {
+	return []map[string]any{
+		{"jobId": "1.0", "jobStatus": "RUNNING", "HepJob_JobType": "jupyter", "jobType": "ignored", "JobNodeList": "slot1@node01.example.com", "owner": "alice", "HepJob_RealGroup": "juno"},
+		{"jobId": "2.0", "jobStatus": "RUNNING", "HepJob_JobType": "", "jobType": "jupyter", "JobNodeList": "slot1@node01.example.com", "owner": "alice", "HepJob_RealGroup": "juno"},
+		{"jobId": "3.0", "jobStatus": "RUNNING", "HepJob_JobType": "simulation", "jobType": "", "JobNodeList": "slot1@node02.example.com", "owner": "bob", "HepJob_RealGroup": "cms"},
+		{"jobId": "4.0", "jobStatus": "IDLE", "HepJob_JobType": "jupyter", "jobType": "", "JobNodeList": "", "owner": "bob", "HepJob_RealGroup": "cms"},
+		{"jobId": "5.0", "jobStatus": "HOLDING", "HepJob_JobType": "", "jobType": "jupyter", "JobNodeList": "slot1@node02.example.com", "owner": "carol", "HepJob_RealGroup": "juno"},
+	}
+}
+
+func withOverviewJobs(h *jobHandler, rows []map[string]any) {
+	withResolveAndJobs(h, func(context.Context, *jobs.ResolvedCluster, string, []string) ([]map[string]any, bool, error) {
+		return rows, false, nil
+	})
+}
+
+// nameCountItems 断言分布为数组并取出元素对象。
+func nameCountItems(t *testing.T, value any) []map[string]any {
+	t.Helper()
+	items, ok := value.([]any)
+	if !ok {
+		t.Fatalf("分布非数组：%#v", value)
+	}
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("分布元素非对象：%#v", item)
+		}
+		out = append(out, obj)
+	}
+	return out
+}
+
+func assertNameCount(t *testing.T, label string, got []map[string]any, index int, name string, count float64) {
+	t.Helper()
+	if index >= len(got) {
+		t.Fatalf("%s 长度 %d 不足 index %d：%#v", label, len(got), index, got)
+	}
+	if got[index]["name"] != name || got[index]["count"] != count {
+		t.Fatalf("%s[%d] = %v, want {%s %v}", label, index, got[index], name, count)
+	}
+}
+
+func assertOverviewStats(t *testing.T, data map[string]any, want map[string]float64) {
+	t.Helper()
+	stats, ok := data["stats"].(map[string]any)
+	if !ok {
+		t.Fatalf("stats=%#v", data["stats"])
+	}
+	for key, wantValue := range want {
+		if stats[key] != wantValue {
+			t.Fatalf("stats.%s=%v want %v", key, stats[key], wantValue)
+		}
+	}
+}
+
+// 计数与分布：total=5；stats 全状态口径（running3/idle1/holding1）；三个分布只含
+// RUNNING 两桶且 count 降序（短主机名取 node01/node02）。
+func TestClusterOverviewCountsAndDistributions(t *testing.T) {
+	r := newTestRouter(t, nil, func(h *jobHandler) { withOverviewJobs(h, overviewJobRows()) })
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c1")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if _, ok := body["meta"]; !ok {
+		t.Fatal("新信封应含 meta")
+	}
+	data := dataObject(t, body)
+	if data["total"] != float64(5) {
+		t.Fatalf("total=%v want 5", data["total"])
+	}
+	assertOverviewStats(t, data, map[string]float64{"total": 5, "running": 3, "idle": 1, "holding": 1, "completed": 0, "other": 0})
+	byJobType := nameCountItems(t, data["by_job_type"])
+	if len(byJobType) != 2 {
+		t.Fatalf("by_job_type 应只含 RUNNING 的两 type：%#v", byJobType)
+	}
+	assertNameCount(t, "by_job_type", byJobType, 0, "jupyter", 2)
+	assertNameCount(t, "by_job_type", byJobType, 1, "simulation", 1)
+	byHost := nameCountItems(t, data["by_host"])
+	if len(byHost) != 2 {
+		t.Fatalf("by_host 应只含 RUNNING 的两 host：%#v", byHost)
+	}
+	assertNameCount(t, "by_host", byHost, 0, "node01", 2)
+	assertNameCount(t, "by_host", byHost, 1, "node02", 1)
+	byGroup := nameCountItems(t, data["by_group"])
+	if len(byGroup) != 2 {
+		t.Fatalf("by_group 应只含 RUNNING 的两 group：%#v", byGroup)
+	}
+	assertNameCount(t, "by_group", byGroup, 0, "juno", 2)
+	assertNameCount(t, "by_group", byGroup, 1, "cms", 1)
+}
+
+// top 20 + 排序：21 个 type 桶（alpha×2 + t01..t20 各×1）截断到 20——count 降序
+// （alpha 在首）、同数 name 升序（t01..t19）、t20 被截断。
+func TestClusterOverviewTopTwentyAndTieOrder(t *testing.T) {
+	rows := []map[string]any{
+		{"jobId": "1.0", "jobStatus": "RUNNING", "HepJob_JobType": "alpha", "JobNodeList": "slot1@node01.example.com", "owner": "alice", "HepJob_RealGroup": "juno"},
+		{"jobId": "2.0", "jobStatus": "RUNNING", "HepJob_JobType": "alpha", "JobNodeList": "slot1@node01.example.com", "owner": "alice", "HepJob_RealGroup": "juno"},
+	}
+	for i := 1; i <= 20; i++ {
+		rows = append(rows, map[string]any{
+			"jobId":            fmt.Sprintf("%d.0", i+2),
+			"jobStatus":        "RUNNING",
+			"HepJob_JobType":   fmt.Sprintf("t%02d", i),
+			"JobNodeList":      "slot1@node01.example.com",
+			"owner":            "alice",
+			"HepJob_RealGroup": "juno",
+		})
+	}
+	r := newTestRouter(t, nil, func(h *jobHandler) { withOverviewJobs(h, rows) })
+	_, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c1")
+	byJobType := nameCountItems(t, dataObject(t, body)["by_job_type"])
+	if len(byJobType) != 20 {
+		t.Fatalf("by_job_type 应截断到 20：%d", len(byJobType))
+	}
+	assertNameCount(t, "by_job_type", byJobType, 0, "alpha", 2)
+	for i := 1; i < 20; i++ {
+		assertNameCount(t, "by_job_type", byJobType, i, fmt.Sprintf("t%02d", i), 1)
+	}
+	for _, item := range byJobType {
+		if item["name"] == "t20" {
+			t.Fatalf("t20 应被 top20 截断：%#v", byJobType)
+		}
+	}
+}
+
+// 无会话 401：external_ticket 模式无会话 → {"detail":"No valid session"}，
+// 且不触发任何查询（对齐 queryJob 的 currentUsername 门卫）。
+func TestClusterOverviewNoSession401(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "external_ticket"
+	var queried bool
+	r := newTestRouter(t, cfg, func(h *jobHandler) {
+		withResolveAndJobs(h, func(context.Context, *jobs.ResolvedCluster, string, []string) ([]map[string]any, bool, error) {
+			queried = true
+			return nil, false, nil
+		})
+	})
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c1")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] != "No valid session" {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+	if queried {
+		t.Fatal("401 不应触发查询")
+	}
+}
+
+// 集群不存在/被隐藏 404：真实 Manager + 隐藏列表（完整链路），同 queryJob 的
+// ClusterNotFoundError 分支语义（此处为新信封端点的真实 HTTP 状态码）。
+func TestClusterOverviewHiddenCluster404(t *testing.T) {
+	mgr := newClusterManager(t, []map[string]any{clusterMetaJSON("c2", "condor", "", "t2")})
+	r := newManagerRouter(t, mgr, []string{"c2"}, nil)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c2")
+	if code != http.StatusNotFound {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] == nil {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+}
+
+// 上游故障 502：condor restd 后端缺 pool（requirePool 拒绝）→ 非 ClusterNotFound
+// 错误按上游故障 502（Task 3 错误码契约）。
+func TestClusterOverviewUpstreamFailure502(t *testing.T) {
+	r := newTestRouter(t, nil, func(h *jobHandler) {
+		cfg := &config.Config{}
+		cfg.Viz.CondorBackend = "restd"
+		svc := jobs.NewService(cfg, nil, nil)
+		svc.ResolveFunc = func(string) (*jobs.ResolvedCluster, error) {
+			// Entry.Pool 为空：restd 后端的集群级查询前置校验失败（上游配置故障）。
+			return &jobs.ResolvedCluster{
+				Meta: &model.ClusterMeta{Name: "c", Type: "condor", Tags: []string{"s1"}},
+				Name: "c", Type: "condor", Tags: []string{"s1"},
+			}, nil
+		}
+		h.service = svc
+	})
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c")
+	if code != http.StatusBadGateway {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if body["detail"] == nil {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+}
+
+// overviewClassad 构造 restd classad（jobstatus：2=RUNNING）。
+func overviewClassad(clusterID int, owner, jobType, group, remotehost string, qdate int) map[string]any {
+	return map[string]any{
+		"clusterid":        clusterID,
+		"procid":           0,
+		"owner":            owner,
+		"qdate":            qdate,
+		"jobstatus":        2,
+		"hepjob_jobtype":   jobType,
+		"hepjob_realgroup": group,
+		"remotehost":       remotehost,
+	}
+}
+
+// overviewRESTDServer 返回伪 htcondor-restd：/v1/jobs/{tag} 按 byTag 回放 classad，
+// /v1/status 回放 startd（admin 路径的节点查询）。
+func overviewRESTDServer(t *testing.T, byTag map[string][]map[string]any) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[{"classad":{"name":"slot1@node-a","state":"Claimed"}}]`))
+			return
+		}
+		tag := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
+		classads, ok := byTag[tag]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		payload := make([]any, 0, len(classads))
+		for _, classad := range classads {
+			payload = append(payload, map[string]any{"classad": classad})
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+}
+
+// overviewAdminRouter 构造 dev 会话（dev-user，admin，组 dev-group）+ 双 tag condor
+// 集群的真实 jobs.Service 路由（走真实 restd 编排，隔离调度器上游）。
+func overviewAdminRouter(t *testing.T, cfg *config.Config, groupMap map[string]string, srvURL string) *gin.Engine {
+	t.Helper()
+	cfg.Viz.CondorBackend = "restd"
+	cfg.Viz.CondorRestdBaseURL = srvURL
+	r := newTestRouter(t, cfg, func(h *jobHandler) {
+		svc := jobs.NewService(h.deps.Config, nil, nil)
+		svc.ResolveFunc = func(string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{
+				Meta:  &model.ClusterMeta{Name: "c", Type: "condor", Tags: []string{"tagA", "tagB"}},
+				Entry: cluster.MappingEntry{Pool: "p", GroupScheddMap: groupMap},
+				Name:  "c", Type: "condor", Tags: []string{"tagA", "tagB"},
+			}, nil
+		}
+		h.service = svc
+	})
+	return r
+}
+
+// admin 未代查（allUsers）：会话组只映射 tagA，总览必须覆盖集群全部配置 tag——
+// 仅 tagB 持有的 gb-group/nodeB/simulation 作业计入统计与分布。
+func TestClusterOverviewAdminAllUsersCoversTagB(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := overviewRESTDServer(t, map[string][]map[string]any{
+		"tagA": {
+			overviewClassad(1, "alice", "jupyter", "ga-group", "slot1@nodeA.example.com", 1000),
+			overviewClassad(2, "alice", "jupyter", "ga-group", "slot1@nodeA.example.com", 1001),
+		},
+		"tagB": {
+			overviewClassad(3, "bob", "simulation", "gb-group", "slot1@nodeB.example.com", 1002),
+		},
+	})
+	defer srv.Close()
+
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	r := overviewAdminRouter(t, cfg, map[string]string{"dev-group": "tagA"}, srv.URL)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	data := dataObject(t, body)
+	if data["total"] != float64(3) {
+		t.Fatalf("allUsers 应覆盖两 tag 共 3 条：total=%v", data["total"])
+	}
+	assertOverviewStats(t, data, map[string]float64{"total": 3, "running": 3, "idle": 0, "holding": 0, "completed": 0, "other": 0})
+	byGroup := nameCountItems(t, data["by_group"])
+	assertNameCount(t, "by_group", byGroup, 0, "ga-group", 2)
+	assertNameCount(t, "by_group", byGroup, 1, "gb-group", 1)
+	byHost := nameCountItems(t, data["by_host"])
+	assertNameCount(t, "by_host", byHost, 0, "nodeA", 2)
+	assertNameCount(t, "by_host", byHost, 1, "nodeB", 1)
+	byJobType := nameCountItems(t, data["by_job_type"])
+	assertNameCount(t, "by_job_type", byJobType, 0, "jupyter", 2)
+	assertNameCount(t, "by_job_type", byJobType, 1, "simulation", 1)
+}
+
+// admin 代查：收窄到目标用户 bob 及其有效组（g-b → tagB）——只统计 bob 的作业，
+// 不包含 alice 的 tagA 行。
+func TestClusterOverviewAdminProxyOnlyTargetUser(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := overviewRESTDServer(t, map[string][]map[string]any{
+		"tagA": {
+			overviewClassad(1, "alice", "jupyter", "ga-group", "slot1@nodeA.example.com", 1000),
+		},
+		"tagB": {
+			overviewClassad(3, "bob", "simulation", "gb-group", "slot1@nodeB.example.com", 1002),
+		},
+	})
+	defer srv.Close()
+	groupsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "S00", "data": map[string]any{"groups": []any{"g-b"}}})
+	}))
+	defer groupsSrv.Close()
+
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	cfg.Viz.UserGroupsURL = groupsSrv.URL
+	cfg.Viz.AuthServiceSecret = "sec"
+	r := overviewAdminRouter(t, cfg, map[string]string{"g-a": "tagA", "g-b": "tagB"}, srv.URL)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c&target_username=bob")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	data := dataObject(t, body)
+	if data["total"] != float64(1) {
+		t.Fatalf("代查应只含目标用户 bob：total=%v", data["total"])
+	}
+	assertOverviewStats(t, data, map[string]float64{"total": 1, "running": 1, "idle": 0, "holding": 0, "completed": 0, "other": 0})
+	byGroup := nameCountItems(t, data["by_group"])
+	if len(byGroup) != 1 || byGroup[0]["name"] != "gb-group" {
+		t.Fatalf("代查分布不应包含 alice 的组：%#v", byGroup)
+	}
+	byJobType := nameCountItems(t, data["by_job_type"])
+	assertNameCount(t, "by_job_type", byJobType, 0, "simulation", 1)
+}

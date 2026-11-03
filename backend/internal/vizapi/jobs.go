@@ -1,11 +1,12 @@
 // jobs.go 前端面基础查询路由（Phase 3 Task 2）。
 //
-// 7 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
+// 8 条路由（调用方挂到 /api/v2 组，路径自带 /joblens）：
 //
-//	GET /joblens/query_job       作业列表（筛选/排序/分页/统计 + 缓存）
-//	GET /joblens/query_clusters  逻辑集群列表
-//	GET /joblens/user_groups     用户组（session/远端/linux 三来源）
-//	GET /joblens/query_services  服务注册中心转发
+//	GET /joblens/query_job        作业列表（筛选/排序/分页/统计 + 缓存）
+//	GET /joblens/cluster_overview 授权范围快照统计与分布（方案 v4.1 Task 3，新信封）
+//	GET /joblens/query_clusters   逻辑集群列表
+//	GET /joblens/user_groups      用户组（session/远端/linux 三来源）
+//	GET /joblens/query_services   服务注册中心转发
 //
 // 移植权威：legacy/backend/api/joblens.py L44–248（query_job/query_clusters/
 // user_groups/query_services），docs/contracts/http-api.md §1.1/§2。
@@ -133,6 +134,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 
 func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/query_job", h.queryJob)
+	rg.GET("/joblens/cluster_overview", h.clusterOverview)
 	rg.GET("/joblens/query_clusters", h.queryClusters)
 	rg.GET("/joblens/user_groups", h.userGroups)
 	rg.GET("/joblens/query_services", h.queryServices)
@@ -241,6 +243,69 @@ func (h *jobHandler) queryJob(c *gin.Context) {
 	}
 
 	writeLegacyJobSuccess(c, fmt.Sprintf("Query user %s jobs successfully.", username), result)
+}
+
+// clusterOverview 对齐方案 v4.1 Task 3：授权范围（AllJobs 三范围语义）内的快照
+// 统计与分布，成功响应用 T1 新信封 WriteOK（分组实现位置依据见 viz/jobs/overview.go
+// 头注释）。授权链逐行对齐 queryJob：currentUsername → EffectiveUserGroups
+// （explicitGroups 恒 nil，非 admin 无法借参数跨组）→ admin 代查覆盖 username。
+//
+// 错误分支码（Task 3 指定 404/502，错误体沿用 admin/coverage/availability 等新端点
+// 的 {"detail":...} 形态）：集群不存在 404（与 queryJob 的 ClusterNotFoundError 分支
+// 同码，此处为新信封端点故用真实 HTTP 状态码而非旧软状态）；其余查询失败按上游
+// 故障 502（调度器/池配置/管理 API 故障非本服务内部错误）；用户组解析失败 500
+// （与 queryJob 同分支同文案）。
+func (h *jobHandler) clusterOverview(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+
+	// FastAPI Query(...) 必填：缺失 → 422（请求校验体，先于业务分支，同 userGroups）。
+	clusterName := c.Query("cluster_name")
+	if clusterName == "" {
+		abortValidationMissing(c, "cluster_name")
+		return
+	}
+
+	originalUsername := username
+	target := c.Query("target_username")
+	if isAdmin && target != "" {
+		username = target
+	}
+
+	groups, err := usergroups.EffectiveUserGroups(
+		h.vizConfig(),
+		usergroups.SessionGroups(user),
+		originalUsername,
+		isAdmin,
+		optionalString(target),
+		nil,
+	)
+	if err != nil {
+		abortDetail(c, http.StatusInternalServerError, fmt.Sprintf("Get user %s jobs failed: %v.", username, err))
+		return
+	}
+
+	// ForceRefresh 不透传：AllJobs 契约恒以 false 取数（强制刷新语义仅 QueryJobs 保留）。
+	overview, overviewErr := h.service.Overview(c.Request.Context(), jobs.AllJobsParams{
+		ClusterName:    clusterName,
+		Username:       username,
+		Groups:         groups,
+		IsAdmin:        isAdmin,
+		TargetUsername: target,
+	})
+	if overviewErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(overviewErr, &notFound) {
+			abortDetail(c, http.StatusNotFound, overviewErr.Error())
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, overviewErr.Error())
+		return
+	}
+	WriteOK(c, overview, nil)
 }
 
 // queryClusters 对齐 query_clusters（joblens.py:162-182）：新信封 ok(list)。
