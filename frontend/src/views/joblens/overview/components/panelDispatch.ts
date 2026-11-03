@@ -1,0 +1,68 @@
+/**
+ * panelDispatch - 总览面板数据分发（纯函数，无 .vue 依赖，可单测）。
+ *
+ * 职责：给定 PanelConfig 与总览页数据上下文，产出子组件 props——
+ * - line/stat/text：ts 面板按 panel.id 取 PanelData（{timestamp, value} 原样透传，
+ *   与 detail LinePanel/StatPanel 的 sectionData 契约一致）；
+ * - distribution/jobtype：按 metric.output 取 cluster_overview 的 NameCount[]；
+ * - jobs：整份 running_jobs_live 行数组。
+ * 面板 type → 渲染组件的映射见 panelRegistry.ts（静态引入 .vue，本文件保持可测）。
+ */
+import type { ClusterOverview, JobLiveRow, PanelConfig } from '@/api/joblens'
+import type { PanelData } from '../composables/useClusterOverview'
+
+/** 总览页数据上下文：useClusterOverview 返回的三份数据原样组装 */
+export interface OverviewDataContext {
+  overview: ClusterOverview | null
+  live: JobLiveRow[]
+  ts: Record<string, PanelData>
+}
+
+/** 总览注册表覆盖的面板类型（与 panelRegistry 键保持一致） */
+export const OVERVIEW_PANEL_TYPES = [
+  'line',
+  'stat',
+  'text',
+  'distribution',
+  'jobtype',
+  'jobs',
+] as const satisfies readonly PanelConfig['type'][]
+
+const TS_PANEL_TYPES = new Set<string>(['line', 'stat', 'text'])
+const DISTRIBUTION_OUTPUT_KEYS = new Set<string>(['by_job_type', 'by_host', 'by_group'])
+
+/** 面板 → 子组件 props；未知 type（detail 专用面板）返回 undefined */
+export function resolveOverviewPanelProps(
+  panel: PanelConfig,
+  context: OverviewDataContext,
+): Record<string, unknown> | undefined {
+  if (TS_PANEL_TYPES.has(panel.type)) {
+    // ts 面板 id 与 TS_PANEL_KEYS 一致，缺数据时 undefined 由子面板自行兜底空态
+    return { panel, sectionData: context.ts[panel.id] }
+  }
+  if (panel.type === 'distribution' || panel.type === 'jobtype') {
+    const output = panel.metric.output
+    // 未知 output 无对应数据域，不猜测来源；overview 未加载（null）同样得到 undefined
+    const data = DISTRIBUTION_OUTPUT_KEYS.has(output)
+      ? context.overview?.[output as keyof Pick<ClusterOverview, 'by_job_type' | 'by_host' | 'by_group'>]
+      : undefined
+    return { data }
+  }
+  if (panel.type === 'jobs') {
+    return { rows: context.live }
+  }
+  return undefined
+}
+
+/** loading 且该面板数据域尚未到位 → 宿主渲染骨架，避免首屏闪现"暂无数据" */
+export function isOverviewPanelPending(
+  panel: PanelConfig,
+  context: OverviewDataContext,
+  loading: boolean,
+): boolean {
+  if (!loading) return false
+  if (TS_PANEL_TYPES.has(panel.type)) return context.ts[panel.id] === undefined
+  if (panel.type === 'distribution' || panel.type === 'jobtype') return context.overview === null
+  // jobs：live 恒为数组（空 = 真无作业），不存在"数据未到"的 pending 态
+  return false
+}

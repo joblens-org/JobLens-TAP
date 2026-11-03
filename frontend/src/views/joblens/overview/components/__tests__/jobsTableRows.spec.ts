@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest'
+
+import type { JobLiveRow } from '@/api/joblens'
+import { jobKey } from '@/api/joblens'
+
+import { buildJobsTableRows, formatDurationSince } from '../jobsTableRows'
+
+function liveRow(overrides: Partial<JobLiveRow> = {}): JobLiveRow {
+  return {
+    job_id: '21601.0',
+    cluster_tag: 'tagA',
+    owner: 'wzycc',
+    job_type: 'jupyter',
+    group: 'juno',
+    host: 'node01',
+    job_start_time: '2026-11-03T09:00:00+08:00',
+    cpu_percent: 12.5,
+    mem_mb: 2048,
+    connections: 7,
+    pid: '4320',
+    cpu_sample_time: '2026-11-03T09:00:10+08:00',
+    net_sample_time: '2026-11-03T09:00:11+08:00',
+    ...overrides,
+  }
+}
+
+/** 固定"当前时间"，时长断言确定性 */
+const NOW = new Date('2026-11-03T09:00:00+08:00')
+const DASH = '—'
+
+describe('buildJobsTableRows 族有效性（缺失族显示 —，实测零显示 0）', () => {
+  it('双族（cpumem + net 采样时间均非空）：CPU/Mem/连接照常显示', () => {
+    const [row] = buildJobsTableRows([liveRow()], NOW)
+    expect(row.cpu).toBe('12.5%')
+    expect(row.mem).toBe('2048 MiB')
+    expect(row.connections).toBe('7')
+  })
+
+  it('仅 net（cpu_sample_time 为空）：CPU/Mem 显示 —，连接显示实测值', () => {
+    const [row] = buildJobsTableRows(
+      [liveRow({ cpu_sample_time: '', cpu_percent: 0, mem_mb: 0 })],
+      NOW,
+    )
+    expect(row.cpu).toBe(DASH)
+    expect(row.mem).toBe(DASH)
+    expect(row.connections).toBe('7')
+  })
+
+  it('仅 cpumem（net_sample_time 为空）：CPU/Mem 显示实测值，连接显示 —', () => {
+    const [row] = buildJobsTableRows([liveRow({ net_sample_time: '' })], NOW)
+    expect(row.cpu).toBe('12.5%')
+    expect(row.mem).toBe('2048 MiB')
+    expect(row.connections).toBe(DASH)
+  })
+
+  it('双无（两采样时间均为空）：CPU/Mem/连接全为 —，其余基础列不受影响', () => {
+    const [row] = buildJobsTableRows(
+      [liveRow({ cpu_sample_time: '', net_sample_time: '' })],
+      NOW,
+    )
+    expect(row.cpu).toBe(DASH)
+    expect(row.mem).toBe(DASH)
+    expect(row.connections).toBe(DASH)
+    expect(row.jobId).toBe('21601.0')
+    expect(row.owner).toBe('wzycc')
+    expect(row.duration).not.toBe(DASH)
+  })
+
+  it('实测零：有采样时间且值为 0 → 显示 0（0 与未采样语义不同）', () => {
+    const [row] = buildJobsTableRows(
+      [liveRow({ cpu_percent: 0, mem_mb: 0, connections: 0 })],
+      NOW,
+    )
+    expect(row.cpu).toBe('0%')
+    expect(row.mem).toBe('0 MiB')
+    expect(row.connections).toBe('0')
+  })
+
+  it('复合键不冲突：双 tag 同 jobid 是两个作业，各自成行且 row-key 互异', () => {
+    const rows = buildJobsTableRows(
+      [
+        liveRow({ cluster_tag: 'tagA', job_id: '21601.0' }),
+        liveRow({ cluster_tag: 'tagB', job_id: '21601.0' }),
+      ],
+      NOW,
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows[0].key).toBe(jobKey({ cluster_tag: 'tagA', job_id: '21601.0' }))
+    expect(rows[1].key).toBe(jobKey({ cluster_tag: 'tagB', job_id: '21601.0' }))
+    expect(rows[0].key).not.toBe(rows[1].key)
+  })
+})
+
+describe('buildJobsTableRows 基础列', () => {
+  it('可选字段缺失（owner/type/group/host/start_time）→ —', () => {
+    const [row] = buildJobsTableRows(
+      [liveRow({ owner: undefined, job_type: undefined, group: undefined, host: undefined, job_start_time: undefined })],
+      NOW,
+    )
+    expect(row.owner).toBe(DASH)
+    expect(row.jobType).toBe(DASH)
+    expect(row.group).toBe(DASH)
+    expect(row.host).toBe(DASH)
+    expect(row.startTime).toBe(DASH)
+    expect(row.duration).toBe(DASH)
+  })
+
+  it('开始时间渲染为本地时区 "YYYY-MM-DD HH:mm:ss" 文本', () => {
+    const [row] = buildJobsTableRows([liveRow()], NOW)
+    expect(row.startTime).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+  })
+})
+
+describe('formatDurationSince（job_start_time → now）', () => {
+  it('整天：90 天 → 90d0h0m0s', () => {
+    expect(formatDurationSince('2026-08-05T09:00:00+08:00', NOW)).toBe('90d0h0m0s')
+  })
+
+  it('小时级：1 小时 → 1h0m0s', () => {
+    expect(formatDurationSince('2026-11-03T08:00:00+08:00', NOW)).toBe('1h0m0s')
+  })
+
+  it('分钟级：30 分钟 → 30m0s；59 秒 → 59s', () => {
+    expect(formatDurationSince('2026-11-03T08:30:00+08:00', NOW)).toBe('30m0s')
+    expect(formatDurationSince('2026-11-03T08:59:01+08:00', NOW)).toBe('59s')
+  })
+
+  it('时钟偏移（开始时间在未来）→ 钳制为 0s，不出现负数', () => {
+    expect(formatDurationSince('2026-11-03T09:10:00+08:00', NOW)).toBe('0s')
+  })
+})
