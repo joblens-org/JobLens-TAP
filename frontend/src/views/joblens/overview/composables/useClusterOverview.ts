@@ -4,12 +4,13 @@
  * - 单定时器 30s 轮询 cluster_overview + running_jobs_live；
  *   cluster_timeseries 只在 start 初次与 timeseriesRange/cluster 变更时重拉。
  * - 页面隐藏（visibilitychange）暂停轮询，恢复可见立即拉一轮并恢复节奏。
+ * - 宿主作用域销毁（组件卸载）时 onScopeDispose 自动 stop，消费方无需显式清理。
  * - 时序 null 契约红线：metrics 值序列元素 null = 该桶无样本（断线），
  *   转换只做键选取、原样透传，禁止 ?? 0 之类的补零。
  * - 六个 ts 面板共享四个请求：ts_cpu/ts_mem 共用 cpumem|none、
  *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none。
  */
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 
 import {
   fetchClusterOverview,
@@ -230,6 +231,11 @@ export function useClusterOverview(clusterName: Ref<string>) {
   watch(clusterName, () => {
     if (started) void loadAll()
   })
+
+  // 自清理兜底：宿主作用域销毁（组件卸载）即 stop，与 useDetailStream/useDetailTime 的
+  // onScopeDispose 约定一致，消费方无需再写 onUnmounted(stop)。
+  // failSilently：单测在无活动 effect scope 下直接调用不告警；stop 有 started 守卫，未 start 时 no-op。
+  onScopeDispose(stop, true)
 
   return {
     overview,

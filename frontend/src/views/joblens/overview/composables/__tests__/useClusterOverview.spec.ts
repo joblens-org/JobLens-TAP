@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { effectScope, ref } from 'vue'
 
 import {
   fetchClusterOverview,
@@ -308,6 +308,24 @@ describe('useClusterOverview', () => {
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(2)
     expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8)
+  })
+
+  it('卸载自清理兜底：宿主 effect scope 销毁即 stop，无需消费方显式调用', async () => {
+    const doc = stubDocument()
+    const scope = effectScope()
+    scope.run(() => {
+      useClusterOverview(ref('c1')).start()
+    })
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+    expect(doc.listenerCount()).toBe(1)
+
+    // 组件卸载在 Vue 内部等价于宿主 effect scope 终止（useDetailStream/useDetailTime 同一约定）；
+    // 此后 30s 轮询与 document 监听必须随作用域消失，否则卸载页面后永久存活
+    scope.stop()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 卸载后不再轮询
+    expect(doc.listenerCount()).toBe(0) // visibilitychange 监听已移除
   })
 
   it('页面隐藏暂停轮询、恢复可见立即拉一轮并恢复节奏', async () => {
