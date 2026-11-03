@@ -88,6 +88,12 @@ type liveService interface {
 	LatestByJobs(ctx context.Context, rc *jobs.ResolvedCluster, refs []monitor.JobRef) ([]monitor.JobLive, error)
 }
 
+// timeseriesService 是 cluster_timeseries 的接缝（生产 *monitor.Service 方法值，
+// 测试注入 fake）。与 liveService 分离（接口隔离），避免破坏既有 fake。
+type timeseriesService interface {
+	ClusterTimeseries(ctx context.Context, rc *jobs.ResolvedCluster, p monitor.TSParams) (*monitor.TSResult, error)
+}
+
 // jobHandler 持有路由共享依赖：查询服务、认证解析、ES 健康探针与 HTTP 客户端。
 type jobHandler struct {
 	deps     JobDeps
@@ -105,6 +111,8 @@ type jobHandler struct {
 	collector collectService
 	// live 是 running_jobs_live 的实时样本接缝（Task 4，生产为 *monitor.Service）。
 	live liveService
+	// ts 是 cluster_timeseries 的聚合时序接缝（Task 5，生产为 *monitor.Service）。
+	ts timeseriesService
 	// jobVisible 是作业可见性接缝（生产默认 jobs.Service.JobVisibleToUser）。
 	jobVisible func(ctx context.Context, clusterName, username, jobID string, groups []string, groupsStr *string) (bool, error)
 }
@@ -140,6 +148,7 @@ func newJobHandler(deps JobDeps) *jobHandler {
 	h.checker = monitorSvc
 	h.collector = monitorSvc
 	h.live = monitorSvc
+	h.ts = monitorSvc
 	h.jobVisible = h.service.JobVisibleToUser
 	return h
 }
@@ -148,6 +157,7 @@ func (h *jobHandler) register(rg *gin.RouterGroup) {
 	rg.GET("/joblens/query_job", h.queryJob)
 	rg.GET("/joblens/cluster_overview", h.clusterOverview)
 	rg.GET("/joblens/running_jobs_live", h.runningJobsLive)
+	rg.GET("/joblens/cluster_timeseries", h.clusterTimeseries)
 	rg.GET("/joblens/query_clusters", h.queryClusters)
 	rg.GET("/joblens/user_groups", h.userGroups)
 	rg.GET("/joblens/query_services", h.queryServices)
@@ -421,7 +431,7 @@ func (h *jobHandler) runningJobsLive(c *gin.Context) {
 	}
 
 	kept := selectRunningJobsLiveRows(rows)
-	liveRows, liveErr := h.live.LatestByJobs(c.Request.Context(), rc, runningJobsLiveRefs(kept))
+	liveRows, liveErr := h.live.LatestByJobs(c.Request.Context(), rc, authorizedJobRefs(kept))
 	if liveErr != nil {
 		abortDetail(c, http.StatusBadGateway, liveErr.Error())
 		return
@@ -457,11 +467,12 @@ func selectRunningJobsLiveRows(rows []map[string]any) []map[string]any {
 	return running[:runningJobsLiveLimit]
 }
 
-// runningJobsLiveRefs 从截断后的 RUNNING 行构造服务端授权配对 refs（复合键去重）。
-// tag 或 jobid 为空的行属上游缺陷：不进 refs（配对不完整无法安全下发 ES 查询），
-// 但仍保留在响应行中（live 字段零值）——数据面不静默丢作业，也不因单行缺陷
+// authorizedJobRefs 从调度器作业行构造服务端授权配对 refs（复合键 (tag, jobid)
+// 去重，顺序与行序一致）。running_jobs_live 与 cluster_timeseries 共用：tag 或
+// jobid 为空的行属上游缺陷——不进 refs（配对不完整无法安全下发 ES 查询），
+// live 行仍保留在响应中（live 字段零值）——数据面不静默丢作业，也不因单行缺陷
 // 失败整个端点。
-func runningJobsLiveRefs(rows []map[string]any) []monitor.JobRef {
+func authorizedJobRefs(rows []map[string]any) []monitor.JobRef {
 	refs := make([]monitor.JobRef, 0, len(rows))
 	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -519,6 +530,157 @@ func runningJobsLiveJobType(row map[string]any) string {
 		return hepType
 	}
 	return jobRowString(row, "jobType")
+}
+
+// clusterTimeseries 对齐方案 v4.1 Task 5：授权范围内作业的配对授权聚合时序。
+// 授权链逐行对齐 clusterOverview：currentUsername → EffectiveUserGroups（explicit
+// Groups 恒 nil，非 admin 无法借参数跨组）→ admin 代查覆盖 username → AllJobs
+// 三范围取行。refs 由全量 AllJobs 行的 (jobId, _cluster_tag) 复合构造（不过滤
+// RUNNING：历史窗口内 IDLE/STOP 作业的样本同样合法）。错误码沿用 Task 3/4 冻结
+// 约定：401 无会话 / 422 必填缺失（FastAPI 校验形态）/ 400 INVALID_REQUEST 错误
+// 信封（参数白名单与取值校验，全部发生在 ts 服务查询之前）/ 404 集群不存在 /
+// 500 用户组解析失败 / 502 上游故障，错误体 {"detail":...}（400 为 {"error":...}）。
+func (h *jobHandler) clusterTimeseries(c *gin.Context) {
+	username, user, ok := h.currentUsername(c)
+	if !ok {
+		return
+	}
+	isAdmin := user != nil && user.IsAdmin
+
+	// FastAPI Query(...) 必填：缺失 → 422（请求校验体，先于业务分支）。
+	clusterName := c.Query("cluster_name")
+	from := c.Query("from")
+	to := c.Query("to")
+	if clusterName == "" {
+		abortValidationMissing(c, "cluster_name")
+		return
+	}
+	if from == "" {
+		abortValidationMissing(c, "from")
+		return
+	}
+	if to == "" {
+		abortValidationMissing(c, "to")
+		return
+	}
+
+	// 参数取值校验（白名单与显式值边界；与 monitor 服务层共用同一份判定，
+	// 全部在 AllJobs/ES 查询之前拒绝）。
+	collector := defaultIfEmpty(c.Query("collector"), "cpumem")
+	groupBy := defaultIfEmpty(c.Query("group_by"), "none")
+	if !monitor.TSCollectorLegal(collector) {
+		writeTSInvalidRequest(c, fmt.Sprintf("collector 必须为 cpumem|net|gpu，实际 %q", collector))
+		return
+	}
+	if !monitor.TSGroupByLegal(groupBy) {
+		writeTSInvalidRequest(c, fmt.Sprintf("group_by 必须为 none|job|host，实际 %q", groupBy))
+		return
+	}
+	// top_n：缺省 20（服务层契约「缺省 20，显式 ∈[1,50]」——0/-1/51 等显式越界
+	// 在此拒绝）；none 模式忽略 TopN（与服务层同口径，只保留整数格式校验）。
+	topN := monitor.TSDefaultTopN
+	if raw := c.Query("top_n"); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writeTSInvalidRequest(c, fmt.Sprintf("top_n 必须为整数，实际 %q", raw))
+			return
+		}
+		if groupBy != "none" && !monitor.TSTopNLegal(parsed) {
+			writeTSInvalidRequest(c, fmt.Sprintf("top_n 显式值须 ∈[1,%d]，实际 %d", monitor.TSMaxTopN, parsed))
+			return
+		}
+		topN = parsed
+	}
+	// interval：缺省 60s（TSParams 全量明确的边界职责在 handler）；显式值按
+	// Go duration 解析并校验边界。
+	interval := monitor.TSMinInterval
+	if raw := c.Query("interval"); raw != "" {
+		parsed, parseErr := time.ParseDuration(raw)
+		if parseErr != nil {
+			writeTSInvalidRequest(c, fmt.Sprintf("interval 必须为 Go duration（如 60s/5m/1h），实际 %q", raw))
+			return
+		}
+		if !monitor.TSIntervalLegal(parsed) {
+			writeTSInvalidRequest(c, fmt.Sprintf("interval 须 ∈[60s,1h]，实际 %s", parsed))
+			return
+		}
+		interval = parsed
+	}
+
+	originalUsername := username
+	target := c.Query("target_username")
+	if isAdmin && target != "" {
+		username = target
+	}
+
+	groups, err := usergroups.EffectiveUserGroups(
+		h.vizConfig(),
+		usergroups.SessionGroups(user),
+		originalUsername,
+		isAdmin,
+		optionalString(target),
+		nil,
+	)
+	if err != nil {
+		abortDetail(c, http.StatusInternalServerError, fmt.Sprintf("Get user %s jobs failed: %v.", username, err))
+		return
+	}
+
+	rows, _, allErr := h.service.AllJobs(c.Request.Context(), jobs.AllJobsParams{
+		ClusterName:    clusterName,
+		Username:       username,
+		Groups:         groups,
+		IsAdmin:        isAdmin,
+		TargetUsername: target,
+	})
+	if allErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(allErr, &notFound) {
+			abortDetail(c, http.StatusNotFound, allErr.Error())
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, allErr.Error())
+		return
+	}
+
+	// rc：AllJobs 内部已完成集群解析但不回传，按 jobMonitorData 的 ResolveCluster
+	// 用法补一次（Manager 查找有缓存，代价可忽略）；错误分支与 AllJobs 同码。
+	rc, resolveErr := h.service.ResolveCluster(clusterName)
+	if resolveErr != nil {
+		var notFound *jobs.ClusterNotFoundError
+		if errors.As(resolveErr, &notFound) {
+			abortDetail(c, http.StatusNotFound, resolveErr.Error())
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, resolveErr.Error())
+		return
+	}
+
+	result, tsErr := h.ts.ClusterTimeseries(c.Request.Context(), rc, monitor.TSParams{
+		Collector:      collector,
+		GroupBy:        groupBy,
+		From:           from,
+		To:             to,
+		Interval:       interval,
+		TopN:           topN,
+		AuthorizedRefs: authorizedJobRefs(rows),
+	})
+	if tsErr != nil {
+		var invalid *monitor.TSValidationError
+		if errors.As(tsErr, &invalid) {
+			writeTSInvalidRequest(c, invalid.Msg)
+			return
+		}
+		abortDetail(c, http.StatusBadGateway, tsErr.Error())
+		return
+	}
+	WriteOK(c, result, nil)
+}
+
+// writeTSInvalidRequest 写参数校验失败响应：400 + {"error":{"code":
+// "INVALID_REQUEST","message":...}} 错误信封（前端 adapter 按码识别可重试表单）。
+func writeTSInvalidRequest(c *gin.Context, message string) {
+	WriteErr(c, http.StatusBadRequest, "INVALID_REQUEST", message)
 }
 
 // jobRowString 取调度器作业行字段的字符串值（对齐 viz/jobs jobString 的 Python
