@@ -105,6 +105,14 @@ func queryUserJobsAcrossTags(ctx context.Context, viz *config.VizConfig, rc *Res
 		}
 		raws := make([]map[string]any, 0, len(jobs))
 		for _, job := range jobs {
+			// 来源 tag 注入（方案 v4.1 Task 1，二选一依据）：选回调注入而非
+			// Raw["schedd"] 直读——Raw["schedd"] 仅 condor provider 写入
+			//（scheduler/provider.go mapCondorClassad），slurm 的 mapSlurmJob
+			// 12 键 Raw 无 schedd，直读会在 slurm 集群静默得到空 tag；回调内的
+			// tag 即路由 tag，condor/slurm × restd/CLI 四种 backend 统一成立
+			//（Task 0 已核实 condor 的 Raw["schedd"] ≡ 路由 tag，二者同值不冲突）。
+			// 下划线前缀避免撞 classad 键；既有消费者不读该键，行为不变。
+			job.Raw["_cluster_tag"] = tag
 			raws = append(raws, job.Raw)
 		}
 		return scanResult{jobs: raws}

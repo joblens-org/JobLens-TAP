@@ -6,12 +6,18 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 )
@@ -265,5 +271,261 @@ func TestResolveClusterHiddenAndInvalidType(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 	if _, err := svc.ResolveCluster("x"); err == nil {
 		t.Fatal("nil Manager 应返回 not found")
+	}
+}
+
+// ---- AllJobs（方案 v4.1 Task 1：来源 tag 注入 + admin 范围语义）----
+
+// condorClassad 构造 restd classad（clusterid/procid 决定 jobId，qdate 决定提交序）。
+func condorClassad(clusterID int, owner string, qdate int) map[string]any {
+	return map[string]any{
+		"clusterid": clusterID, "procid": 0, "owner": owner, "qdate": qdate,
+		"jobstatus": 2, "hepjob_realgroup": "g", "hepjob_jobtype": "t",
+	}
+}
+
+// allJobsTestServer 返回同时服务用户路径与 admin 路径的伪 htcondor-restd：
+// /v1/jobs/{tag} 按 jobsByTag 回放 classad；命中计数按范围（user/admin，
+// 以 admin 路径的 constraint=true 识别）与 tag 分桶，供缓存命中断言。
+func allJobsTestServer(t *testing.T, jobsByTag map[string][]map[string]any) (*httptest.Server, func(scope, tag string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[{"classad":{"name":"slot1@node-a","state":"Claimed"}}]`))
+			return
+		}
+		tag := strings.TrimPrefix(r.URL.Path, "/v1/jobs/")
+		scope := "user"
+		if r.URL.Query().Get("constraint") == "true" {
+			scope = "admin"
+		}
+		mu.Lock()
+		hits[scope+"/"+tag]++
+		mu.Unlock()
+		classads, ok := jobsByTag[tag]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		payload := make([]any, 0, len(classads))
+		for _, classad := range classads {
+			payload = append(payload, map[string]any{"classad": classad})
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func(scope, tag string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits[scope+"/"+tag]
+	}
+}
+
+// newAllJobsTestService 构造走真实 restd 编排的 Service（ResolveFunc 合成
+// condor 集群，g-a/g-b 两组分别映射前两个 tag），缓存显式启用供缓存用例使用。
+func newAllJobsTestService(t *testing.T, serverURL string, tags []string) *Service {
+	t.Helper()
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	svc := NewService(&config.Config{Viz: config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: serverURL}}, nil, nil)
+	svc.jobCache = NewJobQueryCache(100) // nil 配置默认禁用缓存；测试显式启用
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) {
+		rc := condorRC(tags)
+		if len(tags) > 1 {
+			rc.Entry.GroupScheddMap = map[string]string{"g-a": tags[0], "g-b": tags[1]}
+		}
+		return rc, nil
+	}
+	return svc
+}
+
+// ① 正 TTL：第二次 AllJobs 命中缓存，上游只查一次。
+func TestAllJobsPositiveTTLHitsCache(t *testing.T) {
+	srv, hits := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1"})
+	p := AllJobsParams{ClusterName: "c", Username: "alice", Groups: []string{"g-a"}}
+	for i := 0; i < 2; i++ {
+		jobs, partial, err := svc.AllJobs(context.Background(), p)
+		if err != nil || partial || len(jobs) != 1 {
+			t.Fatalf("i=%d jobs=%d partial=%v err=%v", i, len(jobs), partial, err)
+		}
+	}
+	if got := hits("user", "s1"); got != 1 {
+		t.Fatalf("正 TTL 应命中缓存：hits=%d", got)
+	}
+}
+
+// ② TTL=0：缓存禁用，每次 AllJobs 都穿透到上游。
+func TestAllJobsDisabledTTLAlwaysQueries(t *testing.T) {
+	srv, hits := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1"})
+	svc.jobCache = NewJobQueryCache(0) // TTL<=0 禁用（cache.go Get 直返未命中）
+	p := AllJobsParams{ClusterName: "c", Username: "alice", Groups: []string{"g-a"}}
+	for i := 0; i < 2; i++ {
+		if _, _, err := svc.AllJobs(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hits("user", "s1"); got != 2 {
+		t.Fatalf("TTL=0 应每次穿透：hits=%d", got)
+	}
+}
+
+// ③ helper forceRefresh：绕过读、取数后回写缓存。
+func TestAllJobsHelperForceRefreshBypassesAndWritesBack(t *testing.T) {
+	srv, hits := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1"})
+	p := AllJobsParams{ClusterName: "c", Username: "alice", Groups: []string{"g-a"}}
+	ctx := context.Background()
+	if _, _, err := svc.allJobs(ctx, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.allJobs(ctx, p, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits("user", "s1"); got != 2 {
+		t.Fatalf("forceRefresh 应绕过缓存：hits=%d", got)
+	}
+	if _, _, err := svc.allJobs(ctx, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits("user", "s1"); got != 2 {
+		t.Fatalf("穿透后应回写缓存：hits=%d", got)
+	}
+}
+
+// 方案契约固化：公开 AllJobs 恒以 false 调 helper——Params.ForceRefresh 不触发绕过
+// （强制刷新语义仅 QueryJobs 路径保留）。
+func TestAllJobsIgnoresParamsForceRefresh(t *testing.T) {
+	srv, hits := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1"})
+	p := AllJobsParams{ClusterName: "c", Username: "alice", Groups: []string{"g-a"}, ForceRefresh: true}
+	for i := 0; i < 2; i++ {
+		if _, _, err := svc.AllJobs(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hits("user", "s1"); got != 1 {
+		t.Fatalf("AllJobs 应忽略 Params.ForceRefresh：hits=%d", got)
+	}
+}
+
+// ④ 双 tag 来源 tag 注入：两 tag 各返回同号作业 1.0（qdate 不同），断言每条
+// _cluster_tag 等于其来源 tag——同号作业互不覆盖，恰好证明 tag 与来源一一对应。
+func TestAllJobsInjectsClusterTagPerSource(t *testing.T) {
+	srv, _ := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+		"s2": {condorClassad(1, "alice", 2000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1", "s2"})
+	jobs, partial, err := svc.AllJobs(context.Background(), AllJobsParams{
+		ClusterName: "c", Username: "alice", Groups: []string{"g-a", "g-b"},
+	})
+	if err != nil || partial {
+		t.Fatalf("partial=%v err=%v", partial, err)
+	}
+	if len(jobs) != 2 {
+		t.Fatalf("双 tag 同号作业应各保留一条：got=%d", len(jobs))
+	}
+	// 聚合后 jobSubmitTime 倒序：s2（qdate 2000）在前；tag 与来源一一对应。
+	if jobs[0]["_cluster_tag"] != "s2" || jobs[1]["_cluster_tag"] != "s1" {
+		t.Fatalf("_cluster_tag 应等于来源 tag：%v", jobs)
+	}
+	if jobs[0]["jobId"] != "1.0" || jobs[1]["jobId"] != "1.0" {
+		t.Fatalf("两 tag 同 1.0 用例未生效：%v", ids(jobs))
+	}
+}
+
+// ⑤ admin 三范围缓存键互不命中：self（alice 自查）/ proxy（admin 代查 alice）/
+// all（admin 全量）即使 cluster 与 groups 相同也各自独立取数与缓存。
+func TestAllJobsAdminScopesDoNotShareCache(t *testing.T) {
+	srv, hits := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+		"s2": {condorClassad(2, "bob", 2000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1", "s2"})
+	ctx := context.Background()
+	self := AllJobsParams{ClusterName: "c", Username: "alice", Groups: []string{"g-a"}}
+	proxy := AllJobsParams{ClusterName: "c", IsAdmin: true, TargetUsername: "alice", Groups: []string{"g-a"}}
+	all := AllJobsParams{ClusterName: "c", IsAdmin: true, Groups: []string{"g-a"}}
+	for _, p := range []AllJobsParams{self, proxy, all} {
+		if _, _, err := svc.AllJobs(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// self 与 proxy 都走用户路径（各上游一次 s1）；all 走 admin 路径（覆盖 s1+s2）。
+	if got := hits("user", "s1"); got != 2 {
+		t.Fatalf("self 与 proxy 应各自上游一次：user/s1=%d", got)
+	}
+	if got := hits("admin", "s1"); got != 1 || hits("admin", "s2") != 1 {
+		t.Fatalf("all 应覆盖全部配置 tag：admin/s1=%d admin/s2=%d", hits("admin", "s1"), hits("admin", "s2"))
+	}
+	// 三范围二查全部命中各自缓存，上游计数不变。
+	for _, p := range []AllJobsParams{self, proxy, all} {
+		if _, _, err := svc.AllJobs(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hits("user", "s1"); got != 2 || hits("admin", "s1") != 1 || hits("admin", "s2") != 1 {
+		t.Fatalf("三范围缓存应互不命中且各自回写：user/s1=%d admin/s1=%d admin/s2=%d",
+			got, hits("admin", "s1"), hits("admin", "s2"))
+	}
+}
+
+// ⑥（Task 0 分支 a）：admin allUsers 覆盖非本人组 tag 且行内携带来源 tag；
+// 代查收窄到目标用户及其有效组对应的 tag。
+func TestAllJobsAdminAllUsersCoversAllTagsAndProxyNarrows(t *testing.T) {
+	srv, _ := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {condorClassad(1, "alice", 1000)},
+		"s2": {condorClassad(2, "bob", 2000)},
+	})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1", "s2"})
+	ctx := context.Background()
+
+	// admin 全量：会话组只映射 s1，但 allUsers 覆盖全部配置 tag（含 bob 所在 s2）。
+	allRows, partial, err := svc.AllJobs(ctx, AllJobsParams{
+		ClusterName: "c", Username: "alice", Groups: []string{"g-a"}, IsAdmin: true,
+	})
+	if err != nil || partial {
+		t.Fatalf("partial=%v err=%v", partial, err)
+	}
+	if len(allRows) != 2 {
+		t.Fatalf("allUsers 应覆盖两个 tag：got=%d", len(allRows))
+	}
+	ownerByTag := map[string]string{}
+	for _, row := range allRows {
+		tag, _ := row["_cluster_tag"].(string)
+		owner, _ := row["owner"].(string)
+		if tag == "" {
+			t.Fatalf("admin 行也必须携带 _cluster_tag：%v", row)
+		}
+		ownerByTag[tag] = owner
+	}
+	if ownerByTag["s1"] != "alice" || ownerByTag["s2"] != "bob" {
+		t.Fatalf("应覆盖非本人组来源的作业：%v", ownerByTag)
+	}
+	// admin 行与用户路径同构：jobId/jobStatus 键可直接消费。
+	if allRows[0]["jobId"] == nil || allRows[0]["jobStatus"] == nil {
+		t.Fatalf("admin 行键应与用户路径同构：%v", allRows[0])
+	}
+
+	// 代查：收窄到目标用户 bob 及其有效组（g-b → s2），只返回 bob 的作业。
+	proxyRows, _, err := svc.AllJobs(ctx, AllJobsParams{
+		ClusterName: "c", IsAdmin: true, TargetUsername: "bob", Groups: []string{"g-b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(proxyRows) != 1 || proxyRows[0]["owner"] != "bob" || proxyRows[0]["_cluster_tag"] != "s2" {
+		t.Fatalf("代查应只含目标用户 bob 的 s2 作业：%v", proxyRows)
 	}
 }

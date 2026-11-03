@@ -259,35 +259,120 @@ func (s *Service) ListClusters() []ClusterInfo {
 	return result
 }
 
-// QueryJobs 对齐 job_service.query_jobs：缓存（除非 force_refresh）→ 调度器
-// 汇聚 → 服务端筛选/统计/排序/分页。集群非法返回 *ClusterNotFoundError。
-func (s *Service) QueryJobs(ctx context.Context, p QueryParams) (QueryResult, error) {
+// AllJobsParams 是 AllJobs 的输入参数（方案 v4.1 Task 1 接口契约）。
+// 范围由 IsAdmin 与 TargetUsername 组合决定：自查（self）/ admin 代查
+// （proxy:<target>）/ admin 全量（all）。
+type AllJobsParams struct {
+	ClusterName string
+	Username    string
+	Groups      []string
+	// ForceRefresh 当前仅作为参数结构保留：公开 AllJobs 恒以 false 调 helper
+	//（方案 v4.1「AllJobs 恒 false」，总览面板 30s 轮询无需强制刷新），
+	// 强制刷新语义仅 QueryJobs 路径保留。
+	ForceRefresh   bool
+	IsAdmin        bool
+	TargetUsername string
+}
+
+// AllJobs 返回授权范围内的全量作业列表（不筛选/排序/分页），每条作业携带
+// `_cluster_tag`（来源 tag）。范围语义（Task 0 分支 a 落地）：
+//   - allUsers = IsAdmin && TargetUsername == ""：全部可信 tags + 无 Owner 过滤，
+//     编排在既有 QueryAdminCluster 之上（不新建查询链）；
+//   - 否则 ResolveTags(groups) + Owner 过滤；代查（IsAdmin && TargetUsername != ""）
+//     时属主取 TargetUsername（目标用户 + 其有效组的普通用户路径）。
+func (s *Service) AllJobs(ctx context.Context, p AllJobsParams) ([]map[string]any, bool, error) {
+	return s.allJobs(ctx, p, false)
+}
+
+// allJobs 是 QueryJobs 与 AllJobs 共享的取数与缓存编排：forceRefresh 只绕过读，
+// 取数后仍回写缓存（对齐既有 QueryJobs 行为）。缓存键在 BuildCacheKey 之外并入
+// 范围维度（all / self / proxy:<target>），三分支缓存互不命中。
+func (s *Service) allJobs(ctx context.Context, p AllJobsParams, forceRefresh bool) ([]map[string]any, bool, error) {
 	rc, err := s.ResolveCluster(p.ClusterName)
+	if err != nil {
+		return nil, false, err
+	}
+	allUsers := p.IsAdmin && p.TargetUsername == ""
+	// scopeUser：allUsers 无属主语义取空串，代查取 TargetUsername，自查取 Username。
+	scope, scopeUser := "self", p.Username
+	if allUsers {
+		scope, scopeUser = "all", ""
+	} else if p.IsAdmin {
+		scope, scopeUser = "proxy:"+p.TargetUsername, p.TargetUsername
+	}
+	cacheKey := scope + "|" + BuildCacheKey(rc.Name, scopeUser, p.Groups)
+
+	var (
+		jobs    []map[string]any
+		partial bool
+		hit     bool
+	)
+	if !forceRefresh {
+		if cached, ok := s.jobCache.Get(cacheKey); ok {
+			jobs, partial, hit = cached.Jobs, cached.Partial, true
+		}
+	}
+	if !hit {
+		if allUsers {
+			snapshot, adminErr := s.QueryAdminCluster(ctx, p.ClusterName, AdminJobFilter{})
+			if adminErr != nil {
+				return nil, false, adminErr
+			}
+			jobs = make([]map[string]any, 0, len(snapshot.Jobs))
+			for _, adminJob := range snapshot.Jobs {
+				jobs = append(jobs, adminJobRow(adminJob))
+			}
+			// 来源完整性折叠进 partial：截断/单源失败的总览不是全量结果。
+			partial = !snapshot.Complete
+		} else {
+			fetched, partialResult, queryErr := s.QueryUserJobs(ctx, rc, scopeUser, p.Groups)
+			if queryErr != nil {
+				return nil, false, queryErr
+			}
+			jobs, partial = fetched, partialResult
+		}
+		s.jobCache.Set(cacheKey, jobs, partial)
+	}
+	return jobs, partial, nil
+}
+
+// adminJobRow 将 admin 快照条目映射为与用户路径同构的作业行（键名对齐
+// mapCondorClassad 的 Raw 消费面 + _cluster_tag），cluster_overview /
+// running_jobs_live 等消费方对 admin 全量与用户路径按同一组键统一读取。
+// 来源 tag 注入点（Task 1 二选一依据）：admin 链路返回 AdminJob 结构而非 Raw
+// map，QueryAdminCluster 的逐 tag 循环已经 adminScopedJob 把路由 tag 写入
+// AdminJob.Tag，故直接取该字段、无需 Raw["schedd"] 映射（Task 0 已核实二者
+// 同值域）。AdminJob 无开始时间字段，jobStartTime 置空串（诚实缺省，不伪造）。
+func adminJobRow(job AdminJob) map[string]any {
+	return map[string]any{
+		"jobId":            job.JobID,
+		"jobType":          job.HepJobType,
+		"jobSubmitTime":    job.SubmittedAt,
+		"jobStatus":        job.Status,
+		"jobStartTime":     "",
+		"JobNodeList":      strings.Join(job.Nodes, ","),
+		"owner":            job.Owner,
+		"HepJob_RealGroup": job.HepRealGroup,
+		"HepJob_JobType":   job.HepJobType,
+		"_cluster_tag":     job.Tag,
+	}
+}
+
+// QueryJobs 对齐 job_service.query_jobs：取数与缓存编排委托 allJobs helper
+// （self 范围，保留 ForceRefresh 绕过），再服务端筛选/统计/排序/分页。
+// 集群非法返回 *ClusterNotFoundError。
+func (s *Service) QueryJobs(ctx context.Context, p QueryParams) (QueryResult, error) {
+	jobs, partial, err := s.allJobs(ctx, AllJobsParams{
+		ClusterName:  p.ClusterName,
+		Username:     p.Username,
+		Groups:       p.Groups,
+		ForceRefresh: p.ForceRefresh,
+	}, p.ForceRefresh)
 	if err != nil {
 		return QueryResult{}, err
 	}
 
-	cacheKey := BuildCacheKey(rc.Name, p.Username, p.Groups)
-	var (
-		allJobs []map[string]any
-		partial bool
-		hit     bool
-	)
-	if !p.ForceRefresh {
-		if cached, ok := s.jobCache.Get(cacheKey); ok {
-			allJobs, partial, hit = cached.Jobs, cached.Partial, true
-		}
-	}
-	if !hit {
-		jobs, partialResult, err := s.QueryUserJobs(ctx, rc, p.Username, p.Groups)
-		if err != nil {
-			return QueryResult{}, err
-		}
-		allJobs, partial = jobs, partialResult
-		s.jobCache.Set(cacheKey, allJobs, partial)
-	}
-
-	page, total, stats := FilterSortPage(allJobs, PageQuery{
+	page, total, stats := FilterSortPage(jobs, PageQuery{
 		Filters:   p.Filters,
 		SortBy:    p.SortBy,
 		SortOrder: p.SortOrder,
