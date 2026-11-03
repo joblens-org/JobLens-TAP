@@ -59,6 +59,11 @@
 | 12 | GET /joblens/health | 公开 | 无 | 新 `ok(data)`；失败 err+500（:582-592）|
 | 13 | GET /joblens/es_health | 公开 | 无 | 新 `ok(data)`；502 `UPSTREAM_ERROR`/500（:598-610）|
 | 14 | GET /joblens/ready | 公开 | 无 | 新 `ok(null)`（:616-619）|
+| 47 | GET /joblens/cluster_overview | cookie | Q: cluster_name*, target_username | 新 `ok({total,stats,by_job_type[],by_host[],by_group[]})`（授权范围快照统计与分布，top20；admin 未代查=全集群）|
+| 48 | GET /joblens/running_jobs_live | cookie | Q: cluster_name*, target_username | 新 `ok({jobs:[{job_id,cluster_tag,owner,job_type,group,host,job_start_time,cpu_percent,mem_mb,connections,pid,cpu_sample_time,net_sample_time}]})`（RUNNING + 配对授权最新样本，≤500；族采样时间为空表示该族无样本）|
+| 49 | GET /joblens/cluster_timeseries | cookie | Q: cluster_name*, collector, group_by, from*, to*, interval, top_n | 新 `ok({timestamps[],metrics})`（每作业桶内均值归约；(tag,jobid) 配对授权过滤；组合桶预算 ≤65536 超限 400）|
+
+> 注：`query_job` 响应行新增 `_cluster_tag`（来源调度 tag，供前端复合键合并 running_jobs_live；本分支唯一的既有端点响应加键）。
 
 ### 1.2 流式与可用性（api/streaming.py、api/stream_availability.py，前缀 /api/v2）
 
