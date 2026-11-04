@@ -136,7 +136,10 @@ describe('useOverviewPage', () => {
     expect(page.overview.value).toEqual(overviewFixture)
     expect(page.liveLoaded.value).toBe(true)
     expect(page.liveJobs.value).toEqual(liveRowsFixture)
-
+    // host 参数规划透出（total=2 小集群：不降级）
+    expect(page.hostPlan.value).toEqual({
+      interval: '60s', topN: 20, degraded: false, unsupported: false, refEstimate: 2,
+    })
   })
 
   it('URL ?cluster= 初始值直接采用：不回写 URL，轮询带该集群', async () => {
@@ -426,6 +429,14 @@ describe('页面装配源级断言', () => {
     expect(source).toMatch(/type="warning"/)
     expect(source).toMatch(/:closable="false"/)
     expect(source).toMatch(/show-icon/)
+  })
+
+  it('index.vue：host 预算降级/超限以文字告警呈现（文字自明，不靠颜色），规划恢复后消失', () => {
+    const source = readSource('../index.vue')
+    expect(source).toMatch(/v-if="clustersReady && \(hostPlan\?\.degraded \|\| hostPlan\?\.unsupported\)"/) // 列表就绪后呈现；规划非降级即无告警（恢复）
+    expect(source).toMatch(/:title="hostPlanNotice"/)
+    expect(source).toMatch(/const hostPlanNotice = computed/) // 文案在页面层组装（含粒度/TopN/规模文字）
+    expect(source).toMatch(/hostPlan/) // useOverviewPage → 页面透传
   })
 
   it('index.vue：partial 持续告警与非致命快照错误告警（错误可见，不静默陈旧）', () => {

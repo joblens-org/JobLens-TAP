@@ -83,6 +83,14 @@
         :closable="false"
         show-icon
       />
+      <!-- host 预算降级/超限（非致命，文字自明）：规划恢复非降级后告警随之消失 -->
+      <el-alert
+        v-if="clustersReady && (hostPlan?.degraded || hostPlan?.unsupported)"
+        :title="hostPlanNotice"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
       <JobStatsCards v-if="overview" :stats="overview.stats" />
       <!-- clustersReady 守卫：init 启动轮询前面板数据未开始加载，先渲染会闪现面板空态 -->
       <GridStackPanel
@@ -145,6 +153,7 @@ const {
   tsPanels,
   timeseriesRange,
   tsError,
+  hostPlan,
   snapshotError,
   overviewPartial,
   loading,
@@ -178,6 +187,19 @@ const rangeOptions: Array<{ label: string; value: TimeseriesRange }> = [
   { label: '近 6 小时', value: '6h' },
   { label: '近 24 小时', value: '24h' },
 ]
+
+/**
+ * host 参数规划告警文案（F2）：降级时明示实际聚合粒度/TopN 及规模依据；
+ * 超限（估计 >1000）明示服务端授权配对上限。文字自明语义，不靠颜色表达。
+ */
+const hostPlanNotice = computed(() => {
+  const plan = hostPlan.value
+  if (!plan) return ''
+  if (plan.unsupported) {
+    return `主机维度时序已停用：集群作业数 ${plan.refEstimate} 超过服务端授权配对上限 1000`
+  }
+  return `主机时序已适配集群规模：聚合粒度 ${plan.interval}、Top ${plan.topN}（按 ${plan.refEstimate} 条作业的桶预算规划）`
+})
 
 const selectedClusterLabel = computed(() => {
   const current = clusters.value.find(item => item.cluster_name === clusterName.value)

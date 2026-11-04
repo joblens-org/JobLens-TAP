@@ -25,6 +25,8 @@ import {
 import type { ClusterOverview, ClusterTimeseries, JobLiveRow } from '@/api/types'
 import { toISOWithTZ } from '@/domain/datetime'
 
+import { HOST_MAX_REFS, planHostParams, type HostParamsPlan } from './hostParams'
+
 /** 时序窗口档位：窗 ≤24h、interval ∈[60s,1h]，与后端参数约束对齐 */
 export type TimeseriesRange = '1h' | '6h' | '24h'
 
@@ -161,6 +163,23 @@ export function useClusterOverview(clusterName: Ref<string>) {
   // 单调度器拍计数（F3）：时序每 TS_POLL_TICKS 拍刷新一次；定时/可见性触发的刷新在途时
   // 跳过本轮（不重叠、不作废在途请求），慢请求完成后下一拍自然恢复
   let pollTicks = 0
+  // 当前集群最新一次 cluster_overview 取数是否成功（fix1 必修3）：同簇刷新失败时 UI 允许
+  // 保留旧 overview 展示（F4 语义），但 host 预算规划不得把它当 fresh 证据（回退 1000 上界）；
+  // live 单独失败不牵连（overview 成功即 fresh）；切簇即重置，不跨集群继承。
+  const overviewFresh = ref(false)
+  // host 参数规划（F2）：反映最近一次时序加载的实际 (interval, topN) 与降级/超限状态
+  const hostPlan = ref<HostParamsPlan | null>(null)
+
+  /**
+   * host 预算规划的 refCount 估计：当前集群快照 total（(tag,jobid) 配对数上界）。
+   * overview 绑定当前集群（切换即重置），快照未就绪/partial（口径不完整）/最新取数失败
+   * → 1000 保守上界（与后端授权配对上限同源）。
+   */
+  function hostRefEstimate(): number {
+    const current = overview.value
+    if (current === null || current.partial === true || !overviewFresh.value) return HOST_MAX_REFS
+    return current.total
+  }
 
   /** cluster_overview + running_jobs_live 一轮快照。返回是否有效落地：
    * false = 被 stop/切簇（epoch 前进）或更新请求作废，调用链必须终止。 */
@@ -178,8 +197,10 @@ export function useClusterOverview(clusterName: Ref<string>) {
       const errors: string[] = []
       if (overviewResult.status === 'fulfilled') {
         overview.value = overviewResult.value
+        overviewFresh.value = true // 当前集群最新取数成功（fresh 证据，独立于 live 成败）
       } else {
         errors.push(`集群总览加载失败: ${errorMessage(overviewResult.reason)}`)
+        overviewFresh.value = false // 最新取数失败：预算规划回退保守上界（fix1 必修3）
       }
       if (liveResult.status === 'fulfilled') {
         liveJobs.value = liveResult.value
@@ -203,10 +224,13 @@ export function useClusterOverview(clusterName: Ref<string>) {
     const myEpoch = lifecycleEpoch
     tsOwner = myToken
     tsLoading.value = true
-    const { interval: defaultInterval } = RANGE_WINDOWS[timeseriesRange.value]
+    const { windowMs, intervalMs, interval: defaultInterval } = RANGE_WINDOWS[timeseriesRange.value]
     const { from, to } = timeseriesWindow(timeseriesRange.value)
+    const plan = planHostParams(windowMs, intervalMs, hostRefEstimate())
+    hostPlan.value = plan
     try {
-      const activeCombos = TS_REQUEST_COMBOS
+      const activeCombos = TS_REQUEST_COMBOS.filter(combo =>
+        !(combo.groupBy === 'host' && plan.unsupported))
       const settled = await Promise.allSettled(
         activeCombos.map(({ collector, groupBy }) =>
           fetchClusterTimeseries({
@@ -215,7 +239,8 @@ export function useClusterOverview(clusterName: Ref<string>) {
             groupBy,
             from,
             to,
-            interval: defaultInterval,
+            interval: groupBy === 'host' ? plan.interval : defaultInterval,
+            topN: groupBy === 'host' ? plan.topN : undefined,
           })),
       )
       if (myToken !== tsSeq || myEpoch !== lifecycleEpoch) return false // 已作废
@@ -232,6 +257,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
       // unsupported 的 host 组合与失败组合同样保留同集群旧面板（可见降级提示），
       // 但属规划限制而非请求失败，不计入 tsError
       const retainedCombos = new Set(failedCombos)
+      if (plan.unsupported) retainedCombos.add('cpumem|host')
       tsError.value = failedCombos.size === 0
         ? null
         : `时序加载失败（${failedCombos.size}/${activeCombos.length} 组合）`
@@ -338,6 +364,8 @@ export function useClusterOverview(clusterName: Ref<string>) {
     tsPanels.value = {}
     snapshotError.value = null
     tsError.value = null
+    hostPlan.value = null
+    overviewFresh.value = false // 旧集群取数证据不得跨集群继承（fix1 必修3）
     // 切簇立即推进上下文代次（fix1 必修2）：不等 B 快照完成即作废 A 的在途快照与时序，
     // A→B→A 的 ABA 亦被 epoch 单调性隔离
     lifecycleEpoch++
@@ -356,6 +384,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
     tsPanels,
     timeseriesRange,
     tsError,
+    hostPlan,
     // 独立透出的快照错误（F4）：overview 失败而 live 成功等场景不被整页 fatal 独占，
     // 页面渲染非致命告警，不静默陈旧
     snapshotError,

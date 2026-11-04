@@ -147,6 +147,15 @@ function tsCalls(): Array<Parameters<typeof fetchClusterTimeseries>[0]> {
   return vi.mocked(fetchClusterTimeseries).mock.calls.map(call => call[0])
 }
 
+/** host 模式时序调用（cpumem|host 单组合）与 none 模式调用分开检查预算参数 */
+function hostCalls(): Array<Parameters<typeof fetchClusterTimeseries>[0]> {
+  return tsCalls().filter(call => call.groupBy === 'host')
+}
+
+function noneCalls(): Array<Parameters<typeof fetchClusterTimeseries>[0]> {
+  return tsCalls().filter(call => call.groupBy === 'none')
+}
+
 /** 默认时序 mock：按 (collector, group_by) 查 fixture，未注册组合报错（测试内恢复失败注入后复用） */
 function respondWithTsFixtures(): void {
   vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
@@ -678,6 +687,42 @@ describe('useClusterOverview', () => {
     composable.stop()
   })
 
+  it('同簇快照失败后 host 估计回退 1000，恢复成功后回到快照 total（fix1 必修3）', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.hostPlan.value?.refEstimate).toBe(5)
+
+    vi.mocked(fetchClusterOverview).mockRejectedValue(new Error('down'))
+    await vi.advanceTimersByTimeAsync(30_000) // 同簇刷新失败（UI 保留旧 overview）
+    await flush()
+    composable.timeseriesRange.value = '6h' // 触发重新规划
+    await flush()
+    expect(composable.hostPlan.value?.refEstimate).toBe(1000) // 失败快照不得当 fresh 证据
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
+    await vi.advanceTimersByTimeAsync(30_000) // 恢复成功
+    await flush()
+    composable.timeseriesRange.value = '1h'
+    await flush()
+    expect(composable.hostPlan.value?.refEstimate).toBe(5) // 恢复后正常估计回来
+  })
+
+  it('live 单独失败而 overview 成功：host 估计不受牵连（仍用快照 total）', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+
+    vi.mocked(fetchRunningJobsLive).mockRejectedValue(new Error('live down'))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(composable.snapshotError.value).toContain('实时作业')
+
+    composable.timeseriesRange.value = '6h'
+    await flush()
+    expect(composable.hostPlan.value?.refEstimate).toBe(5) // overview 成功即 fresh，不变保守
+  })
+
   it('旧时序 finally 晚到不解锁新请求 in-flight：慢 B 不被下一拍重叠作废（fix1 必修4）', async () => {
     const deferred: Array<(value: ClusterTimeseries) => void> = []
     vi.mocked(fetchClusterTimeseries).mockImplementation(
@@ -764,5 +809,146 @@ describe('useClusterOverview', () => {
     })
   })
 
+  // ---- F2 host 预算适配：参数规划消费当前集群快照 total，none 曲线参数不受影响 ----
 
+  it('host 参数按当前集群快照 total 规划：53 条 1h 窗降级 90s/Top20，none 保持 60s', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 53,
+      stats: { ...overviewFixture.stats, total: 53 },
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+
+    const host = hostCalls()
+    expect(host).toHaveLength(1)
+    expect(host[0].interval).toBe('90s')
+    expect(host[0].topN).toBe(20)
+    expect(host[0].clusterName).toBe('c1')
+    for (const call of noneCalls()) {
+      expect(call.interval).toBe('60s') // none 曲线不被 host 降级改变
+      expect(call.topN).toBeUndefined()
+    }
+    expect(composable.hostPlan.value).toEqual({
+      interval: '90s', topN: 20, degraded: true, unsupported: false, refEstimate: 53,
+    })
+  })
+
+  it('6h 窗 44 条 host 降级 10m/Top20（1h 窗同规模不降级，档位粒度独立）', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 44,
+      stats: { ...overviewFixture.stats, total: 44 },
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(hostCalls()[0].interval).toBe('60s') // 44 条在 1h 窗预算内，host 不降级
+
+    composable.timeseriesRange.value = '6h'
+    await flush()
+    expect(hostCalls()).toHaveLength(2)
+    expect(hostCalls()[1].interval).toBe('10m') // 6h 窗 44 条超预算，加粗到 10m
+    expect(hostCalls()[1].topN).toBe(20)
+    expect(composable.hostPlan.value).toEqual({
+      interval: '10m', topN: 20, degraded: true, unsupported: false, refEstimate: 44,
+    })
+  })
+
+  it('24h 窗 33 条 host 降级 20m/Top20', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 33,
+      stats: { ...overviewFixture.stats, total: 33 },
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    composable.timeseriesRange.value = '24h'
+    await flush()
+    expect(hostCalls()).toHaveLength(2)
+    expect(hostCalls()[1].interval).toBe('20m')
+    expect(hostCalls()[1].topN).toBe(20)
+    expect(composable.hostPlan.value).toEqual({
+      interval: '20m', topN: 20, degraded: true, unsupported: false, refEstimate: 33,
+    })
+  })
+
+  it('空集群（total=0）：host 保持缺省粒度与 Top20，不降级', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 0,
+      stats: { ...overviewFixture.stats, total: 0 },
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(hostCalls()[0].interval).toBe('60s')
+    expect(hostCalls()[0].topN).toBe(20)
+    expect(composable.hostPlan.value).toEqual({
+      interval: '60s', topN: 20, degraded: false, unsupported: false, refEstimate: 0,
+    })
+  })
+
+  it('快照失败：host 用 1000 保守上界规划，不拿旧集群/旧快照值', async () => {
+    vi.mocked(fetchClusterOverview).mockRejectedValue(new Error('snapshot down'))
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(hostCalls()[0].interval).toBe('30m') // 1h 窗 @1000 条：30m/Top20 满足预算
+    expect(hostCalls()[0].topN).toBe(20)
+    expect(composable.hostPlan.value).toEqual({
+      interval: '30m', topN: 20, degraded: true, unsupported: false, refEstimate: 1000,
+    })
+  })
+
+  it('快照 partial=true：total 口径不完整，host 规划按快照不可用（1000 保守上界）', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 3,
+      stats: { ...overviewFixture.stats, total: 3 },
+      partial: true,
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(hostCalls()[0].interval).toBe('30m')
+    expect(composable.hostPlan.value).toEqual({
+      interval: '30m', topN: 20, degraded: true, unsupported: false, refEstimate: 1000,
+    })
+  })
+
+  it('total 超过 1000：不发送 host 请求（服务端授权配对上限），none 照常且不计失败', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      total: 1200,
+      stats: { ...overviewFixture.stats, total: 1200 },
+    })
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(hostCalls()).toHaveLength(0) // 明确支持限制，不发必然被拒的请求
+    expect(noneCalls()).toHaveLength(3)
+    expect(composable.hostPlan.value?.unsupported).toBe(true)
+    expect(composable.hostPlan.value?.refEstimate).toBe(1200)
+    expect(composable.tsError.value).toBeNull() // unsupported 是规划限制，非请求失败
+  })
+
+  it('集群切换后新快照失败：host 规划用 1000，不拿上一集群 total', async () => {
+    const clusterName = ref('c1')
+    vi.mocked(fetchClusterOverview)
+      .mockResolvedValueOnce({ ...overviewFixture, total: 53, stats: { ...overviewFixture.stats, total: 53 } })
+      .mockRejectedValueOnce(new Error('B snapshot down'))
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    expect(composable.hostPlan.value?.refEstimate).toBe(53)
+
+    clusterName.value = 'c2'
+    await flush()
+    expect(composable.hostPlan.value).toEqual({
+      interval: '30m', topN: 20, degraded: true, unsupported: false, refEstimate: 1000,
+    })
+  })
 })
