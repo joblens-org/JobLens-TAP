@@ -21,11 +21,15 @@ type AdminProvider interface {
 }
 
 // AdminJob 保留权威调度身份和全部执行节点，供管理员查询与采集复核使用。
+// StartedAt 是调度器报告的真实开始时间（Condor JobStartDate / Slurm
+// start_time，UTC RFC3339）；未开始的作业没有该时间，恒为空串——不把提交
+// 时间冒充开始时间，也不制造时间。
 type AdminJob struct {
 	JobID        string
 	Owner        string
 	Status       string
 	SubmittedAt  string
+	StartedAt    string
 	Nodes        []string
 	Slot         string
 	HepJobType   string
@@ -49,6 +53,26 @@ type AdminSnapshot struct {
 
 // ErrAdminJobNotFound 表示精确数据源未返回当前作业，不能据此触发采集。
 var ErrAdminJobNotFound = errors.New("admin scheduler job not found")
+
+// adminOptionalTimestamp 解析可选时间戳（开始时间类字段）：缺失 / 未设置
+// （{"set":false}）/ 非法 / 零值一律返回空串——真实调度器对未开始的作业不报告
+// 开始时间，缺省不构成证据错误（与必填的 adminTimestamp 提交时间区分）。
+func adminOptionalTimestamp(value any) string {
+	if object, ok := value.(map[string]any); ok {
+		if set, ok := object["set"].(bool); ok && !set {
+			return ""
+		}
+		value = object["number"]
+	}
+	if !validSchedulerInteger(value) {
+		return ""
+	}
+	seconds := safeInt(value)
+	if seconds <= 0 || seconds > 253402300799 {
+		return ""
+	}
+	return time.Unix(seconds, 0).UTC().Format(time.RFC3339)
+}
 
 func adminCondorLimit() (int, error) {
 	value := strings.TrimSpace(os.Getenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT"))
@@ -179,7 +203,7 @@ func adminCondorJob(raw map[string]any) (AdminJob, error) {
 	case 7:
 		status = "SUSPENDED"
 	}
-	job := AdminJob{JobID: fmt.Sprintf("%d.%d", safeInt(raw["clusterid"]), safeInt(raw["procid"])), Owner: strValue(raw["owner"]), Status: status, SubmittedAt: submitted, Nodes: []string{}}
+	job := AdminJob{JobID: fmt.Sprintf("%d.%d", safeInt(raw["clusterid"]), safeInt(raw["procid"])), Owner: strValue(raw["owner"]), Status: status, SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["jobstartdate"]), Nodes: []string{}}
 	job.HepJobType, _ = raw["hepjob_jobtype"].(string)
 	job.HepRealGroup, _ = raw["hepjob_realgroup"].(string)
 	hosts := strings.FieldsFunc(strValue(raw["remotehost"]), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
@@ -213,7 +237,7 @@ func adminSlurmJob(raw map[string]any) (AdminJob, error) {
 	if err != nil {
 		return AdminJob{}, err
 	}
-	return AdminJob{JobID: idString(raw["job_id"]), Owner: strValue(raw["user_name"]), Status: adminSlurmState(raw["job_state"]), SubmittedAt: submitted, Nodes: nodes}, nil
+	return AdminJob{JobID: idString(raw["job_id"]), Owner: strValue(raw["user_name"]), Status: adminSlurmState(raw["job_state"]), SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["start_time"]), Nodes: nodes}, nil
 }
 
 func adminStateWords(value any) []string {

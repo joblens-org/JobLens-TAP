@@ -16,8 +16,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/store"
 )
@@ -642,5 +645,78 @@ func TestAllJobsAdminNodeFailureKeepsJobs(t *testing.T) {
 	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
 	if err != nil || !partial || len(rows) != 1 {
 		t.Fatalf("仅节点失败应保留作业且 partial=true：rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+}
+
+// ---- B3：admin 行保留调度器真实开始时间 ----
+
+// condor admin allUsers：RUNNING 且有 jobstartdate → jobStartTime 真实值；
+// 缺失 jobstartdate 的作业 → 空串（不把提交时间冒充开始时间，不制造时间）。
+func TestAllJobsAdminRowsCarryRealStartTimeCondor(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{
+			map[string]any{"classad": map[string]any{"clusterid": 7, "procid": 0, "owner": "alice", "qdate": 1700000000, "jobstatus": 2, "jobstartdate": 1789600060, "hepjob_jobtype": "t", "hepjob_realgroup": "g"}},
+			map[string]any{"classad": map[string]any{"clusterid": 8, "procid": 0, "owner": "bob", "qdate": 1700000001, "jobstatus": 1, "hepjob_jobtype": "t", "hepjob_realgroup": "g"}},
+		})
+	}))
+	defer srv.Close()
+	svc := NewService(&config.Config{Viz: config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}}, nil, nil)
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) { return condorRC([]string{"s1"}), nil }
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
+	if err != nil || partial || len(rows) != 2 {
+		t.Fatalf("rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	byID := map[string]map[string]any{}
+	for _, row := range rows {
+		byID[row["jobId"].(string)] = row
+	}
+	if got := byID["7.0"]["jobStartTime"]; got != want {
+		t.Fatalf("7.0 jobStartTime=%v want %q", got, want)
+	}
+	if got := byID["8.0"]["jobStartTime"]; got != "" {
+		t.Fatalf("缺失开始时间应为空串：8.0 jobStartTime=%v", got)
+	}
+}
+
+// slurm admin allUsers（真实 Manager + restd）：RUNNING 的 start_time 透出为
+// jobStartTime；未开始作业（无 start_time）为空串。
+func TestAllJobsAdminRowsCarryRealStartTimeSlurm(t *testing.T) {
+	metas := []model.ClusterMeta{{Name: "first", Type: "slurm", Tags: []string{"a"}, Enabled: true, Extra: map[string]any{"es_url": "http://unused"}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/clusters/scheme":
+			_ = json.NewEncoder(w).Encode(model.ManagementAPIResponse{Clusters: metas})
+		case strings.HasSuffix(r.URL.Path, "/nodes"):
+			_, _ = w.Write([]byte(`{"nodes":[],"errors":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"jobs":[{"job_id":7,"user_name":"alice","submit_time":1700000000,"start_time":1789600060,"job_state":["RUNNING"],"nodes":"node-a"},{"job_id":8,"user_name":"bob","submit_time":1700000001,"job_state":["PENDING"],"nodes":""}],"errors":[]}`))
+		}
+	}))
+	defer server.Close()
+	manager := cluster.NewManager(server.URL, time.Hour)
+	if err := manager.InitialFetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(&config.Config{Viz: config.VizConfig{SlurmBackend: "restd", SlurmRestdBaseURL: server.URL}}, manager, nil)
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "first", Username: "alice", IsAdmin: true})
+	if err != nil || partial || len(rows) != 2 {
+		t.Fatalf("rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	byID := map[string]map[string]any{}
+	for _, row := range rows {
+		byID[row["jobId"].(string)] = row
+	}
+	if got := byID["7"]["jobStartTime"]; got != want {
+		t.Fatalf("7 jobStartTime=%v want %q", got, want)
+	}
+	if got := byID["8"]["jobStartTime"]; got != "" {
+		t.Fatalf("未开始作业应为空串：8 jobStartTime=%v", got)
 	}
 }

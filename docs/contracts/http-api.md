@@ -60,7 +60,7 @@
 | 13 | GET /joblens/es_health | 公开 | 无 | 新 `ok(data)`；502 `UPSTREAM_ERROR`/500（:598-610）|
 | 14 | GET /joblens/ready | 公开 | 无 | 新 `ok(null)`（:616-619）|
 | 47 | GET /joblens/cluster_overview | cookie | Q: cluster_name*, target_username | 新 `ok({total,stats,by_job_type[],by_host[],by_group[],partial?})`（授权范围快照统计与分布，top20；admin 未代查=全集群。`partial` 仅在来源截断/部分来源失败时输出（omitempty 向后兼容）；全部来源作业查询失败返回可重试上游错误，映射 502；成功空队列为 200/0 非失败）|
-| 48 | GET /joblens/running_jobs_live | cookie | Q: cluster_name*, target_username | 新 `ok({jobs:[{job_id,cluster_tag,owner,job_type,group,host,job_start_time,cpu_percent,mem_mb,connections,pid,cpu_sample_time,net_sample_time}]})`（RUNNING + 配对授权最新样本，≤500；族采样时间为空表示该族无样本）|
+| 48 | GET /joblens/running_jobs_live | cookie | Q: cluster_name*, target_username | 新 `ok({jobs:[{job_id,cluster_tag,owner,job_type,group,host,job_start_time,cpu_percent,mem_mb,connections,pid,cpu_sample_time,net_sample_time}]})`（RUNNING + 配对授权最新样本，≤500；族采样时间为空表示该族无样本。`job_start_time` 为调度器真实开始时间——admin 全量路径透出 Condor JobStartDate / Slurm start_time（UTC RFC3339），未开始/未上报为空串，不把提交时间冒充开始时间；超限截断按真实开始时间降序保留最新，缺开始时间回退提交时间）|
 | 49 | GET /joblens/cluster_timeseries | cookie | Q: cluster_name*, collector, group_by, from*, to*, interval, top_n | 新 `ok({timestamps[],metrics})`（每作业桶内均值归约；(tag,jobid) 配对授权过滤；组合桶预算 ≤65536 超限 400）|
 
 > 注：`query_job` 响应行新增 `_cluster_tag`（来源调度 tag，供前端复合键合并 running_jobs_live；本分支唯一的既有端点响应加键）。

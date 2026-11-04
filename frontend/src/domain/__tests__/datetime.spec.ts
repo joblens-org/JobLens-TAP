@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { formatServerTimeLocal, hasTimezoneSuffix, normalizeTs, parseServerTime, toISOWithTZ, withTimezone } from '@/domain/datetime'
+import { formatDurationSince, formatServerTimeLocal, hasTimezoneSuffix, normalizeTs, parseServerTime, toISOWithTZ, withTimezone } from '@/domain/datetime'
 
 afterEach(() => vi.useRealTimers())
 
@@ -78,6 +78,34 @@ describe('parseServerTime', () => {
     expect(parseServerTime(null)).toBeNull()
     expect(parseServerTime('not-a-time')).toBeNull()
   })
+})
+
+describe('job_start_time 双 scope 格式（task1 契约：admin=UTC RFC3339，用户路径=裸上海挂钟串）', () => {
+  // 同一 JSON 字段 job_start_time 按请求 scope 呈现两种格式（vizapi jobs.go: admin 行取
+  // 调度器真实开始时间输出 UTC RFC3339；普通用户行沿用 toShanghaiTime 裸字符串）。
+  // 前端展示链路（formatServerTimeLocal/formatDurationSince → parseServerTime）必须两种都吃。
+  const adminFormatted = '2026-09-16T23:07:40Z' // admin scope 真实样例（task1 fixture）
+  const userFormatted = '2026-09-17 07:07:40' // 同一时刻的用户路径样例（+08:00 挂钟串）
+
+  it('admin UTC RFC3339 与用户裸上海串解析为同一时刻', () => {
+    expect(parseServerTime(adminFormatted)?.toISOString()).toBe('2026-09-16T23:07:40.000Z')
+    expect(parseServerTime(userFormatted)?.toISOString()).toBe('2026-09-16T23:07:40.000Z')
+  })
+
+  it('时长计算对两种 scope 一致（formatDurationSince 消费 job_start_time）', () => {
+    const now = new Date('2026-09-16T23:08:10.000Z')
+    expect(formatDurationSince(adminFormatted, now)).toBe('30s')
+    expect(formatDurationSince(userFormatted, now)).toBe('30s')
+  })
+
+  it('缺失开始时间（后端输出空串）显示占位符而非伪造时间', () => {
+    expect(formatServerTimeLocal('')).toBe('-')
+    expect(formatDurationSince('', now())).toBe('—')
+  })
+
+  function now(): Date {
+    return new Date('2026-09-16T23:08:10.000Z')
+  }
 })
 
 describe('formatServerTimeLocal', () => {

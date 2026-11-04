@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,RemoteHost,HepJob_JobType,HepJob_RealGroup"
+const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RealGroup"
 
 func (p *CondorRestdProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
 	constraint, err := filter.condorConstraint()

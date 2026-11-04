@@ -12,6 +12,8 @@ import (
 )
 
 // AdminJob 的身份由集群、tag 和作业编号共同确定，不能按 JobID 跨源合并。
+// StartedAt 是调度器报告的真实开始时间（Condor JobStartDate / Slurm
+// start_time）；omitempty 保证缺失（未开始）时不出现该键（向后兼容）。
 type AdminJob struct {
 	ClusterName  string   `json:"cluster_name"`
 	Tag          string   `json:"tag"`
@@ -20,6 +22,7 @@ type AdminJob struct {
 	Owner        string   `json:"owner"`
 	Status       string   `json:"status"`
 	SubmittedAt  string   `json:"submitted_at"`
+	StartedAt    string   `json:"job_start_time,omitempty"`
 	Nodes        []string `json:"nodes"`
 	Slot         string   `json:"slot,omitempty"`
 	HepJobType   string   `json:"hepjob_job_type"`
@@ -213,5 +216,5 @@ func (s *Service) adminProvider(rc *ResolvedCluster, tags []string, tag string) 
 }
 
 func adminScopedJob(rc *ResolvedCluster, tag string, job scheduler.AdminJob) AdminJob {
-	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot, HepJobType: job.HepJobType, HepRealGroup: job.HepRealGroup}
+	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, StartedAt: job.StartedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot, HepJobType: job.HepJobType, HepRealGroup: job.HepRealGroup}
 }

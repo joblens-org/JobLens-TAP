@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdminCondorEnumeratesAllOwnersAndPreservesSlot(t *testing.T) {
@@ -229,5 +230,81 @@ func TestAdminCLIUsesAllUsersAndBoundSources(t *testing.T) {
 	slurm, err := NewSlurmCLIProvider().WithCluster("slurm-a").WithSlurmConf("/etc/slurm-a.conf").QueryAdmin(context.Background(), AdminJobFilter{})
 	if err != nil || !slurm.Complete || len(slurm.Jobs) != 1 || !reflect.DeepEqual(slurm.Jobs[0].Nodes, []string{"node1", "node2"}) {
 		t.Fatalf("slurm=%+v err=%v", slurm, err)
+	}
+}
+
+// ---- B3：admin 作业保留调度器真实开始时间（Condor JobStartDate / Slurm start_time）----
+
+// restd admin 投影必须请求 JobStartDate，RUNNING 作业解析出真实开始时间；
+// 缺失（未开始/未上报）与非法（0 / set=false）输出空串且不构成证据错误。
+func TestAdminCondorKeepsRealStartTime(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		if !strings.Contains(r.URL.Query().Get("projection"), "JobStartDate") {
+			t.Errorf("admin projection 缺少 JobStartDate：%v", r.URL.Query().Get("projection"))
+		}
+		_, _ = w.Write([]byte(`[{"classad":{"clusterid":7,"procid":0,"owner":"alice","qdate":1700000000,"jobstatus":2,"jobstartdate":1789600060}},` +
+			`{"classad":{"clusterid":8,"procid":0,"owner":"bob","qdate":1700000001,"jobstatus":1}},` +
+			`{"classad":{"clusterid":9,"procid":0,"owner":"carol","qdate":1700000002,"jobstatus":2,"jobstartdate":0}}]`))
+	}))
+	defer server.Close()
+	result, err := NewCondorRestdProvider(server.URL, "a", server.Client()).WithPool("pool").QueryAdmin(context.Background(), AdminJobFilter{})
+	if err != nil || len(result.Jobs) != 3 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	if result.Jobs[0].StartedAt != want {
+		t.Fatalf("RUNNING 应保留真实 JobStartDate：%q want %q", result.Jobs[0].StartedAt, want)
+	}
+	for i, job := range result.Jobs[1:] {
+		if job.StartedAt != "" {
+			t.Fatalf("jobs[%d] 缺失/零值开始时间应为空串：%q", i+1, job.StartedAt)
+		}
+	}
+}
+
+// slurm admin 作业解析 start_time：真实值保留；缺失/0/set=false 输出空串。
+func TestAdminSlurmKeepsStartTime(t *testing.T) {
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	for _, tc := range []struct {
+		name      string
+		raw       map[string]any
+		wantStart string
+	}{
+		{"real", map[string]any{"job_id": float64(9), "user_name": "alice", "submit_time": float64(1700000000), "job_state": []any{"RUNNING"}, "start_time": float64(1789600060)}, want},
+		{"zero", map[string]any{"job_id": float64(9), "user_name": "alice", "submit_time": float64(1700000000), "job_state": []any{"PENDING"}, "start_time": float64(0)}, ""},
+		{"missing", map[string]any{"job_id": float64(9), "user_name": "alice", "submit_time": float64(1700000000), "job_state": []any{"PENDING"}}, ""},
+		{"unset_object", map[string]any{"job_id": float64(9), "user_name": "alice", "submit_time": float64(1700000000), "job_state": []any{"PENDING"}, "start_time": map[string]any{"set": false, "number": float64(0)}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job, err := adminSlurmJob(tc.raw)
+			if err != nil {
+				t.Fatalf("err=%v", err)
+			}
+			if job.StartedAt != tc.wantStart {
+				t.Fatalf("StartedAt=%q want %q", job.StartedAt, tc.wantStart)
+			}
+		})
+	}
+
+	// restd 全链路：jobs 响应携带 start_time 时 QueryAdmin 透出。
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/nodes") {
+			_, _ = w.Write([]byte(`{"nodes":[],"errors":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"jobs":[{"job_id":7,"user_name":"bob","submit_time":1700000000,"start_time":1789600060,"job_state":["RUNNING"],"nodes":"node-a"}],"errors":[]}`))
+	}))
+	defer server.Close()
+	result, err := NewSlurmRestdProvider(server.URL, "", server.Client()).QueryAdmin(context.Background(), AdminJobFilter{})
+	if err != nil || len(result.Jobs) != 1 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339); result.Jobs[0].StartedAt != want {
+		t.Fatalf("restd StartedAt=%q want %q", result.Jobs[0].StartedAt, want)
 	}
 }

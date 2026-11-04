@@ -352,14 +352,16 @@ func (s *Service) allJobs(ctx context.Context, p AllJobsParams, forceRefresh boo
 // 来源 tag 注入点（Task 1 二选一依据）：admin 链路返回 AdminJob 结构而非 Raw
 // map，QueryAdminCluster 的逐 tag 循环已经 adminScopedJob 把路由 tag 写入
 // AdminJob.Tag，故直接取该字段、无需 Raw["schedd"] 映射（Task 0 已核实二者
-// 同值域）。AdminJob 无开始时间字段，jobStartTime 置空串（诚实缺省，不伪造）。
+// 同值域）。jobStartTime 取调度器报告的真实开始时间（Condor JobStartDate /
+// Slurm start_time）；未开始/未上报的作业诚实输出空串，不把提交时间冒充
+// 开始时间，也不制造时间。
 func adminJobRow(job AdminJob) map[string]any {
 	return map[string]any{
 		"jobId":            job.JobID,
 		"jobType":          job.HepJobType,
 		"jobSubmitTime":    job.SubmittedAt,
 		"jobStatus":        job.Status,
-		"jobStartTime":     "",
+		"jobStartTime":     job.StartedAt,
 		"JobNodeList":      strings.Join(job.Nodes, ","),
 		"owner":            job.Owner,
 		"HepJob_RealGroup": job.HepRealGroup,

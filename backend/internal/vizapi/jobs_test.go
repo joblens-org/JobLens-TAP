@@ -1107,10 +1107,11 @@ func TestRunningJobsLiveTruncatesToNewestByStartTime(t *testing.T) {
 		t.Fatal("全部非空开始时间的 500 条应保留")
 	}
 
-	// admin 全量场景（Task 1 契约）：adminJobRow 的 jobStartTime 全空，
-	// QueryAdminCluster 行序 (Tag,JobID) 升序 → 主排序键全等。构造行序
-	// jobId 升序 = jobSubmitTime 升序的 502 行，截断必须按 submit 降序
+	// admin 全量场景（Task 1 契约 + B3 适配说明）：B3 之后 admin 行携带调度器
+	// 真实开始时间；本场景代表「缺开始时间的行」（QueryAdminCluster 行序
+	// (Tag,JobID) 升序 → 主排序键全等），截断必须回退 jobSubmitTime 降序
 	// 保留最新 500 条（行序头部的提交最旧者淘汰），否则「保留最新」被架空。
+	// 有真实开始时间时的截断语义由 TestRunningJobsLiveAdminTruncatesByRealStartTimeOverSubmit 覆盖。
 	adminRows := make([]map[string]any, 0, runningJobsLiveLimit+2)
 	for i := 1; i <= runningJobsLiveLimit+2; i++ {
 		adminRows = append(adminRows, map[string]any{
@@ -1211,5 +1212,144 @@ func TestRunningJobsLiveMissingClusterName422(t *testing.T) {
 	detail, ok := body["detail"].([]any)
 	if !ok || len(detail) != 1 {
 		t.Fatalf("detail=%#v", body["detail"])
+	}
+}
+
+// ---- running_jobs_live B3：admin 行透出调度器真实开始时间 ----
+
+// admin allUsers（真实 condor restd 编排）：RUNNING 且有 jobstartdate 的作业
+// job_start_time 为真实值；缺失 jobstartdate 为空串；两行均进响应。
+func TestRunningJobsLiveAdminStartTimeCondor(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := overviewRESTDServer(t, map[string][]map[string]any{
+		"tagA": {
+			{"clusterid": 7, "procid": 0, "owner": "alice", "qdate": 1700000000, "jobstatus": 2, "jobstartdate": 1789600060, "hepjob_jobtype": "t", "hepjob_realgroup": "g", "remotehost": "slot1@nodeA"},
+			{"clusterid": 8, "procid": 0, "owner": "bob", "qdate": 1700000001, "jobstatus": 2, "hepjob_jobtype": "t", "hepjob_realgroup": "g", "remotehost": "slot1@nodeB"},
+		},
+	})
+	defer srv.Close()
+	fake := &fakeLive{}
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	cfg.Viz.CondorBackend = "restd"
+	cfg.Viz.CondorRestdBaseURL = srv.URL
+	r := newTestRouter(t, cfg, func(h *jobHandler) {
+		svc := jobs.NewService(h.deps.Config, nil, nil)
+		svc.ResolveFunc = func(string) (*jobs.ResolvedCluster, error) {
+			return &jobs.ResolvedCluster{
+				Meta:  &model.ClusterMeta{Name: "c", Type: "condor", Tags: []string{"tagA"}},
+				Entry: cluster.MappingEntry{Pool: "p"},
+				Name:  "c", Type: "condor", Tags: []string{"tagA"},
+			}, nil
+		}
+		h.service = svc
+		h.live = fake
+	})
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	rows := liveResponseRows(t, body)
+	if len(rows) != 2 {
+		t.Fatalf("两条 RUNNING 都应保留：%v", rows)
+	}
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	if rows[0]["job_start_time"] != want || rows[0]["job_id"] != "7.0" {
+		t.Fatalf("7.0 应透出真实开始时间：%v", rows[0])
+	}
+	if rows[1]["job_start_time"] != "" || rows[1]["job_id"] != "8.0" {
+		t.Fatalf("缺失开始时间应为空串：%v", rows[1])
+	}
+}
+
+// admin allUsers slurm（真实 Manager + restd）：start_time 透出为 job_start_time，
+// 未开始作业为空串（slurmSourceBound 单源绑定经真实 Manager 校验）。
+func TestRunningJobsLiveAdminStartTimeSlurm(t *testing.T) {
+	metas := []map[string]any{clusterMetaJSON("first", "slurm", "", "a")}
+	scheme := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"clusters": metas, "total": len(metas)})
+	}))
+	defer scheme.Close()
+	slurm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/nodes") {
+			_, _ = w.Write([]byte(`{"nodes":[],"errors":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"jobs":[{"job_id":7,"user_name":"alice","submit_time":1700000000,"start_time":1789600060,"job_state":["RUNNING"],"nodes":"node-a"},{"job_id":8,"user_name":"bob","submit_time":1700000001,"job_state":["PENDING"],"nodes":""}],"errors":[]}`))
+	}))
+	defer slurm.Close()
+	manager := cluster.NewManager(scheme.URL, time.Minute)
+	if err := manager.InitialFetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeLive{}
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	cfg.Viz.SlurmBackend = "restd"
+	cfg.Viz.SlurmRestdBaseURL = slurm.URL
+	cfg.Viz.Normalize()
+	r := gin.New()
+	h := newJobHandler(JobDeps{Config: cfg, Cluster: manager})
+	h.live = fake
+	h.register(r.Group("/api/v2"))
+
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=first")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	rows := liveResponseRows(t, body)
+	if len(rows) != 1 {
+		t.Fatalf("仅 RUNNING 应保留：%v", rows)
+	}
+	want := time.Unix(1789600060, 0).UTC().Format(time.RFC3339)
+	if rows[0]["job_start_time"] != want || rows[0]["job_id"] != "7" {
+		t.Fatalf("slurm RUNNING 应透出真实 start_time：%v", rows[0])
+	}
+}
+
+// 超限截断按真实开始时间降序保留最新（与提交先后冲突时开始时间优先）；
+// 缺开始时间的行按次级键提交时间参与排序（回退语义）。
+func TestRunningJobsLiveAdminTruncatesByRealStartTimeOverSubmit(t *testing.T) {
+	rows := make([]map[string]any, 0, runningJobsLiveLimit+4)
+	for i := 1; i <= runningJobsLiveLimit+2; i++ {
+		rows = append(rows, map[string]any{
+			"jobId": fmt.Sprintf("%d.0", i), "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+			"JobNodeList": "", "jobStartTime": fmt.Sprintf("T%04d", i),
+			// 提交序与开始序相反：提交越晚开始越早。
+			"jobSubmitTime": fmt.Sprintf("S%04d", runningJobsLiveLimit+3-i),
+		})
+	}
+	// 缺开始时间的两行：按次级键提交时间排在所有有开始时间行之后。
+	rows = append(rows, map[string]any{
+		"jobId": "9001.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+		"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+		"JobNodeList": "", "jobStartTime": "", "jobSubmitTime": "S9999",
+	}, map[string]any{
+		"jobId": "9002.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+		"owner": "alice", "HepJob_JobType": "jupyter", "HepJob_RealGroup": "juno",
+		"JobNodeList": "", "jobStartTime": "", "jobSubmitTime": "S0000",
+	})
+	fake := &fakeLive{}
+	r := newLiveRouter(t, rows, fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	got := liveResponseRows(t, body)
+	if len(got) != runningJobsLiveLimit {
+		t.Fatalf("响应应截断到 %d 行：%d", runningJobsLiveLimit, len(got))
+	}
+	kept := make(map[string]bool, len(got))
+	for _, row := range got {
+		kept[row["job_id"].(string)] = true
+	}
+	for _, dropped := range []string{"1.0", "2.0", "9001.0", "9002.0"} {
+		if kept[dropped] {
+			t.Fatalf("开始时间最旧/缺失的作业 %s 应被截断淘汰", dropped)
+		}
+	}
+	if !kept["3.0"] || !kept[fmt.Sprintf("%d.0", runningJobsLiveLimit+2)] {
+		t.Fatal("开始时间最新的 500 条应保留（提交先后不改变截断结果）")
 	}
 }
