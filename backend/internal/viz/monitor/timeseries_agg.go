@@ -12,7 +12,7 @@
 //   job： 两阶段。阶段 1 整窗 by_ref(filters) 取 doc_count 选 TopN（覆盖度排序，
 //         同数按 ref 序稳定）；阶段 2 by_time → by_ref(filters 固定子集) → avg。
 //         序列数恒 ≤ topN；未入选 key 不出现在响应里。
-//   host：两阶段。阶段 1 整窗 terms(hostname.keyword, size=topN, doc_count desc
+//   host：两阶段。阶段 1 整窗 terms(hostname.keyword, size=topN, _count desc
 //         ——覆盖度排序，明确非资源排序)；阶段 2 by_time → by_host(filters 固定
 //         hosts) → by_ref(filters 全量) → avg → host 内 Go 侧跨 ref 求和。
 //
@@ -435,8 +435,9 @@ func tsJobTimeQuery(from, to string, refs []JobRef, selected []int, interval tim
 }
 
 // tsHostSelectQuery 构造 host 模式阶段 1 查询：整窗 terms(hostname.keyword,
-// size=topN, doc_count desc)——覆盖度排序，明确非资源排序；授权配对 should
-// 与其余模式同构（防止越权样本参与选集合）。
+// size=topN, _count desc)——覆盖度排序，明确非资源排序；授权配对 should
+// 与其余模式同构（防止越权样本参与选集合）。order 键必须是真实 ES 合法的
+// 桶计数 metadata 键 _count（doc_count 不是合法 order 键，真实 ES 会 400 拒绝）。
 func tsHostSelectQuery(from, to string, refs []JobRef, topN int) map[string]any {
 	query := tsQueryBody(from, to, refs)
 	query["aggs"] = map[string]any{
@@ -444,7 +445,7 @@ func tsHostSelectQuery(from, to string, refs []JobRef, topN int) map[string]any 
 			"terms": map[string]any{
 				"field": "hostname.keyword",
 				"size":  topN,
-				"order": map[string]any{"doc_count": "desc"},
+				"order": map[string]any{"_count": "desc"},
 			},
 		},
 	}
@@ -539,8 +540,8 @@ type tsRefSelectRoot struct {
 	} `json:"by_ref"`
 }
 
-// tsHostSelectRoot 是 host 阶段 1 的响应解析结构：terms 桶数组（已按
-// doc_count desc 排序）。
+// tsHostSelectRoot 是 host 阶段 1 的响应解析结构：terms 桶数组（ES 已按
+// order=_count desc 排序返回）。
 type tsHostSelectRoot struct {
 	ByHost struct {
 		Buckets []struct {
@@ -601,7 +602,7 @@ func tsSelectTopRefs(result *repository.SearchResult, refs []JobRef, topN int) [
 	return indexes
 }
 
-// tsSelectTopHosts 取阶段 1 terms 桶键（ES 已按 doc_count desc 返回，恒 ≤topN）。
+// tsSelectTopHosts 取阶段 1 terms 桶键（ES 已按 order=_count desc 返回，恒 ≤topN）。
 func tsSelectTopHosts(result *repository.SearchResult) []string {
 	var root tsHostSelectRoot
 	if !tsDecodeAgg(result, &root) {

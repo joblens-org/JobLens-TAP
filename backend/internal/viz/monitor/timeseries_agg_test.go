@@ -55,7 +55,12 @@ func (f *tsSearcher) Search(_ context.Context, indices []string, query map[strin
 	f.queries = append(f.queries, query)
 	docs := f.docs
 	f.mu.Unlock()
-	aggs := evalTSQuery(docs, query)
+	aggs, evalErr := evalTSQuery(docs, query)
+	if evalErr != nil {
+		// 非法查询体（如 terms order 非法键）按真实 ES 语义拒绝：错误必须
+		// 传播到调用方，模拟器不得无条件忽略非法参数而假通过。
+		return nil, evalErr
+	}
 	if aggs == nil {
 		aggs = map[string]any{}
 	}
@@ -85,7 +90,8 @@ func tsMustTime(value string) time.Time {
 }
 
 // evalTSQuery 按查询体对文档求值：先过 query.bool.filter，再逐聚合求值。
-func evalTSQuery(docs []tsDoc, query map[string]any) map[string]any {
+// 非法聚合参数（terms order 等）以 error 返回，对齐真实 ES 的 400 拒绝语义。
+func evalTSQuery(docs []tsDoc, query map[string]any) (map[string]any, error) {
 	matched := make([]tsDoc, 0, len(docs))
 	for _, doc := range docs {
 		if tsQueryMatches(doc, latestMap(latestMap(query["query"])["bool"])) {
@@ -149,26 +155,39 @@ func tsFilterMatches(doc tsDoc, filter any) bool {
 }
 
 // evalTSAggs 逐聚合求值：filters / terms / date_histogram / avg 四类。
-func evalTSAggs(docs []tsDoc, aggs map[string]any) map[string]any {
+// 任一子聚合非法（如 terms order 非法键）以 error 传播。
+func evalTSAggs(docs []tsDoc, aggs map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 	for name, rawBody := range aggs {
 		body := latestMap(rawBody)
 		switch {
 		case body["filters"] != nil:
-			out[name] = evalTSNamedFilters(docs, latestMap(body["filters"]), latestMap(body["aggs"]))
+			sub, err := evalTSNamedFilters(docs, latestMap(body["filters"]), latestMap(body["aggs"]))
+			if err != nil {
+				return nil, err
+			}
+			out[name] = sub
 		case body["terms"] != nil:
-			out[name] = evalTSTerms(docs, latestMap(body["terms"]), latestMap(body["aggs"]))
+			sub, err := evalTSTerms(docs, latestMap(body["terms"]), latestMap(body["aggs"]))
+			if err != nil {
+				return nil, err
+			}
+			out[name] = sub
 		case body["date_histogram"] != nil:
-			out[name] = evalTSDateHist(docs, latestMap(body["date_histogram"]), latestMap(body["aggs"]))
+			sub, err := evalTSDateHist(docs, latestMap(body["date_histogram"]), latestMap(body["aggs"]))
+			if err != nil {
+				return nil, err
+			}
+			out[name] = sub
 		case body["avg"] != nil:
 			out[name] = evalTSAvg(docs, latestMap(body["avg"]))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // evalTSNamedFilters 具名 filters：一 filter 一桶（other_bucket=false，未命名桶不产生）。
-func evalTSNamedFilters(docs []tsDoc, filtersBody map[string]any, subAggs map[string]any) map[string]any {
+func evalTSNamedFilters(docs []tsDoc, filtersBody map[string]any, subAggs map[string]any) (map[string]any, error) {
 	buckets := map[string]any{}
 	for key, filter := range latestMap(filtersBody["filters"]) {
 		sub := make([]tsDoc, 0, len(docs))
@@ -179,15 +198,24 @@ func evalTSNamedFilters(docs []tsDoc, filtersBody map[string]any, subAggs map[st
 		}
 		bucket := map[string]any{"doc_count": len(sub)}
 		for subName, subBody := range subAggs {
-			bucket[subName] = evalTSAggs(sub, map[string]any{subName: subBody})[subName]
+			evaluated, err := evalTSAggs(sub, map[string]any{subName: subBody})
+			if err != nil {
+				return nil, err
+			}
+			bucket[subName] = evaluated[subName]
 		}
 		buckets[key] = bucket
 	}
-	return map[string]any{"buckets": buckets}
+	return map[string]any{"buckets": buckets}, nil
 }
 
 // evalTSTerms terms 聚合：doc_count 降序、同数键升序，取 size（对齐 ES 默认排序）。
-func evalTSTerms(docs []tsDoc, termsBody map[string]any, subAggs map[string]any) map[string]any {
+// order 键按真实 ES 语义校验：仅接受 _count/_key/子聚合名（doc_count 等非法键
+// 真实 ES 直接 400 拒绝），模拟器不得无条件忽略非法 order 而假通过。
+func evalTSTerms(docs []tsDoc, termsBody map[string]any, subAggs map[string]any) (map[string]any, error) {
+	if err := tsValidateTermsOrder(termsBody["order"], subAggs); err != nil {
+		return nil, err
+	}
 	field, _ := termsBody["field"].(string)
 	counts := map[string][]tsDoc{}
 	for _, doc := range docs {
@@ -225,19 +253,48 @@ func evalTSTerms(docs []tsDoc, termsBody map[string]any, subAggs map[string]any)
 		group := counts[key]
 		bucket := map[string]any{"key": key, "doc_count": len(group)}
 		for subName, subBody := range subAggs {
-			bucket[subName] = evalTSAggs(group, map[string]any{subName: subBody})[subName]
+			evaluated, err := evalTSAggs(group, map[string]any{subName: subBody})
+			if err != nil {
+				return nil, err
+			}
+			bucket[subName] = evaluated[subName]
 		}
 		buckets = append(buckets, bucket)
 	}
-	return map[string]any{"buckets": buckets}
+	return map[string]any{"buckets": buckets}, nil
+}
+
+// tsValidateTermsOrder 校验 terms order 形态（对齐真实 ES 的 x_content 解析拒绝
+// 语义）：order 若存在必须是单键对象，键 ∈ {_count, _key} ∪ 子聚合名，方向 ∈
+// {asc, desc}；doc_count 等非法键按 ES 行为报错，让缺陷在测试调用处真实失败。
+func tsValidateTermsOrder(order any, subAggs map[string]any) error {
+	if order == nil {
+		return nil
+	}
+	body, ok := order.(map[string]any)
+	if !ok || len(body) != 1 {
+		return fmt.Errorf("terms order 必须为单键对象（真实 ES 将拒绝）：%#v", order)
+	}
+	for key, direction := range body {
+		if key != "_count" && key != "_key" {
+			if _, isSubAgg := subAggs[key]; !isSubAgg {
+				return fmt.Errorf("terms order 键 %q 非法（合法：_count/_key/子聚合名；真实 ES 将 400 拒绝）", key)
+			}
+		}
+		dir, ok := direction.(string)
+		if !ok || (dir != "asc" && dir != "desc") {
+			return fmt.Errorf("terms order 方向必须为 asc|desc（真实 ES 将拒绝）：%#v", direction)
+		}
+	}
+	return nil
 }
 
 // evalTSDateHist date_histogram：fixed_interval 按 epoch 对齐分桶，
 // min_doc_count=0 + extended_bounds → 界内全部桶（含空桶）依序输出。
-func evalTSDateHist(docs []tsDoc, dh map[string]any, subAggs map[string]any) map[string]any {
+func evalTSDateHist(docs []tsDoc, dh map[string]any, subAggs map[string]any) (map[string]any, error) {
 	interval, err := time.ParseDuration(fmt.Sprint(dh["fixed_interval"]))
 	if err != nil {
-		return map[string]any{"buckets": []any{}}
+		return map[string]any{"buckets": []any{}}, nil
 	}
 	bounds := latestMap(dh["extended_bounds"])
 	start := tsFloorBucket(tsMustTime(fmt.Sprint(bounds["min"])), interval)
@@ -255,11 +312,15 @@ func evalTSDateHist(docs []tsDoc, dh map[string]any, subAggs map[string]any) map
 			"doc_count":     len(group),
 		}
 		for subName, subBody := range subAggs {
-			bucket[subName] = evalTSAggs(group, map[string]any{subName: subBody})[subName]
+			evaluated, evalErr := evalTSAggs(group, map[string]any{subName: subBody})
+			if evalErr != nil {
+				return nil, evalErr
+			}
+			bucket[subName] = evaluated[subName]
 		}
 		buckets = append(buckets, bucket)
 	}
-	return map[string]any{"buckets": buckets}
+	return map[string]any{"buckets": buckets}, nil
 }
 
 // tsFloorBucket 按 epoch 对齐取桶起点（ES date_histogram 默认对齐语义）。
@@ -637,7 +698,7 @@ func TestClusterTimeseriesDualTagSameID(t *testing.T) {
 		if len(queries) != 2 {
 			t.Fatalf("host 模式应两阶段两次查询，实际 %d 次", len(queries))
 		}
-		// 阶段 1：整窗 terms(hostname.keyword, size=topN, doc_count desc)，无时间聚合。
+		// 阶段 1：整窗 terms(hostname.keyword, size=topN, _count desc)，无时间聚合。
 		phase1 := queries[0]
 		assertTSQueryFilter(t, phase1, p.From, p.To, refs)
 		termsAgg := latestMap(latestMap(latestMap(phase1["aggs"])[tsHostAggName])["terms"])
@@ -647,8 +708,8 @@ func TestClusterTimeseriesDualTagSameID(t *testing.T) {
 		if fmt.Sprint(termsAgg["size"]) != "20" {
 			t.Fatalf("terms size 应为 topN=20：%#v", termsAgg["size"])
 		}
-		if !reflect.DeepEqual(termsAgg["order"], map[string]any{"doc_count": "desc"}) {
-			t.Fatalf("terms 排序应为 doc_count desc（覆盖度排序）：%#v", termsAgg["order"])
+		if !reflect.DeepEqual(termsAgg["order"], map[string]any{"_count": "desc"}) {
+			t.Fatalf("terms 排序应为 _count desc（真实 ES 的桶计数 metadata 键；doc_count 非法键会被 ES 400 拒绝）：%#v", termsAgg["order"])
 		}
 		if _, ok := latestMap(phase1["aggs"])[tsTimeAggName]; ok {
 			t.Fatalf("阶段 1 不应含时间聚合")
@@ -1058,5 +1119,80 @@ func TestClusterTimeseriesSerializedKeys(t *testing.T) {
 	}
 	if _, ok := decoded.Metrics["cpu_percent"]["total"]; !ok {
 		t.Fatalf("metrics 应为 metric → seriesKey → 序列：%s", payload)
+	}
+}
+
+// ---- B1 回归：host 模式阶段 1 的 terms order 必须是真实 ES 合法形态 ----
+
+// host 模式两阶段对合法查询应成功，且阶段 1 查询体的 order 为 _count desc
+// （真实 ES 的桶计数 metadata 键；历史缺陷 doc_count 不是合法 order 键，真实
+// ES 会 400 拒绝——模拟器已按同语义拒绝非法 order，本用例证明服务端下发的
+// 查询可被真实 ES 接受）。
+func TestClusterTimeseriesHostSelectOrderIsValidForRealES(t *testing.T) {
+	docs := []tsDoc{tsCPUDoc("tagA", "1", "h1", "2026-11-03T10:05:00+08:00", 100)}
+	fake := &tsSearcher{docs: docs}
+	svc := newTSService(t, fake)
+	p := tsBaseParams()
+	p.GroupBy = "host"
+	p.AuthorizedRefs = []JobRef{{JobID: "1", Tag: "tagA"}}
+	if _, err := svc.ClusterTimeseries(context.Background(), condorCluster("c", "tagA"), p); err != nil {
+		t.Fatalf("host 模式对合法 _count order 应成功：err=%v", err)
+	}
+	queries := fake.capturedQueries()
+	if len(queries) != 2 {
+		t.Fatalf("host 模式应两阶段两次查询，实际 %d 次", len(queries))
+	}
+	termsAgg := latestMap(latestMap(latestMap(queries[0]["aggs"])[tsHostAggName])["terms"])
+	if !reflect.DeepEqual(termsAgg["order"], map[string]any{"_count": "desc"}) {
+		t.Fatalf("阶段 1 order 应为 {\"_count\":\"desc\"}：%#v", termsAgg["order"])
+	}
+}
+
+// 模拟器按真实 ES 语义拒绝非法 order 并把错误传播到 Search 调用方：
+// doc_count 非法键（历史缺陷形态）与非法方向均不得假通过。
+func TestTSSimulatorRejectsIllegalTermsOrder(t *testing.T) {
+	fake := &tsSearcher{docs: []tsDoc{tsCPUDoc("tagA", "1", "h1", "2026-11-03T10:05:00+08:00", 100)}}
+	for name, order := range map[string]any{
+		"illegal_key_doc_count": map[string]any{"doc_count": "desc"},
+		"illegal_direction":     map[string]any{"_count": "ascending"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			query := map[string]any{
+				"size": 0,
+				"aggs": map[string]any{
+					tsHostAggName: map[string]any{
+						"terms": map[string]any{"field": "hostname.keyword", "size": 20, "order": order},
+					},
+				},
+			}
+			if _, err := fake.Search(context.Background(), []string{"idx"}, query, ""); err == nil {
+				t.Fatalf("非法 order %#v 应被模拟器拒绝（错误传播到调用方）", order)
+			}
+		})
+	}
+}
+
+// 合法形态不得被误拒：_count desc / _key asc / 子聚合名均通过。
+func TestTSSimulatorAcceptsLegalTermsOrder(t *testing.T) {
+	fake := &tsSearcher{docs: []tsDoc{tsCPUDoc("tagA", "1", "h1", "2026-11-03T10:05:00+08:00", 100)}}
+	for name, order := range map[string]any{
+		"count_desc": map[string]any{"_count": "desc"},
+		"key_asc":    map[string]any{"_key": "asc"},
+		"no_order":   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			terms := map[string]any{"field": "hostname.keyword", "size": 20}
+			if order != nil {
+				terms["order"] = order
+			}
+			query := map[string]any{"size": 0, "aggs": map[string]any{tsHostAggName: map[string]any{"terms": terms}}}
+			result, err := fake.Search(context.Background(), []string{"idx"}, query, "")
+			if err != nil {
+				t.Fatalf("合法 order %#v 不应被拒绝：%v", order, err)
+			}
+			if result == nil || result.Aggregations == nil {
+				t.Fatalf("应返回聚合结果：%#v", result)
+			}
+		})
 	}
 }
