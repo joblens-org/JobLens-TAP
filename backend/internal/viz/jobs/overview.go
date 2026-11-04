@@ -28,24 +28,30 @@ const OverviewTopLimit = 20
 
 // OverviewResult 是 cluster_overview 的响应数据（方案响应契约逐键对齐）。
 // 分布切片保持非 nil：空结果序列化为 [] 而非 null（对齐 Paginate 的约定）。
+// Partial 透出来源完整性折叠（截断/部分来源失败）：omitempty 保证完整快照
+// 不出现该键（向后兼容，旧消费方看不到新键），仅 partial=true 时输出。
 type OverviewResult struct {
 	Total     int         `json:"total"`
 	Stats     Stats       `json:"stats"`
 	ByJobType []NameCount `json:"by_job_type"`
 	ByHost    []NameCount `json:"by_host"`
 	ByGroup   []NameCount `json:"by_group"`
+	Partial   bool        `json:"partial,omitempty"`
 }
 
 // Overview 在 AllJobs 授权范围之上聚合快照统计与分布：self / admin 代查 /
 // admin allUsers 三范围语义与缓存编排全部继承（不新建查询链）。
-// partial 有意不透出：cluster_overview 响应契约未定义该字段，总览 30s 轮询
-// 下次自愈；截断/单源失败不在此处伪装成全量承诺。
+// partial 必须透出：截断/单源失败的总览不是全量结果，响应以 data.partial
+// 如实标注（仅 true 时输出）；全部来源失败由 AllJobs 返回可重试上游错误，
+// 端点映射 502（不伪装成 200/0 空队列）。
 func (s *Service) Overview(ctx context.Context, p AllJobsParams) (OverviewResult, error) {
-	rows, _, err := s.AllJobs(ctx, p)
+	rows, partial, err := s.AllJobs(ctx, p)
 	if err != nil {
 		return OverviewResult{}, err
 	}
-	return BuildOverview(rows), nil
+	result := BuildOverview(rows)
+	result.Partial = partial
+	return result, nil
 }
 
 // BuildOverview 统计快照：Stats 为全状态口径（复用 ComputeStats）；

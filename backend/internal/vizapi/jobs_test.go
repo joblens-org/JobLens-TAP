@@ -813,6 +813,85 @@ func TestClusterOverviewAdminProxyOnlyTargetUser(t *testing.T) {
 	assertNameCount(t, "by_job_type", byJobType, 0, "simulation", 1)
 }
 
+// ---- cluster_overview B2：admin 来源完整性（502 / data.partial）----
+
+// admin allUsers 全部来源作业查询失败 → 502 可重试上游错误（不再把全部失败
+// 折叠成空总览 200/0）。
+func TestClusterOverviewAdminAllSourcesFail502(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	r := overviewAdminRouter(t, cfg, map[string]string{"dev-group": "tagA"}, srv.URL)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c")
+	if code != http.StatusBadGateway {
+		t.Fatalf("全部来源失败应 502：code=%d body=%v", code, body)
+	}
+	if body["detail"] == nil {
+		t.Fatalf("detail=%v", body["detail"])
+	}
+}
+
+// 一成功一失败 → 200 + data.partial=true（向后兼容可选字段，仅 partial 时输出），
+// 成功来源的作业仍计入统计。
+func TestClusterOverviewPartialTrueOnPartialSources(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		if strings.TrimPrefix(r.URL.Path, "/v1/jobs/") == "tagB" {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		payload := []any{map[string]any{"classad": overviewClassad(1, "alice", "jupyter", "ga-group", "slot1@nodeA.example.com", 1000)}}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer srv.Close()
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	r := overviewAdminRouter(t, cfg, map[string]string{"dev-group": "tagA"}, srv.URL)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("部分失败应 200：code=%d body=%v", code, body)
+	}
+	data := dataObject(t, body)
+	if data["partial"] != true {
+		t.Fatalf("部分失败应输出 data.partial=true：%v", data)
+	}
+	if data["total"] != float64(1) {
+		t.Fatalf("成功来源作业应计入：total=%v", data["total"])
+	}
+}
+
+// 完整快照不得出现 partial 键（omitempty 向后兼容：旧消费方看不到新键）。
+func TestClusterOverviewCompleteSnapshotOmitsPartialKey(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := overviewRESTDServer(t, map[string][]map[string]any{
+		"tagA": {overviewClassad(1, "alice", "jupyter", "ga-group", "slot1@nodeA.example.com", 1000)},
+		"tagB": {overviewClassad(3, "bob", "simulation", "gb-group", "slot1@nodeB.example.com", 1002)},
+	})
+	defer srv.Close()
+	cfg := &config.Config{}
+	cfg.Viz.AuthMode = "dev"
+	r := overviewAdminRouter(t, cfg, map[string]string{"dev-group": "tagA"}, srv.URL)
+	code, body := doGet(t, r, "/api/v2/joblens/cluster_overview?cluster_name=c")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	if _, exists := dataObject(t, body)["partial"]; exists {
+		t.Fatalf("完整快照不应出现 partial 键：%v", body["data"])
+	}
+}
+
 // ---- running_jobs_live（方案 v4.1 Task 4）----
 
 // fakeLive 是 liveService 接缝的测试替身：记录调用入参并回放固定样本/错误。

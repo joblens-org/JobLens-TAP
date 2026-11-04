@@ -159,6 +159,29 @@ func (s *Service) LookupAdminJob(ctx context.Context, clusterName, tag, jobID st
 	return adminScopedJob(rc, tag, *job), nil
 }
 
+// adminSourceFailed 判定单来源是否查询失败。成功判据读真实 scheduler 实现：
+// snapshot.Status ∈ {ok, partial, unknown} 均为来源查询成功（partial=截断或
+// 仅节点查询失败、unknown=无法验证完整性，作业都已获得）；仅 provider/HTTP
+// 失败才被 QueryAdminCluster 折叠为 status "error"。不能以 len(jobs)>0 判断
+// 成功——空队列也可以成功。
+func adminSourceFailed(source AdminSource) bool {
+	return source.Status == "error"
+}
+
+// adminAllSourcesFailed 判定 admin 快照是否全部来源失败：此时总览必然是空
+// 结果，直接返回会伪装成 200/0 空队列，调用方必须返回可重试上游错误。
+func adminAllSourcesFailed(snapshot AdminClusterSnapshot) bool {
+	if len(snapshot.Sources) == 0 {
+		return false
+	}
+	for _, source := range snapshot.Sources {
+		if !adminSourceFailed(source) {
+			return false
+		}
+	}
+	return true
+}
+
 func adminClusterTags(rc *ResolvedCluster) []string {
 	tags := slices.Clone(rc.Tags)
 	if rc.Meta != nil {

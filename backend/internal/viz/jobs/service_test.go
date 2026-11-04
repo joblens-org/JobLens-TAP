@@ -529,3 +529,118 @@ func TestAllJobsAdminAllUsersCoversAllTagsAndProxyNarrows(t *testing.T) {
 		t.Fatalf("代查应只含目标用户 bob 的 s2 作业：%v", proxyRows)
 	}
 }
+
+// ---- B2：admin 来源完整性 ----
+// 全部来源失败→可重试上游错误（不伪装成空队列）；一成功一失败/截断/仅节点失败
+// →partial=true 且保留已获得作业；成功空队列→非失败非 partial。
+// 来源成功判据读真实 scheduler 实现的 snapshot.Status（ok/partial/unknown 均为
+// 查询成功），不以 len(jobs)>0 判断（空队列也可以成功）。
+
+// adminAllUsersSourceFailingServer 返回对 /v1/jobs/* 一律 503 的伪 restd
+// （/v1/status 按 statusBody 回放，默认健康空态）。
+func adminAllUsersSourceFailingServer(t *testing.T, statusBody string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(statusBody))
+			return
+		}
+		http.Error(w, "offline", http.StatusServiceUnavailable)
+	}))
+}
+
+// 全部来源作业查询失败：AllJobs 必须返回可重试上游错误（ErrSchedulerUnavailable），
+// 不能把「全部失败」折叠成空列表 partial=true 伪装成空队列（总览会渲染 200/0）。
+func TestAllJobsAdminAllSourcesFailReturnsRetryableError(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := adminAllUsersSourceFailingServer(t, `[]`)
+	defer srv.Close()
+	svc := NewService(&config.Config{Viz: config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}}, nil, nil)
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) { return condorRC([]string{"s1", "s2"}), nil }
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
+	if !errors.Is(err, ErrSchedulerUnavailable) {
+		t.Fatalf("全部来源失败应返回 ErrSchedulerUnavailable：err=%v", err)
+	}
+	if len(rows) != 0 || partial {
+		t.Fatalf("失败时不应返回数据：rows=%d partial=%v", len(rows), partial)
+	}
+}
+
+// 一成功一失败：不报错、partial=true 且保留成功来源的作业；Overview 把 partial
+// 透出到结果（cluster_overview 据此输出 data.partial，不再静默丢弃）。
+func TestAllJobsAdminPartialSourceFailureKeepsJobsAndOverviewPropagates(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		if strings.TrimPrefix(r.URL.Path, "/v1/jobs/") == "s2" {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{map[string]any{"classad": map[string]any{"clusterid": 7, "procid": 0, "owner": "alice", "qdate": 1700000000, "jobstatus": 2, "hepjob_jobtype": "t", "hepjob_realgroup": "g"}}})
+	}))
+	defer srv.Close()
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1", "s2"})
+	params := AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true}
+	rows, partial, err := svc.AllJobs(context.Background(), params)
+	if err != nil || !partial || len(rows) != 1 {
+		t.Fatalf("一成功一失败应 partial=true 且保留作业：rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+	overview, err := svc.Overview(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !overview.Partial || overview.Total != 1 {
+		t.Fatalf("Overview 应透出 partial：%+v", overview)
+	}
+}
+
+// Condor 截断：limit=1 而来源返回 2 条 → partial=true，作业截断保留 1 条。
+func TestAllJobsAdminTruncatedSourceIsPartial(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "1")
+	srv, _ := allJobsTestServer(t, map[string][]map[string]any{
+		"s1": {
+			{"clusterid": 7, "procid": 0, "owner": "alice", "qdate": 1700000000, "jobstatus": 2, "hepjob_jobtype": "t", "hepjob_realgroup": "g"},
+			{"clusterid": 8, "procid": 0, "owner": "bob", "qdate": 1700000001, "jobstatus": 2, "hepjob_jobtype": "t", "hepjob_realgroup": "g"},
+		},
+	})
+	svc := NewService(&config.Config{Viz: config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}}, nil, nil)
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) { return condorRC([]string{"s1"}), nil }
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
+	if err != nil || !partial || len(rows) != 1 {
+		t.Fatalf("截断应 partial=true 且保留 limit 条：rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+}
+
+// 成功空队列：来源健康但无任何作业 → 非失败、非 partial、0 条（不得以
+// len(jobs)>0 判断成功）。
+func TestAllJobsAdminEmptyQueueIsSuccessNotFailure(t *testing.T) {
+	srv, _ := allJobsTestServer(t, map[string][]map[string]any{"s1": {}})
+	svc := newAllJobsTestService(t, srv.URL, []string{"s1"})
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
+	if err != nil || partial || len(rows) != 0 {
+		t.Fatalf("成功空队列应 0 条非失败：rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+}
+
+// 仅节点状态查询失败：作业已取到 → 作业保留 + partial（来源 status=partial
+// 不是 error，不得误判成全部来源失败而丢弃真实作业）。
+func TestAllJobsAdminNodeFailureKeepsJobs(t *testing.T) {
+	t.Setenv("JOBLENS_ADMIN_CONDOR_RESULT_LIMIT", "10000")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/status" {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]any{map[string]any{"classad": map[string]any{"clusterid": 7, "procid": 0, "owner": "alice", "qdate": 1700000000, "jobstatus": 2, "hepjob_jobtype": "t", "hepjob_realgroup": "g"}}})
+	}))
+	defer srv.Close()
+	svc := NewService(&config.Config{Viz: config.VizConfig{CondorBackend: "restd", CondorRestdBaseURL: srv.URL}}, nil, nil)
+	svc.ResolveFunc = func(string) (*ResolvedCluster, error) { return condorRC([]string{"s1"}), nil }
+	rows, partial, err := svc.AllJobs(context.Background(), AllJobsParams{ClusterName: "c", Username: "alice", IsAdmin: true})
+	if err != nil || !partial || len(rows) != 1 {
+		t.Fatalf("仅节点失败应保留作业且 partial=true：rows=%d partial=%v err=%v", len(rows), partial, err)
+	}
+}

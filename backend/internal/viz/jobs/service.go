@@ -318,6 +318,16 @@ func (s *Service) allJobs(ctx context.Context, p AllJobsParams, forceRefresh boo
 			if adminErr != nil {
 				return nil, false, adminErr
 			}
+			// 全部来源作业查询失败：空结果会伪装成 200/0 空队列，必须返回
+			// 可重试上游错误（cluster_overview 等端点映射 502）；部分失败或
+			// 截断仍按 partial 折叠，保留已获得的作业。
+			if adminAllSourcesFailed(snapshot) {
+				errs := make([]error, 0, len(snapshot.Sources))
+				for _, source := range snapshot.Sources {
+					errs = append(errs, fmt.Errorf("tag %q: %s", source.Tag, source.Error))
+				}
+				return nil, false, fmt.Errorf("%w: %d of %d tags failed: %w", ErrSchedulerUnavailable, len(errs), len(snapshot.Sources), errors.Join(errs...))
+			}
 			jobs = make([]map[string]any, 0, len(snapshot.Jobs))
 			for _, adminJob := range snapshot.Jobs {
 				jobs = append(jobs, adminJobRow(adminJob))
