@@ -329,6 +329,9 @@ export interface ClusterOverview {
   total: number
   stats: { total: number; running: number; idle: number; holding: number; completed: number; other: number }
   by_job_type: NameCount[]; by_host: NameCount[]; by_group: NameCount[]
+  /** 来源部分失败/截断时输出 true（omitempty：完整快照无此键）。true 时 total/stats
+   * 为不完整口径，消费方不得当成功全量统计（host 预算规划按快照不可用处理） */
+  partial?: boolean
 }
 
 /** GET /joblens/running_jobs_live 响应行：调度器基础字段 + 实时样本内联；

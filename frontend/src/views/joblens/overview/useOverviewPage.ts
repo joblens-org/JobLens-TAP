@@ -12,7 +12,7 @@
  *   firstLoadFailed=true，页面渲染错误态 + 重试，不放行 jobs 面板的「暂无运行中作业」
  *   假空态（panelDispatch 的 pending 分支只覆盖 loading 期间，首拉失败残窗归页面层）。
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref } from 'vue'
 
 import { getClusters } from '@/api/jobs'
 import type { ClusterInfo } from '@/api/types'
@@ -70,6 +70,22 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
   const data = useClusterOverview(clusterName)
 
   /**
+   * 页面实例生命周期标记（F5）：显式 dispose 与宿主作用域释放（组件卸载）都置位，
+   * 使 init/retry 在 await 间隙（集群列表/nextTick）恢复后的一切 continuation——
+   * 默认选择、URL 回写、轮询启动——永久失效。useClusterOverview 的 onScopeDispose
+   * 只能停止「已有」轮询，拦不住仍在飞的 init continuation 里未来的 start；
+   * 作用域销毁后再 start 会把轮询/监听泄漏到作用域之外，必须由本标记拦截。
+   */
+  let disposed = false
+  function markDisposed(): void {
+    if (disposed) return // dispose 幂等
+    disposed = true
+    data.stop()
+  }
+  // failSilently：无活动 effect scope 的单测直接调用不告警；页面卸载时由 Vue 触发
+  onScopeDispose(markDisposed, true)
+
+  /**
    * 首拉失败（评审钉死语义，逐字对齐派发令：loading=false 且 liveLoaded=false 且 error）。
    * 覆盖两种首拉残窗：全部端点失败（overview=null 全空），以及 overview 成功但 live 失败
    * （jobs 面板在 loading=false 后不再进骨架，会裸露「暂无运行中作业」假空态）。
@@ -95,29 +111,33 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
     syncCluster?.(name)
   }
 
-  /** 页面初始化：拉集群列表 → URL 无集群时默认选第一个（回写 URL）→ 有集群即启动轮询 */
+  /** 页面初始化：拉集群列表 → URL 无集群时默认选第一个（回写 URL）→ 有集群即启动轮询。
+   * 每个 await 恢复后先查卸载标记（F5）：等待期间卸载则本次实例 continuation 永久失效 */
   async function init(): Promise<void> {
     await loadClusterList()
+    if (disposed) return
     if (!clusterName.value && clusters.value.length > 0) {
       selectCluster(clusters.value[0].cluster_name)
       // 让 watch(clusterName) 在 started=false 时先排空（其回调对未启动是 no-op）：
       // 若不等待，watcher 在 start() 的 loadAll 之后才运行，会再发一轮全量重复首拉
       // （每次冷访问 12 请求而非 6，含 ES 聚合），retry 恢复路径同理。
       await nextTick()
+      if (disposed) return
     }
     // URL 带集群但列表失败时数据照常启动（下拉不可用但页面可用）
     if (clusterName.value) data.start()
   }
 
-  /** 重试入口：集群列表重拉；已选集群时先 stop 再 start（强制重拉全部数据） */
+  /** 重试入口：集群列表重拉；已选集群时先 stop 再 start（强制重拉全部数据）。已卸载实例 no-op */
   async function retry(): Promise<void> {
+    if (disposed) return
     if (clusterName.value) data.stop()
     await init()
   }
 
-  /** 提前释放（页面 onUnmounted 接线；onScopeDispose 自清理仍在兜底） */
+  /** 提前释放（页面 onUnmounted 接线；宿主作用域释放同样触发标记，见 onScopeDispose） */
   function dispose(): void {
-    data.stop()
+    markDisposed()
   }
 
   return {
@@ -131,6 +151,9 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
     liveLoaded: data.liveLoaded,
     tsPanels: data.tsPanels,
     timeseriesRange: data.timeseriesRange,
+    // 非致命快照错误与 partial 口径信号（F4）：页面渲染告警条，不进整页错误态
+    snapshotError: data.snapshotError,
+    overviewPartial: data.overviewPartial,
     // 非致命时序失败信号：页面渲染 warning 警告条（不进 firstLoadFailed 整页错误态）
     tsError: data.tsError,
     loading: data.loading,

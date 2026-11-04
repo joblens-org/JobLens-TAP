@@ -66,6 +66,23 @@
         :closable="false"
         show-icon
       />
+      <!-- 快照 partial 口径（非致命，持续告警）：部分来源失败/截断，统计与分布按不完整口径呈现，
+           恢复完整快照后自动解除 -->
+      <el-alert
+        v-if="clustersReady && overviewPartial"
+        title="数据不完整：部分调度器来源失败或被截断，以下统计与分布为部分口径"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
+      <!-- 快照加载失败（非致命，F4）：overview 失败而 live 成功等场景错误可见，不静默陈旧 -->
+      <el-alert
+        v-if="clustersReady && !firstLoadFailed && snapshotError !== null"
+        :title="snapshotError"
+        type="warning"
+        :closable="false"
+        show-icon
+      />
       <JobStatsCards v-if="overview" :stats="overview.stats" />
       <!-- clustersReady 守卫：init 启动轮询前面板数据未开始加载，先渲染会闪现面板空态 -->
       <GridStackPanel
@@ -128,6 +145,8 @@ const {
   tsPanels,
   timeseriesRange,
   tsError,
+  snapshotError,
+  overviewPartial,
   loading,
   error,
   firstLoadFailed,

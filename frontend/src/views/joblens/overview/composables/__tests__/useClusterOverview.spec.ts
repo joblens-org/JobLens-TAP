@@ -83,6 +83,8 @@ const tsFixtures: Record<string, ClusterTimeseries> = {
   },
 }
 
+const emptyTs: ClusterTimeseries = { timestamps: [], metrics: {} }
+
 vi.mock('@/api/joblens', () => ({
   fetchClusterOverview: vi.fn(),
   fetchRunningJobsLive: vi.fn(),
@@ -233,7 +235,7 @@ describe('useClusterOverview', () => {
     expect(asRecord(composable.tsPanels.value.ts_cpu_by_host.value).node01[0]).toBeNull()
   })
 
-  it('30s 单定时器轮询：每拍只拉 overview+live，时序不随 tick 重拉', async () => {
+  it('30s 快照 / 60s 时序共用一个调度器：to 随真实时间推进', async () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     composable.start() // 重复 start 不得叠加定时器
@@ -241,6 +243,7 @@ describe('useClusterOverview', () => {
 
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
     expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    const firstTo = tsCalls()[0].to
 
     await vi.advanceTimersByTimeAsync(29_999)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 未满 30s 不拉
@@ -248,10 +251,131 @@ describe('useClusterOverview', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(2)
     expect(fetchRunningJobsLive).toHaveBeenCalledTimes(2)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 时序只在 range 变更时重拉
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 时序 60s 拍未到
 
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(fetchClusterOverview).toHaveBeenCalledTimes(3)
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(3) // 60s 拍：快照照常
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 时序 60s 拍重拉
+    // 窗口 to 随真实时间推进（fake clock 前进了 60s）
+    expect(tsCalls()[4].to).not.toBe(firstTo)
+    expect(new Date(tsCalls()[4].to).getTime()).toBeGreaterThan(new Date(firstTo).getTime())
+  })
+
+  it('慢快照跨拍：在途跳拍不重叠不饥饿，迟到响应仍被采用，完成后恢复刷新', async () => {
+    let resolveSlow!: (value: ClusterOverview) => void
+    vi.mocked(fetchClusterOverview)
+      .mockImplementationOnce(() => new Promise<ClusterOverview>(resolve => { resolveSlow = resolve })) // 首轮即慢
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 首轮在途
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 在途：跳拍，不重叠、不 seq 作废
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 仍在途：继续跳拍（不无限作废重发造成饥饿）
+
+    resolveSlow(overviewFixture)
+    await flush()
+    expect(composable.overview.value).toEqual(overviewFixture) // 慢响应未被作废，正常落地
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // 空闲后下一拍恢复刷新
+  })
+
+  it('慢时序跨 60s 拍：在途跳过不重叠，完成后下一 60s 拍恢复', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+
+    const deferred: Array<(value: ClusterTimeseries) => void> = []
+    let deferAll = false
+    vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
+      if (deferAll) return new Promise<ClusterTimeseries>(resolve => { deferred.push(resolve) })
+      const ts = tsFixtures[`${params.collector}|${params.groupBy}`]
+      if (!ts) throw new Error(`意外时序参数组合: ${params.collector}|${params.groupBy}`)
+      return ts
+    })
+    deferAll = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 60s 拍发出 4 个在途请求
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 仍在途：下一 60s 拍跳过，不重叠
+
+    for (const resolve of deferred.splice(0)) resolve(emptyTs)
+    await flush()
+    expect(composable.tsError.value).toBeNull() // 迟到时序响应正常落地
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(12) // 空闲后 60s 拍恢复
+  })
+
+  it('时序失败后 60s 拍自动重试恢复（不再依赖档位/集群变化）', async () => {
+    vi.mocked(fetchClusterTimeseries).mockRejectedValue(new Error('es down'))
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.tsError.value).toBe('时序加载失败（4/4 组合）')
+
+    respondWithTsFixtures()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flush()
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 下一拍重试
+    expect(composable.tsError.value).toBeNull() // 恢复后清除
+  })
+
+  it('恢复可见立即全量加载（快照+时序），隐藏期间无新增', async () => {
+    const doc = stubDocument()
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+
+    doc.visibilityState = 'hidden'
+    doc.fire()
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 隐藏暂停：无新增快照
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 隐藏暂停：无新增时序
+
+    doc.visibilityState = 'visible'
+    doc.fire()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // 恢复立即拉快照
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 恢复立即补拉时序（全量）
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(3) // 节奏恢复
+    composable.stop()
+    expect(doc.listenerCount()).toBe(0)
+  })
+
+  it('stop 后在途快照结果无效：不写入数据、不恢复轮询', async () => {
+    let resolveSlow!: (value: ClusterOverview) => void
+    vi.mocked(fetchClusterOverview)
+      .mockResolvedValueOnce(overviewFixture)
+      .mockImplementationOnce(() => new Promise<ClusterOverview>(resolve => { resolveSlow = resolve }))
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.overview.value).toEqual(overviewFixture)
+
+    await vi.advanceTimersByTimeAsync(30_000) // 第二轮慢请求在途
+    composable.stop()
+    resolveSlow({ ...overviewFixture, total: 999 })
+    await flush()
+    expect(composable.overview.value).toEqual(overviewFixture) // stop 作废在途结果，不覆盖
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // stop 后无新增轮询
+    expect(composable.loading.value).toBe(false)
   })
 
   it('timeseriesRange 变更即重拉时序：6h→5m、24h→15m，窗长与参数组合正确', async () => {
@@ -424,6 +548,191 @@ describe('useClusterOverview', () => {
     expect(composable.tsPanels.value.ts_gpu_util.timestamp).toEqual(['t0', 't1', 't2'])
   })
 
+  // ---- F4 跨集群隔离与 partial ----
+
+  it('切到 B 后 B 首拉失败：B 名下无 A 的任何数据，liveLoaded 复位、错误真实', async () => {
+    const clusterName = ref('c1')
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    // A 成功落地
+    expect(composable.overview.value).toEqual(overviewFixture)
+    expect(composable.liveJobs.value).toEqual(liveRowsFixture)
+    expect(Object.keys(composable.tsPanels.value)).toHaveLength(6)
+
+    vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('B overview down'))
+    vi.mocked(fetchRunningJobsLive).mockRejectedValueOnce(new Error('B live down'))
+    vi.mocked(fetchClusterTimeseries).mockRejectedValue(new Error('B ts down'))
+    clusterName.value = 'c2'
+    await flush()
+
+    expect(composable.overview.value).toBeNull() // 不把 A 展示在 B 名下
+    expect(composable.liveJobs.value).toEqual([])
+    expect(composable.liveLoaded.value).toBe(false) // 页面层据此进入首拉失败整页错误态
+    // B 首拉失败的 panel 状态真实：空容器（无 A 的曲线数据），伴随 tsError 告警
+    expect(composable.tsPanels.value.ts_cpu).toEqual({ timestamp: [], value: [] })
+    expect(composable.tsPanels.value.ts_cpu_by_host).toEqual({ timestamp: [], value: {} })
+    expect(composable.snapshotError.value).toContain('B overview down')
+    expect(composable.snapshotError.value).toContain('B live down')
+    expect(composable.tsError.value).toContain('4/4')
+  })
+
+  it('迟到 A 响应不覆盖 B：A 慢快照在切簇后落地被作废', async () => {
+    const clusterName = ref('c1')
+    const bOverview: ClusterOverview = {
+      total: 9,
+      stats: { total: 9, running: 4, idle: 3, holding: 2, completed: 0, other: 0 },
+      by_job_type: [], by_host: [], by_group: [],
+    }
+    let resolveSlowA!: (value: ClusterOverview) => void
+    vi.mocked(fetchClusterOverview)
+      .mockImplementationOnce(() => new Promise<ClusterOverview>(resolve => { resolveSlowA = resolve }))
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    expect(composable.overview.value).toBeNull() // A 在途尚未写入
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(bOverview)
+    clusterName.value = 'c2'
+    await flush()
+    expect(composable.overview.value).toEqual(bOverview) // B 已落地
+
+    resolveSlowA({ ...overviewFixture, total: 777 })
+    await flush()
+    expect(composable.overview.value).toEqual(bOverview) // 迟到的 A 响应不覆盖 B
+    expect(composable.liveJobs.value).toEqual(liveRowsFixture) // live 同属 B
+  })
+
+  it('partial=true 持续告警、恢复完整快照后解除（overviewPartial 透出）', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    vi.mocked(fetchClusterOverview).mockResolvedValue({ ...overviewFixture, partial: true })
+    composable.start()
+    await flush()
+    expect(composable.overviewPartial.value).toBe(true)
+    expect(composable.overview.value?.total).toBe(5) // 部分口径数据仍真实展示（伴随告警）
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture) // 恢复完整
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(composable.overviewPartial.value).toBe(false) // 解除
+  })
+
+  it('首次 overview 失败但 live 成功：snapshotError 独立透出，error 不被 fatal 独占', async () => {
+    vi.mocked(fetchClusterOverview).mockRejectedValue(new Error('net down'))
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.snapshotError.value).toContain('net down') // 页面非致命告警的数据源
+    expect(composable.liveLoaded.value).toBe(true)
+    expect(composable.liveJobs.value).toEqual(liveRowsFixture)
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(composable.snapshotError.value).toBeNull() // 恢复后解除，不静默陈旧
+  })
+
+  // ---- fix1 验收回归（控制器 controller-lifecycle.spec.ts 三例迁入 + 覆盖补齐）----
+
+  it('stop 在首轮快照在途时：快照 resolve 后链终止，0 时序请求、0 数据写回', async () => {
+    let resolveSnapshot!: (value: ClusterOverview) => void
+    vi.mocked(fetchClusterOverview).mockImplementationOnce(
+      () => new Promise<ClusterOverview>(resolve => { resolveSnapshot = resolve }),
+    )
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    composable.stop()
+    resolveSnapshot(overviewFixture) // 迟到的首轮快照
+    await flush()
+
+    expect(fetchClusterTimeseries).not.toHaveBeenCalled() // 旧链不得复活发出时序请求
+    expect(composable.tsPanels.value).toEqual({})
+    await vi.advanceTimersByTimeAsync(120_000) // 此后也无任何轮询复活
+    expect(fetchClusterTimeseries).not.toHaveBeenCalled()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 仅初始那一次，无新请求
+  })
+
+  it('切簇即时作废旧时序：B 快照在途时 A 的迟到时序不写回 B 名下（含 ABA 隔离）', async () => {
+    const deferred: Array<(value: ClusterTimeseries) => void> = []
+    vi.mocked(fetchClusterTimeseries).mockImplementation(
+      () => new Promise<ClusterTimeseries>(resolve => { deferred.push(resolve) }),
+    )
+    const clusterName = ref('c1')
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    expect(deferred).toHaveLength(4) // A 的四个时序请求在途
+
+    vi.mocked(fetchClusterOverview).mockImplementationOnce(() => new Promise<ClusterOverview>(() => {})) // B 快照恒挂起
+    clusterName.value = 'c2' // 切 B：A 时序必须立即失效（不等 B 快照完成）
+    await flush()
+    expect(composable.tsPanels.value).toEqual({}) // 重置后保持空（B 数据未到）
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // B 快照挂起，B 时序未发出
+
+    for (const resolve of deferred.splice(0)) {
+      resolve({ timestamps: ['A-only'], metrics: { cpu_percent: { total: [987] } } })
+    }
+    await flush()
+    expect(composable.tsPanels.value).toEqual({}) // A-only 数据不得写进 B
+    composable.stop()
+  })
+
+  it('旧时序 finally 晚到不解锁新请求 in-flight：慢 B 不被下一拍重叠作废（fix1 必修4）', async () => {
+    const deferred: Array<(value: ClusterTimeseries) => void> = []
+    vi.mocked(fetchClusterTimeseries).mockImplementation(
+      () => new Promise<ClusterTimeseries>(resolve => { deferred.push(resolve) }),
+    )
+    const clusterName = ref('c1')
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    expect(deferred).toHaveLength(4) // A 时序在途（owner=A）
+
+    clusterName.value = 'c2' // 切 B：B 快照成功后 B 时序在途（owner=B）
+    await flush()
+    expect(deferred).toHaveLength(8) // A4 + B4
+
+    for (let i = 0; i < 4; i++) {
+      const resolveA = deferred.shift()
+      resolveA?.(emptyTs) // A 先落地（旧 finally 晚到）
+    }
+    await flush()
+    expect(composable.tsPanels.value).toEqual({}) // A 数据被 epoch 作废，面板保持重置空态（B 在途）
+
+    // B 仍在途：60s 拍必须跳过（旧 finally 不得误清 B 的 in-flight 造成重叠作废）
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 不重叠
+
+    for (const resolve of deferred.splice(0)) resolve(emptyTs) // B 落地
+    await flush()
+    expect(composable.tsError.value).toBeNull() // 慢 B 正常应用，不饥饿
+    composable.stop()
+  })
+
+  // ---- fix1 followup 重启节奏（controller-race-extended 第3例迁入）----
+
+  it('奇数拍后 stop→start 重启：重启即全量首拉，之后满 60s 才周期重拉时序', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    await vi.advanceTimersByTimeAsync(30_000) // 第 1 拍（奇数）：只刷快照
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+
+    composable.stop()
+    composable.start() // 重启：loadAll 全量首拉（含时序）
+    await flush()
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8)
+    const started = vi.mocked(fetchClusterTimeseries).mock.calls.length
+
+    await vi.advanceTimersByTimeAsync(30_000) // 重启后第 1 拍（奇数）：不得提前周期重拉时序
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(started)
+
+    await vi.advanceTimersByTimeAsync(30_000) // 满 60s：周期重拉恢复
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(started + 4)
+    composable.stop()
+  })
+
   it('时序在途响应被更新的请求作废：迟到响应不覆盖新数据', async () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
@@ -454,4 +763,6 @@ describe('useClusterOverview', () => {
       value: [12.5, null, 0],
     })
   })
+
+
 })

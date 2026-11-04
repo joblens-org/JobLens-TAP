@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 
 import {
   fetchClusterOverview,
@@ -135,6 +136,7 @@ describe('useOverviewPage', () => {
     expect(page.overview.value).toEqual(overviewFixture)
     expect(page.liveLoaded.value).toBe(true)
     expect(page.liveJobs.value).toEqual(liveRowsFixture)
+
   })
 
   it('URL ?cluster= 初始值直接采用：不回写 URL，轮询带该集群', async () => {
@@ -165,7 +167,7 @@ describe('useOverviewPage', () => {
     expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // cluster 变更重拉时序
   })
 
-  it('轮询启停接线：init 启动、dispose 停止、retry 重启', async () => {
+  it('轮询启停接线：init 启动；dispose 永久停（retry 不复活已卸载实例）', async () => {
     const page = useOverviewPage({ initialCluster: 'c1' })
     await page.init()
     await flush()
@@ -175,9 +177,12 @@ describe('useOverviewPage', () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // dispose 后不再轮询
 
+    // F5：dispose 永久使本次实例后续 continuation 失效——retry 是页面重试入口，
+    // 卸载后调用不得复活轮询（与首次失败恢复路径「集群列表失败→retry 拉起」区分）
     await page.retry()
     await flush()
-    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // retry 重新拉起
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 未复活
   })
 
   it('集群列表失败：记录 clustersError、无默认选择、不启动轮询；恢复后 retry 拉起', async () => {
@@ -226,15 +231,30 @@ describe('useOverviewPage', () => {
   })
 
   it('live 成功而 overview 首拉失败：liveLoaded 已置真，不触发整页错误态', async () => {
-    vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('net down'))
+    vi.mocked(fetchClusterOverview).mockRejectedValue(new Error('net down'))
     const page = useOverviewPage({ initialCluster: 'c1' })
     await page.init()
     await flush()
 
     expect(page.error.value).toContain('net down')
+    expect(page.snapshotError.value).toContain('net down') // F4：独立透出供页面渲染非致命告警
     expect(page.liveLoaded.value).toBe(true) // live 数据真实，jobs 表非假空
     expect(page.firstLoadFailed.value).toBe(false)
     expect(page.liveJobs.value).toEqual(liveRowsFixture)
+  })
+
+  it('partial 快照：overviewPartial 透出且不触发整页错误态，恢复完整后解除', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({ ...overviewFixture, partial: true })
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+    expect(page.overviewPartial.value).toBe(true)
+    expect(page.firstLoadFailed.value).toBe(false) // partial 是告警口径，非整页失败
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(page.overviewPartial.value).toBe(false)
   })
 
   it('成功后的瞬时轮询失败：旧数据保留，不触发整页错误态', async () => {
@@ -267,6 +287,103 @@ describe('useOverviewPage', () => {
     await page.retry()
     await flush()
     expect(page.tsError.value).toBeNull()
+  })
+
+  // ---- F5 init/retry 卸载竞态：等待期间的卸载使后续 continuation 永久失效 ----
+
+  /** node 环境下模拟 document 的 visibilitychange（校验卸载后 0 listener） */
+  function stubVisibilityDocument(): { fire: () => void; listenerCount: () => number } {
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('document', {
+      get visibilityState() {
+        return 'visible'
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') listeners.add(fn)
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') listeners.delete(fn)
+      },
+    })
+    return {
+      fire: () => {
+        for (const fn of [...listeners]) fn()
+      },
+      listenerCount: () => listeners.size,
+    }
+  }
+
+  it('init 等待列表期间 dispose：resolve 后 0 数据请求、0 URL 回写、0 轮询、0 listener', async () => {
+    const doc = stubVisibilityDocument()
+    let resolveClusters!: (rows: unknown) => void
+    const loadClusters = vi.fn(() => new Promise<unknown>(resolve => { resolveClusters = resolve }))
+    const syncCluster = vi.fn()
+    const page = useOverviewPage({ loadClusters, syncCluster })
+
+    const initPromise = page.init() // 挂起在 loadClusterList
+    page.dispose()
+    resolveClusters(clusterRowsFixture)
+    await initPromise
+    await flush()
+
+    expect(page.clusterName.value).toBe('') // 未默认选择
+    expect(syncCluster).not.toHaveBeenCalled() // 未回写 URL
+    expect(fetchClusterOverview).not.toHaveBeenCalled() // 0 数据请求
+    expect(fetchClusterTimeseries).not.toHaveBeenCalled()
+    expect(doc.listenerCount()).toBe(0) // 0 visibility listener（未 start）
+    await vi.advanceTimersByTimeAsync(120_000) // 0 定时器
+    expect(fetchClusterOverview).not.toHaveBeenCalled()
+    expect(syncCluster).not.toHaveBeenCalled()
+  })
+
+  it('init 等待期间宿主 effectScope 释放：resolve 后同样 0 请求 0 监听（onScopeDispose 路径）', async () => {
+    const doc = stubVisibilityDocument()
+    let resolveClusters!: (rows: unknown) => void
+    const loadClusters = vi.fn(() => new Promise<unknown>(resolve => { resolveClusters = resolve }))
+    const scope = effectScope()
+    let page!: ReturnType<typeof useOverviewPage>
+    scope.run(() => {
+      page = useOverviewPage({ loadClusters })
+      void page.init()
+    })
+    scope.stop() // 组件卸载等价于宿主作用域终止
+    resolveClusters(clusterRowsFixture)
+    await flush()
+
+    expect(page!.clusterName.value).toBe('')
+    expect(fetchClusterOverview).not.toHaveBeenCalled()
+    expect(fetchClusterTimeseries).not.toHaveBeenCalled()
+    expect(doc.listenerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchClusterOverview).not.toHaveBeenCalled()
+  })
+
+  it('retry 在途卸载：列表 resolve 后不重启轮询；dispose 幂等', async () => {
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
+    page.dispose() // 首个实例不再参与本用例（其定时器不干扰断言）
+
+    let resolveClusters!: (rows: unknown) => void
+    const loadClusters = vi.fn(() => new Promise<unknown>(resolve => { resolveClusters = resolve }))
+    const retryPage = useOverviewPage({ initialCluster: 'c1', loadClusters })
+    const firstInit = retryPage.init()
+    resolveClusters(clusterRowsFixture) // 首轮 init 的列表
+    await firstInit
+    await flush()
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2)
+
+    const retryPromise = retryPage.retry() // stop → init（挂起在列表）
+    retryPage.dispose()
+    retryPage.dispose() // 幂等：重复 dispose 不抛错不翻转
+    resolveClusters(clusterRowsFixture) // retry 挂起中的列表
+    await retryPromise
+    await flush()
+
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // retry continuation 失效，未重启
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // 无新增轮询
   })
 })
 
@@ -309,6 +426,16 @@ describe('页面装配源级断言', () => {
     expect(source).toMatch(/type="warning"/)
     expect(source).toMatch(/:closable="false"/)
     expect(source).toMatch(/show-icon/)
+  })
+
+  it('index.vue：partial 持续告警与非致命快照错误告警（错误可见，不静默陈旧）', () => {
+    const source = readSource('../index.vue')
+    expect(source).toMatch(/v-if="clustersReady && overviewPartial"/) // partial 持续告警直至恢复完整
+    expect(source).toMatch(/数据不完整/)
+    expect(source).toMatch(/!firstLoadFailed && snapshotError !== null/) // 非 fatal 场景错误可见
+    expect(source).toMatch(/:title="snapshotError"/)
+    expect(source).toMatch(/snapshotError/) // useOverviewPage → 页面透传
+    expect(source).toMatch(/overviewPartial/)
   })
 
   it('router：/joblens 壳内注册 overview 子路由', () => {
