@@ -26,9 +26,15 @@ vi.mock('@/api/jobs', () => ({
   getClusters: vi.fn(),
 }))
 
-const clusterInfoFixture: ClusterInfo[] = [
+// query_clusters 真实 wire 行（backend/internal/viz/jobs/service.go ClusterInfo 序列化键：
+// name/display_name/type/tags，无 cluster_name 键）；展示形状由 normalizeClusters 归一。
+const clusterRowsFixture = [
+  { name: 'c1', display_name: '集群一', type: 'condor', tags: ['tagA'] },
+  { name: 'c2', display_name: 'c2', type: 'slurm', tags: [] },
+]
+const clusterDisplayFixture: ClusterInfo[] = [
   { cluster_name: 'c1', display_name: '集群一' },
-  { cluster_name: 'c2' },
+  { cluster_name: 'c2', display_name: 'c2' },
 ]
 
 const overviewFixture: ClusterOverview = {
@@ -57,15 +63,31 @@ async function flush(): Promise<void> {
 }
 
 describe('normalizeClusters', () => {
-  it('旧实现 string[] 归一化为 ClusterInfo[]（joblist fetchClusters 同语义，键为 cluster_name）', () => {
+  it('query_clusters 真实行 {name,display_name,type,tags} 转换为展示形状（键 cluster_name）', () => {
+    expect(normalizeClusters(clusterRowsFixture as unknown)).toEqual(clusterDisplayFixture)
+  })
+
+  it('旧实现 string[] 兼容归一化（joblist fetchClusters 同语义）', () => {
     expect(normalizeClusters(['c1', 'c2'] as unknown)).toEqual([
       { cluster_name: 'c1', display_name: 'c1' },
       { cluster_name: 'c2', display_name: 'c2' },
     ])
   })
 
-  it('现行 ClusterInfo[] 原样透传', () => {
-    expect(normalizeClusters(clusterInfoFixture as unknown)).toEqual(clusterInfoFixture)
+  it('按 unknown 逐行真实转换：无有效 name 的行丢弃，不靠强转制造 cluster_name', () => {
+    expect(normalizeClusters([
+      { display_name: 'no-name' },
+      { name: 42 },
+      null,
+      clusterRowsFixture[0],
+    ] as unknown)).toEqual([{ cluster_name: 'c1', display_name: '集群一' }])
+  })
+
+  it('display_name 缺失/非字符串回退 name', () => {
+    expect(normalizeClusters([{ name: 'c3' }, { name: 'c4', display_name: null }] as unknown)).toEqual([
+      { cluster_name: 'c3', display_name: 'c3' },
+      { cluster_name: 'c4', display_name: 'c4' },
+    ])
   })
 
   it('非数组响应兜底为空列表', () => {
@@ -81,7 +103,7 @@ describe('useOverviewPage', () => {
     vi.mocked(fetchClusterOverview).mockResolvedValue(overviewFixture)
     vi.mocked(fetchRunningJobsLive).mockResolvedValue(liveRowsFixture)
     vi.mocked(fetchClusterTimeseries).mockResolvedValue(emptyTs)
-    vi.mocked(getClusters).mockResolvedValue(clusterInfoFixture)
+    vi.mocked(getClusters).mockResolvedValue(clusterRowsFixture)
   })
 
   afterEach(() => {
@@ -95,7 +117,7 @@ describe('useOverviewPage', () => {
     await page.init()
     await flush()
 
-    expect(page.clusters.value).toEqual(clusterInfoFixture)
+    expect(page.clusters.value).toEqual(clusterDisplayFixture)
     expect(page.clustersReady.value).toBe(true)
     expect(page.clustersError.value).toBeNull()
     expect(page.clusterName.value).toBe('c1')
@@ -159,7 +181,7 @@ describe('useOverviewPage', () => {
   })
 
   it('集群列表失败：记录 clustersError、无默认选择、不启动轮询；恢复后 retry 拉起', async () => {
-    const loadClusters = vi.fn(async () => clusterInfoFixture).mockRejectedValueOnce(new Error('boom'))
+    const loadClusters = vi.fn(async () => clusterRowsFixture).mockRejectedValueOnce(new Error('boom'))
     const syncCluster = vi.fn()
     const page = useOverviewPage({ loadClusters, syncCluster })
     await page.init()
@@ -170,7 +192,7 @@ describe('useOverviewPage', () => {
     expect(syncCluster).not.toHaveBeenCalled()
     expect(fetchClusterOverview).not.toHaveBeenCalled() // 无集群不发起数据轮询
 
-    loadClusters.mockResolvedValueOnce(clusterInfoFixture)
+    loadClusters.mockResolvedValueOnce(clusterRowsFixture)
     await page.retry()
     await flush()
 

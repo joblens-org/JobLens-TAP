@@ -303,6 +303,7 @@
    * - 客户端分页 + 服务端数据
    */
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Search, Refresh, ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 import { useAuth } from '@/composables/useAuth'
 import {
@@ -322,6 +323,8 @@ import { JOB_LIST_REFRESH_INTERVAL } from '@/utils/constants'
 import { showError } from '@/utils/errors'
 import { ElMessage } from 'element-plus'
 import { useMonitorHistory } from './composables/useMonitorHistory'
+import { resolveClusterQueryValue, resolveInitialCluster } from './clusterNav'
+import { createRequestGuard } from './requestGuards'
 import JobStatsCards from './components/JobStatsCards.vue'
 import RunningJobTable from './components/RunningJobTable.vue'
 import MonitorHistoryTable from './components/MonitorHistoryTable.vue'
@@ -332,6 +335,9 @@ import AgentApiDialog from './components/AgentApiDialog.vue'
 // ============================================================
 
 const { isAdmin, groups: authGroups, initialize } = useAuth()
+
+const route = useRoute()
+const router = useRouter()
 
 // ============================================================
 // 集群/服务/用户组状态
@@ -405,16 +411,15 @@ const refreshLoading = ref(false)
 /** 数据加载失败标记：与空数据区分，用于展示错误空态与重试按钮 */
 const loadError = ref(false)
 
-/** 请求序号：切换筛选/集群等操作产生新请求后，旧请求的响应按序号丢弃，防止乱序覆盖 */
-let fetchSeq = 0
-/** 用户组请求序号：同上，防止快速切换集群时旧用户组列表覆盖新列表 */
-let userGroupFetchSeq = 0
+// 请求作用域守卫（fix1 必修5）：切簇/卸载时 invalidate 立即作废在途令牌，
+// 旧响应写回前 isValid 校验必拒，旧列表/用户组/live 不得串到新集群名下
+const listGuard = createRequestGuard()
+const userGroupGuard = createRequestGuard()
+const liveGuard = createRequestGuard()
 /** 轮询进行中锁：上一次静默刷新未完成时跳过本次，防止请求堆叠 */
 let refreshInFlight = false
 /** 作业监视状态查询批次号：翻页/数据变化后旧批次的响应不再合并 */
 let statusFetchBatch = 0
-/** live 样本请求序号：列表与 live 各自独立作废在途响应，互不覆盖 */
-let liveFetchSeq = 0
 
 /** 统计信息 */
 const stats = ref({
@@ -542,6 +547,12 @@ onMounted(async () => {
   }
 
   await fetchClusters()
+  // F6：读取并校验 URL ?cluster= —— 有效值在第一次 query_job/live 请求前生效；
+  // 无值/无效值安全回退默认首集群（fetchClusters 已选中，不改写 URL）
+  const requestedCluster = resolveInitialCluster(resolveClusterQueryValue(route.query.cluster), clusters.value)
+  if (requestedCluster && requestedCluster !== selectedCluster.value) {
+    selectedCluster.value = requestedCluster
+  }
   // 首屏即拉取服务节点列表，用于判断作业是否在可监视范围内
   getJobLensServices()
   // 集群加载完成后主动触发数据加载
@@ -561,6 +572,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (autoRefreshTimer) clearInterval(autoRefreshTimer)
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  // 卸载后旧在途响应一律失效，不写回已销毁页面状态（fix1 必修5）
+  listGuard.invalidate()
+  userGroupGuard.invalidate()
+  liveGuard.invalidate()
 })
 
 // ============================================================
@@ -576,7 +591,8 @@ async function fetchClusters() {
     } else if (raw.length > 0 && typeof raw[0] === 'string') {
       clusterList.value = (raw as unknown as string[]).map(name => ({ name, display_name: name }))
     } else {
-      clusterList.value = raw as unknown as { name: string; display_name?: string }[]
+      // wire 行 {name,display_name,type,tags}（api/jobs getClusters 真实类型），展示取 name/display_name
+      clusterList.value = raw.map(row => ({ name: row.name, display_name: row.display_name }))
     }
     clusters.value = clusterList.value.map(c => c.name)
     if (clusterList.value.length > 0 && !selectedCluster.value) {
@@ -587,8 +603,13 @@ async function fetchClusters() {
   }
 }
 
-/** 集群切换时: 清空状态，重新获取用户组和作业数据 */
-function handleClusterChange() {
+/** 集群切换共用路径：先失效全部在途请求（fix1 必修5——live 不等新列表成功才递增代次，
+ * 切簇瞬间 A 的在途 live/列表/用户组响应即被拒，不串到 B 名下），再清空旧列表/筛选状态
+ * 并重拉；不含 URL 回写，调用方各自处理 */
+function switchCluster() {
+  listGuard.invalidate()
+  userGroupGuard.invalidate()
+  liveGuard.invalidate()
   selectedUserGroup.value = ''
   userGroups.value = []
   currentPage.value = 1
@@ -608,16 +629,33 @@ function handleClusterChange() {
   fetchData()
 }
 
+/** 集群下拉切换: 回写 URL（replace 视图状态，与 overview 页同语义）后走共用切换路径。
+ * watcher 读回时 requested === selectedCluster 已成立 → no-op，无自激循环 */
+function handleClusterChange() {
+  void router.replace({ query: { ...route.query, cluster: selectedCluster.value } })
+  switchCluster()
+}
+
+// 同页 query-only 变化 / 浏览器返回恢复（F6）：读回并校验 ?cluster=。
+// 无值或与当前一致 → no-op；无效值安全忽略（保持当前选择，不产生请求）
+watch(() => route.query.cluster, (raw) => {
+  const requested = resolveClusterQueryValue(raw)
+  if (!requested || requested === selectedCluster.value) return
+  if (resolveInitialCluster(requested, clusters.value) !== requested) return
+  selectedCluster.value = requested
+  switchCluster()
+})
+
 // ============================================================
 // 用户组相关
 // ============================================================
 
 /** 获取用户组列表 */
 async function fetchUserGroups() {
-  const seq = ++userGroupFetchSeq
+  const token = userGroupGuard.begin()
   try {
     if (!isAdmin.value || !targetUsername.value.trim()) {
-      if (seq !== userGroupFetchSeq) return
+      if (!userGroupGuard.isValid(token)) return
       userGroups.value = authGroups.value.map(group => ({ group }))
       ensureDefaultUserGroup()
       return
@@ -627,12 +665,12 @@ async function fetchUserGroups() {
       cluster_name: selectedCluster.value,
     }
     const res: any = await getUserGroups(query)
-    if (seq !== userGroupFetchSeq) return
+    if (!userGroupGuard.isValid(token)) return
     // 后端返回格式: { userGroups: [{ group: string }] }
     userGroups.value = res.userGroups || []
     ensureDefaultUserGroup()
   } catch (error: any) {
-    if (seq !== userGroupFetchSeq) return
+    if (!userGroupGuard.isValid(token)) return
     showError(error, 'Failed to fetch user groups')
   }
 }
@@ -680,7 +718,7 @@ function handleUserGroupChange() {
 
 /** 获取 HTCondor 作业列表 */
 async function fetchData(silent = false, forceRefresh = false) {
-  const seq = ++fetchSeq
+  const token = listGuard.begin()
   if (!silent) {
     fullscreenLoading.value = true
   }
@@ -705,7 +743,7 @@ async function fetchData(silent = false, forceRefresh = false) {
     }
 
     const res: any = await getHtcJobs(query)
-    if (seq !== fetchSeq) return
+    if (!listGuard.isValid(token)) return
 
     if (!silent) {
       fullscreenLoading.value = false
@@ -731,7 +769,7 @@ async function fetchData(silent = false, forceRefresh = false) {
     // 不新增独立定时器
     void fetchLiveRows()
   } catch (error: any) {
-    if (seq !== fetchSeq) return
+    if (!listGuard.isValid(token)) return
     if (!silent) {
       fullscreenLoading.value = false
     }
@@ -747,17 +785,17 @@ async function fetchData(silent = false, forceRefresh = false) {
  * 失败保留上一轮样本（最多滞后一个周期），仅记录日志，不打断列表加载。
  */
 async function fetchLiveRows() {
-  const seq = ++liveFetchSeq
+  const token = liveGuard.begin()
   try {
     const rows = await fetchRunningJobsLive(
       selectedCluster.value,
       // 管理员代查时透传目标用户名，授权口径与 fetchPageJobStatus 一致
       isAdmin.value ? (targetUsername.value.trim() || undefined) : undefined,
     )
-    if (seq !== liveFetchSeq) return
+    if (!liveGuard.isValid(token)) return
     liveRows.value = rows
   } catch (error) {
-    if (seq !== liveFetchSeq) return
+    if (!liveGuard.isValid(token)) return
     console.error('Running jobs live fetch failed:', error)
   }
 }

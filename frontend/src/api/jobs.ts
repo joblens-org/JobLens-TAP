@@ -6,11 +6,12 @@ import type { AxiosResponse } from 'axios'
 import apiClient from './index'
 import { unwrapData, unwrapArray } from './_envelope'
 import type {
-  ClusterInfo, JoblensService, HtcJobQuery, HtcJobPage, UserGroupQuery, UserGroupInfo, JobExistData, JobExistResponse,
+  ClusterListRow, JoblensService, HtcJobQuery, HtcJobPage, UserGroupQuery, UserGroupInfo, JobExistData, JobExistResponse,
 } from './types'
 
-export function getClusters(): Promise<ClusterInfo[]> {
-  return apiClient.get('/joblens/query_clusters').then(unwrapArray<ClusterInfo>)
+/** 返回 query_clusters 真实 wire 行（{name,display_name,type,tags}），展示形状由消费方归一 */
+export function getClusters(): Promise<ClusterListRow[]> {
+  return apiClient.get('/joblens/query_clusters').then(unwrapArray<ClusterListRow>)
 }
 
 export function getJoblensServices(): Promise<JoblensService[]> {

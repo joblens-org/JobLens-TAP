@@ -30,6 +30,18 @@ export interface ClusterInfo {
   description?: string
 }
 
+/**
+ * GET /joblens/query_clusters 行（后端 viz/jobs/service.go ClusterInfo 真实序列化键：
+ * name/display_name/type/tags，无 cluster_name 键）。展示形状 ClusterInfo 由
+ * normalizeClusters（views/joblens/overview/useOverviewPage）真实转换得到，禁止强转。
+ */
+export interface ClusterListRow {
+  name: string
+  display_name: string
+  type: string
+  tags: string[]
+}
+
 export interface HtcJob {
   jobId: string
   clusterName?: string

@@ -19,13 +19,32 @@ import type { ClusterInfo } from '@/api/types'
 
 import { useClusterOverview } from './composables/useClusterOverview'
 
-/** query_clusters 响应归一化：现行 ClusterInfo[]，旧实现 string[]（joblist fetchClusters 同语义） */
+/**
+ * 集群列表行归一：query_clusters 现行 wire 行（name 键）与旧实现 string[]/
+ * 展示形状（cluster_name 键）→ 页面展示形状 ClusterInfo。
+ * 输入按 unknown 逐行真实校验转换（非强转）：name/cluster_name 均非字符串的行丢弃，
+ * display_name 缺失/非字符串回退 name；不靠类型断言制造不存在的 cluster_name。
+ */
+function toClusterInfo(row: unknown): ClusterInfo | null {
+  if (typeof row === 'string') {
+    return { cluster_name: row, display_name: row }
+  }
+  if (typeof row !== 'object' || row === null) return null
+  const record = row as Record<string, unknown>
+  const identity = typeof record.name === 'string'
+    ? record.name
+    : (typeof record.cluster_name === 'string' ? record.cluster_name : '')
+  if (!identity) return null
+  const displayName = typeof record.display_name === 'string' && record.display_name
+    ? record.display_name
+    : identity
+  return { cluster_name: identity, display_name: displayName }
+}
+
+/** query_clusters 响应归一化：现行 {name,...} wire 行、旧实现 string[] 与展示形状均收敛为 ClusterInfo[] */
 export function normalizeClusters(raw: unknown): ClusterInfo[] {
   if (!Array.isArray(raw)) return []
-  if (raw.length > 0 && typeof raw[0] === 'string') {
-    return (raw as string[]).map(name => ({ cluster_name: name, display_name: name }))
-  }
-  return raw as ClusterInfo[]
+  return raw.map(toClusterInfo).filter((row): row is ClusterInfo => row !== null)
 }
 
 export interface OverviewPageOptions {
