@@ -951,4 +951,85 @@ describe('useClusterOverview', () => {
       interval: '30m', topN: 20, degraded: true, unsupported: false, refEstimate: 1000,
     })
   })
+
+  /** Slurm 集群 overview fixture（Task1 wire：三维 + 恒默认 slurm_unix_group） */
+  const slurmGroupOverview: ClusterOverview = {
+    ...overviewFixture,
+    scheduler_type: 'slurm',
+    default_group_dimension: 'slurm_unix_group',
+    group_dimensions: [
+      { id: 'slurm_unix_group', label: 'Unix组', source: 'group_name', items: [{ name: 'physics', count: 1 }], total: 1, covered_count: 1, missing_count: 0, other_count: 0 },
+      { id: 'slurm_account', label: '计费账户', source: 'account', items: [{ name: 'gpupwa', count: 1 }], total: 1, covered_count: 1, missing_count: 0, other_count: 0 },
+      { id: 'slurm_unix_gid', label: 'Unix组ID', source: 'group_id', items: [{ name: '290', count: 1 }], total: 1, covered_count: 1, missing_count: 0, other_count: 0 },
+    ],
+  }
+
+  /** Condor 集群 overview fixture（INK 形态：默认 condor_acct_group） */
+  const condorInkOverview: ClusterOverview = {
+    ...overviewFixture,
+    scheduler_type: 'condor',
+    default_group_dimension: 'condor_acct_group',
+    group_dimensions: [
+      { id: 'condor_real_group', label: '实验组', source: 'HepJob_RealGroup', items: [], total: 2, covered_count: 0, missing_count: 2, other_count: 0 },
+      { id: 'condor_acct_group', label: '计费组', source: 'AcctGroup', items: [{ name: 'BES.physics.default', count: 2 }], total: 2, covered_count: 2, missing_count: 0, other_count: 0 },
+    ],
+  }
+
+  it('组维度：默认取后端 default_group_dimension；用户切换为纯 viewstate（不发新请求）', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue(slurmGroupOverview)
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.groupDimension.value).toBe('slurm_unix_group')
+
+    const overviewCalls = vi.mocked(fetchClusterOverview).mock.calls.length
+    const tsCallsBefore = vi.mocked(fetchClusterTimeseries).mock.calls.length
+    composable.selectedGroupDimension.value = 'slurm_account'
+    await flush()
+    expect(composable.groupDimension.value).toBe('slurm_account')
+    // 纯本地计算：维度切换不触发任何新请求
+    expect(vi.mocked(fetchClusterOverview).mock.calls.length).toBe(overviewCalls)
+    expect(vi.mocked(fetchClusterTimeseries).mock.calls.length).toBe(tsCallsBefore)
+
+    // GID 维度同样可选（切 account/GID 显示 gpupwa/290 的数据面在 panelDispatch/表格层）
+    composable.selectedGroupDimension.value = 'slurm_unix_gid'
+    expect(composable.groupDimension.value).toBe('slurm_unix_gid')
+  })
+
+  it('组维度：同簇轮询不重置用户选择；切簇重置回新簇后端 default（A→B 不残留 A 的选择）', async () => {
+    const clusterName = ref('c1')
+    vi.mocked(fetchClusterOverview).mockResolvedValue(slurmGroupOverview)
+    const composable = useClusterOverview(clusterName)
+    composable.start()
+    await flush()
+    composable.selectedGroupDimension.value = 'slurm_unix_gid'
+    expect(composable.groupDimension.value).toBe('slurm_unix_gid')
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flush()
+    expect(composable.groupDimension.value).toBe('slurm_unix_gid') // 轮询保留选择
+
+    vi.mocked(fetchClusterOverview).mockResolvedValue(condorInkOverview)
+    clusterName.value = 'c2'
+    await flush()
+    // slurm_unix_gid 不在 condor 维度集合内：回退 condor default（selection 已随切簇重置）
+    expect(composable.groupDimension.value).toBe('condor_acct_group')
+
+    // 回到 c1（A→B→A）：旧选择已被切簇清理，生效维度是 c1 的 default 而非旧选择
+    vi.mocked(fetchClusterOverview).mockResolvedValue(slurmGroupOverview)
+    clusterName.value = 'c1'
+    await flush()
+    expect(composable.groupDimension.value).toBe('slurm_unix_group')
+    composable.stop()
+  })
+
+  it('旧响应（无新维度键）：groupDimension null；用户残留选择不生效', async () => {
+    const composable = useClusterOverview(ref('c1'))
+    composable.start()
+    await flush()
+    expect(composable.groupDimension.value).toBeNull()
+    composable.selectedGroupDimension.value = 'slurm_account'
+    expect(composable.groupDimension.value).toBeNull() // 无维度集合可校验，不猜
+  })
+
 })

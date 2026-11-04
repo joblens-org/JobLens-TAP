@@ -175,6 +175,9 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
     liveLoaded: data.liveLoaded,
     tsPanels: data.tsPanels,
     timeseriesRange: data.timeseriesRange,
+    // 组维度（Task2）：selected 是可写 viewstate（面板选择器回写），groupDimension 是生效值
+    selectedGroupDimension: data.selectedGroupDimension,
+    groupDimension: data.groupDimension,
     // host 参数规划（F2）：页面按 degraded/unsupported 渲染降级或支持限制告警
     hostPlan: data.hostPlan,
     // 非致命快照错误与 partial 口径信号（F4）：页面渲染告警条，不进整页错误态

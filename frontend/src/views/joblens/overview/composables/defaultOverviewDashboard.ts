@@ -40,7 +40,7 @@ export const DEFAULT_OVERVIEW_DASHBOARD: DashboardConfigV2 = {
         {
           id: 'dist_group',
           type: 'distribution',
-          title: '用户组分布 Top20',
+          title: '组分布 Top20',
           grid: { x: 6, y: 1, w: 6, h: 4 },
           metric: { collector: 'overview', output: 'by_group' },
         },

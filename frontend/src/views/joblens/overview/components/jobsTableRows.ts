@@ -5,9 +5,17 @@
  * 展示（无样本行后端回零值，直接展示会把"未采样"误读成"实测 0"）；
  * connections 属 net 族，按 net_sample_time 非空展示；有采样时间的实测 0 照常显示 0。
  * 行键用 jobKey 复合键 (cluster_tag, job_id)：双 tag 同 jobid 是两个作业，键不得冲突。
+ *
+ * 组维度（Task2）：传入 dimension 时 group 列消费 scheduler_groups 所选字段
+ * （groupDimensions.groupCell，缺失 '—' 不回退）；未传/null 为 legacy 路径，
+ * 沿用旧 group 字段（行为与旧版完全一致）。final-fix I-1：groupUnavailable
+ * （响应带新元数据但无可用维度）时 group 列整列「—」：不回退旧 group，
+ * 也不跨语义猜测，避免"旧值伪装成新维度"的无标注混合态。
  */
-import { jobKey, type JobLiveRow } from '@/api/joblens'
+import { jobKey, type GroupDimensionId, type JobLiveRow } from '@/api/joblens'
 import { formatDurationSince, formatServerTimeLocal } from '@/domain/datetime'
+
+import { groupCell } from '../groupDimensions'
 
 /** 缺失族/缺字段的占位符 */
 export const EMPTY_CELL = '—'
@@ -49,13 +57,23 @@ function familyCell(sampleTime: string, format: () => string): string {
  */
 export { formatDurationSince }
 
-export function buildJobsTableRows(rows: JobLiveRow[], now: Date): JobsTableRowVM[] {
+export function buildJobsTableRows(
+  rows: JobLiveRow[],
+  now: Date,
+  groupDimension?: GroupDimensionId | null,
+  groupUnavailable?: boolean,
+): JobsTableRowVM[] {
   return rows.map((row) => ({
     key: jobKey(row),
     jobId: row.job_id,
     owner: orDash(row.owner),
     jobType: orDash(row.job_type),
-    group: orDash(row.group),
+    // 组维度模式只信 scheduler_groups 所选字段（缺失 '—' 不回退）；
+    // 元数据不可用（final-fix I-1）：整列 '—'，不静默回退旧 group；
+    // legacy（未选维度/旧响应）保持旧 group 字段
+    group: groupUnavailable
+      ? EMPTY_CELL
+      : (groupDimension ? groupCell(row.scheduler_groups, groupDimension) : orDash(row.group)),
     host: orDash(row.host),
     startTime: row.job_start_time ? formatServerTimeLocal(row.job_start_time) : EMPTY_CELL,
     cpu: familyCell(row.cpu_sample_time, () => `${row.cpu_percent}%`),

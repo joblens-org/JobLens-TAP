@@ -324,11 +324,60 @@ export interface DashboardRow {
 /** 分布桶：name/count 计数对（top20，count 降序、同数 name 升序） */
 export interface NameCount { name: string; count: number }
 
+/**
+ * 组维度 id（Task1 后端固定五值，docs/contracts/http-api.md #47；
+ * 维度集合由 cluster_overview.scheduler_type 决定：Condor 前两值 / Slurm 后三值）
+ */
+export type GroupDimensionId =
+  | 'condor_real_group'
+  | 'condor_acct_group'
+  | 'slurm_account'
+  | 'slurm_unix_group'
+  | 'slurm_unix_gid'
+
+/**
+ * cluster_overview group_dimensions[] 元素：单维度分布。
+ * items 仅 RUNNING、count 降序/name 升序、Top20；计数等式
+ * sum(items)+other_count+missing_count=total（total 为范围内 RUNNING 行数，
+ * covered_count 为全桶非空行数，不是 Top20 之和）。
+ */
+export interface GroupDistribution {
+  id: GroupDimensionId
+  label: string
+  /** 源字段名（HepJob_RealGroup/AcctGroup/group_name/account/group_id），选择器展示用 */
+  source: string
+  items: NameCount[]
+  total: number
+  covered_count: number
+  missing_count: number
+  other_count: number
+}
+
+/**
+ * running_jobs_live 行 / admin 作业内嵌的 scheduler_groups 元数据（Task1，
+ * 仅展示用，不参与可见性/身份/tag 路由）。旧后端行无此键；GID 为可选非负整数，
+ * 0 有效（键在值为 0），缺失/非法键缺席（undefined）。
+ */
+export interface SchedulerGroupMetadata {
+  scheduler: string
+  condor_real_group?: string
+  condor_acct_group?: string
+  slurm_account?: string
+  slurm_group_name?: string
+  slurm_group_id?: number
+}
+
 /** GET /joblens/cluster_overview 数据体：授权范围快照统计与三个 top20 分布 */
 export interface ClusterOverview {
   total: number
   stats: { total: number; running: number; idle: number; holding: number; completed: number; other: number }
   by_job_type: NameCount[]; by_host: NameCount[]; by_group: NameCount[]
+  /** 调度器类型（condor/slurm）：group_dimensions 的维度集合由它决定（空队列同样返回） */
+  scheduler_type?: string
+  /** 后端按整张授权快照选择的默认维度（前端默认选中值，不从 live 行推断） */
+  default_group_dimension?: GroupDimensionId
+  /** 该调度器全部维度分布（Condor 两维/Slurm 三维）；旧后端响应无此键（legacy 展示） */
+  group_dimensions?: GroupDistribution[]
   /** 来源部分失败/截断时输出 true（omitempty：完整快照无此键）。true 时 total/stats
    * 为不完整口径，消费方不得当成功全量统计（host 预算规划按快照不可用处理） */
   partial?: boolean
@@ -341,6 +390,8 @@ export interface JobLiveRow {
   job_start_time?: string
   cpu_percent: number; mem_mb: number; connections: number; pid: string
   cpu_sample_time: string; net_sample_time: string
+  /** Task1 组元数据（展示专用）；旧后端行键缺席（legacy 行），不参与任何回退 */
+  scheduler_groups?: SchedulerGroupMetadata
 }
 
 /** GET /joblens/cluster_timeseries 数据体：metrics[metric][seriesKey] 值序列；

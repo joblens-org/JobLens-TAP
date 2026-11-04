@@ -3,7 +3,12 @@
     ChartCard - 图表卡片容器
     基于 Element Plus el-card，提供 loading/empty 状态和 actions 插槽
   -->
-  <el-card class="chart-card" shadow="never" :body-style="{ height: '100%', padding: 0 }">
+  <el-card
+    class="chart-card"
+    :class="{ 'chart-card--responsive-header': responsiveHeader }"
+    shadow="never"
+    :body-style="{ height: '100%', padding: 0 }"
+  >
     <div class="chart-card-inner">
       <!-- 标题栏: 标题文字 + 提示图标 + 模式徽标 + 操作按钮插槽 -->
       <div class="chart-card-header">
@@ -52,12 +57,19 @@ withDefaults(defineProps<{
   tooltip?: string
   /** 右上角数据表示徽标（RAW / BUCKET(30s)），空串不渲染 */
   modeBadge?: string
+  /**
+   * 窄卡自适应头部（fix1 P2，opt-in）：卡片宽度不足时标题与 actions 分行换行，
+   * 标题放弃 ellipsis 改为折行全文可读。默认 false —— 未开启的卡片零改动
+   * （单行标题 + 右侧 actions 的既有布局与 ellipsis 行为不变）。
+   */
+  responsiveHeader?: boolean
 }>(), {
   loading: false,
   isEmpty: false,
   emptyText: 'No data',
   tooltip: '',
   modeBadge: '',
+  responsiveHeader: false,
 })
 </script>
 
@@ -179,6 +191,37 @@ withDefaults(defineProps<{
 
   .chart-card-title {
     font-size: var(--font-size-md);
+  }
+}
+
+/* ---- 窄卡自适应头部（fix1 P2，opt-in）----
+   仅显式开启 responsiveHeader 的卡片成为容器查询上下文（container-type 使卡片
+   宽度不再依赖内容——本卡片宽度由网格决定，行为安全）；其余卡片零改动。
+   卡片宽度不足（≤519px）时标题独占一行并允许折行（全文可读，放弃 ellipsis），
+   actions 独占下一行；桌面/宽卡保持既有单行布局。 */
+.chart-card--responsive-header {
+  container-type: inline-size;
+}
+
+@container (max-width: 519px) {
+  .chart-card--responsive-header .chart-card-header {
+    flex-wrap: wrap;
+    row-gap: var(--spacing-xs, 4px);
+  }
+
+  .chart-card--responsive-header .chart-card-title-group {
+    flex: 1 1 100%;
+  }
+
+  .chart-card--responsive-header .chart-card-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .chart-card--responsive-header .chart-card-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
   }
 }
 </style>

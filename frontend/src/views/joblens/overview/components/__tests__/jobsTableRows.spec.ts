@@ -131,6 +131,66 @@ describe('buildJobsTableRows 基础列', () => {
   })
 })
 
+describe('buildJobsTableRows 组维度（Task2：表格与分布共用同一所选维度）', () => {
+  it('传入维度：值取 scheduler_groups 所选字段；组名缺失显示 —，不回退 account/旧 group', () => {
+    const rows = buildJobsTableRows(
+      [liveRow({ group: 'juno', scheduler_groups: { scheduler: 'slurm', slurm_account: 'gpupwa' } })],
+      NOW,
+      'slurm_unix_group',
+    )
+    expect(rows[0].group).toBe(DASH)
+  })
+
+  it('Slurm 三维消费：unix_group=physics、account=gpupwa、gid=290；GID 0 显示 0', () => {
+    const base = { scheduler: 'slurm' as const, slurm_account: 'gpupwa', slurm_group_name: 'physics', slurm_group_id: 290 }
+    expect(buildJobsTableRows([liveRow({ scheduler_groups: base })], NOW, 'slurm_unix_group')[0].group).toBe('physics')
+    expect(buildJobsTableRows([liveRow({ scheduler_groups: base })], NOW, 'slurm_account')[0].group).toBe('gpupwa')
+    expect(buildJobsTableRows([liveRow({ scheduler_groups: base })], NOW, 'slurm_unix_gid')[0].group).toBe('290')
+    expect(
+      buildJobsTableRows(
+        [liveRow({ scheduler_groups: { scheduler: 'slurm', slurm_account: 'gpupwa', slurm_group_id: 0 } })],
+        NOW,
+        'slurm_unix_gid',
+      )[0].group,
+    ).toBe('0')
+  })
+
+  it('双字段 Condor：real/acct 各取各字段，不逐行 fallback；scheduler_groups 缺失（旧行）恒 —', () => {
+    const groups = { scheduler: 'condor' as const, condor_real_group: 'physics', condor_acct_group: 'BES.physics.default' }
+    expect(buildJobsTableRows([liveRow({ scheduler_groups: groups })], NOW, 'condor_real_group')[0].group).toBe('physics')
+    expect(buildJobsTableRows([liveRow({ scheduler_groups: groups })], NOW, 'condor_acct_group')[0].group).toBe('BES.physics.default')
+    expect(buildJobsTableRows([liveRow({ group: 'juno' })], NOW, 'condor_real_group')[0].group).toBe(DASH)
+  })
+
+  it('未传维度（legacy 路径）：值仍取旧 group 字段，既有行为不变', () => {
+    expect(buildJobsTableRows([liveRow({ group: 'juno' })], NOW)[0].group).toBe('juno')
+    expect(buildJobsTableRows([liveRow({ group: undefined })], NOW, null)[0].group).toBe(DASH)
+  })
+
+  it('其余列不受维度影响：dimension 模式下 jobId/cpu 等照常', () => {
+    const [row] = buildJobsTableRows([liveRow({ scheduler_groups: { scheduler: 'slurm', slurm_group_name: 'physics' } })], NOW, 'slurm_unix_group')
+    expect(row.jobId).toBe('21601.0')
+    expect(row.cpu).toBe('12.5%')
+    expect(row.mem).toBe('2048 MiB')
+  })
+})
+
+describe('buildJobsTableRows 元数据不可用（final-fix I-1：不静默回退旧 group）', () => {
+  it('groupUnavailable=true：group 列整列 —，旧行 group 值与 scheduler_groups 均不渲染（不混合新旧语义）', () => {
+    const rows = buildJobsTableRows(
+      [liveRow({ group: 'juno', scheduler_groups: { scheduler: 'slurm', slurm_account: 'gpupwa' } })],
+      NOW,
+      null,
+      true,
+    )
+    expect(rows[0].group).toBe(DASH)
+  })
+
+  it('groupUnavailable=false 且无维度（legacy 路径）：旧 group 值照常，既有行为不变', () => {
+    expect(buildJobsTableRows([liveRow({ group: 'juno' })], NOW, null, false)[0].group).toBe('juno')
+  })
+})
+
 describe('formatDurationSince（job_start_time → now）', () => {
   it('整天：90 天 → 90d0h0m0s', () => {
     expect(formatDurationSince('2026-08-05T09:00:00+08:00', NOW)).toBe('90d0h0m0s')

@@ -41,7 +41,8 @@ export const RANGE_WINDOWS = {
 
 export type RangeKey = keyof typeof RANGE_WINDOWS
 
-/** cluster_overview 数据体构造（ClusterOverview 契约：无 partial 键 = 完整口径） */
+/** cluster_overview 数据体构造（ClusterOverview 契约：无 partial 键 = 完整口径；
+ * Task2 组维度新键可选注入，缺省不输出（旧后端响应形态，消费层走 legacy 标注）） */
 export function overviewFixture(options: {
   cluster: string
   total: number
@@ -50,6 +51,10 @@ export function overviewFixture(options: {
   byHost?: Array<{ name: string; count: number }>
   byGroup?: Array<{ name: string; count: number }>
   partial?: boolean
+  /** Task2 组维度：scheduler_type / default_group_dimension / group_dimensions */
+  schedulerType?: string
+  defaultGroupDimension?: string
+  groupDimensions?: Array<Record<string, unknown>>
 }): Record<string, unknown> {
   const total = options.total
   const stats = {
@@ -68,6 +73,9 @@ export function overviewFixture(options: {
     by_group: options.byGroup ?? [{ name: 'physics', count: Math.max(1, Math.floor(total * 0.8)) }, { name: 'chem', count: Math.max(1, total - Math.floor(total * 0.8)) }],
   }
   if (options.partial === true) body.partial = true
+  if (options.schedulerType !== undefined) body.scheduler_type = options.schedulerType
+  if (options.defaultGroupDimension !== undefined) body.default_group_dimension = options.defaultGroupDimension
+  if (options.groupDimensions !== undefined) body.group_dimensions = options.groupDimensions
   return body
 }
 

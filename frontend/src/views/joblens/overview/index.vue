@@ -104,13 +104,18 @@
           v-for="panel in panels"
           :key="panel.id"
           class="overview-panel"
-          :class="{ 'overview-panel--chart': isChartPanel(panel) }"
+          :class="{ 'overview-panel--chart': isChartPanel(panel), 'overview-panel--group': isGroupDimensionPanel(panel) }"
           :data-panel-id="panel.id"
           :gs-id="panel.id"
           :aria-label="panel.title"
           :style="{ gridColumn: `span ${panel.grid.w}` }"
         >
-          <OverviewPanelHost :panel="panel" :data="panelContext" :loading="loading" />
+          <OverviewPanelHost
+            :panel="panel"
+            :data="panelContext"
+            :loading="loading"
+            @select-dimension="onSelectDimension"
+          />
         </section>
       </div>
     </template>
@@ -130,12 +135,12 @@ import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import JobStatsCards from '@/views/joblens/joblist/components/JobStatsCards.vue'
-import type { PanelConfig } from '@/api/joblens'
+import type { GroupDimensionId, PanelConfig } from '@/api/joblens'
 
 import type { TimeseriesRange } from './composables/useClusterOverview'
 import { DEFAULT_OVERVIEW_DASHBOARD } from './composables/defaultOverviewDashboard'
 import OverviewPanelHost from './components/OverviewPanelHost.vue'
-import type { OverviewDataContext } from './components/panelDispatch'
+import { isGroupDimensionPanel, type OverviewDataContext } from './components/panelDispatch'
 import { useOverviewPage } from './useOverviewPage'
 
 const route = useRoute()
@@ -168,6 +173,8 @@ const {
   liveLoaded,
   tsPanels,
   timeseriesRange,
+  selectedGroupDimension,
+  groupDimension,
   tsError,
   hostPlan,
   snapshotError,
@@ -199,12 +206,18 @@ function isChartPanel(panel: PanelConfig): boolean {
   return panel.type === 'line' || panel.type === 'distribution'
 }
 
-/** OverviewPanelHost 的 typed context（panelDispatch 契约：live 键名与 composable 不同） */
+/**
+ * OverviewPanelHost 的 typed context（panelDispatch 契约：live 键名与 composable 不同）。
+ * Task2：groupDimension 为当前生效组维度（图表/表格共用），hasCluster 供作业列表
+ * 入口在未选集群时禁用。
+ */
 const panelContext = computed<OverviewDataContext>(() => ({
   overview: overview.value,
   live: liveJobs.value,
   liveLoaded: liveLoaded.value,
   ts: tsPanels.value,
+  groupDimension: groupDimension.value,
+  hasCluster: clusterName.value !== '',
 }))
 
 /** 时序档位段选选项（值域与 TimeseriesRange 对齐，档位映射在 useClusterOverview） */
@@ -232,9 +245,14 @@ const selectedClusterLabel = computed(() => {
   return current ? (current.display_name || current.cluster_name) : (clusterName.value || '未选择集群')
 })
 
-/** 跳作业列表并带上当前集群（?cluster= 供列表页筛选沿用） */
+/** 跳作业列表并带上当前集群（?cluster= 供列表页筛选沿用，首个列表请求即用该集群） */
 function viewInJobList(): void {
   void router.push({ path: '/joblens', query: { cluster: clusterName.value } })
+}
+
+/** 面板维度选择回写（Task2）：纯客户端 viewstate，不触发任何新请求 */
+function onSelectDimension(dimension: GroupDimensionId): void {
+  selectedGroupDimension.value = dimension
 }
 
 onMounted(() => {
@@ -324,6 +342,16 @@ onUnmounted(() => {
 /* 图表面板（折线/分布）：固定高度带宽（含 ChartCard 标题）；半幅 ~600px 两列可读 */
 .overview-panel--chart {
   height: 320px;
+}
+
+/* ---- 组维度卡高度分配（fix2 F5）----
+   320px 固定带宽为名义值：header 换行（自适应头）与计数说明行需要更多高度时，
+   组卡按内容自适应增长（min-height 320 保持名义带宽），图表可读下限 200px
+   优先于固定带宽——否则共享 EchartsLine 的 min-height 200 会撑出 flex 分配区、
+   canvas 覆盖说明行。仅组卡生效；其他图表面板与其余布局不受影响。 */
+.overview-panel--group.overview-panel--chart {
+  height: auto;
+  min-height: 320px;
 }
 
 /* ---- 移动端（≤768px）单列全宽（overview 局部断点）----

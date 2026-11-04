@@ -308,6 +308,25 @@ describe('useOverviewPage', () => {
     expect(page.overviewPartial.value).toBe(false)
   })
 
+  it('组维度透出（Task2）：selected 可写、groupDimension 跟随响应 default 与用户选择', async () => {
+    vi.mocked(fetchClusterOverview).mockResolvedValue({
+      ...overviewFixture,
+      scheduler_type: 'slurm',
+      default_group_dimension: 'slurm_unix_group',
+      group_dimensions: [
+        { id: 'slurm_unix_group', label: 'Unix组', source: 'group_name', items: [{ name: 'physics', count: 1 }], total: 1, covered_count: 1, missing_count: 0, other_count: 0 },
+        { id: 'slurm_account', label: '计费账户', source: 'account', items: [{ name: 'gpupwa', count: 1 }], total: 1, covered_count: 1, missing_count: 0, other_count: 0 },
+      ],
+    })
+    const page = useOverviewPage({ initialCluster: 'c1' })
+    await page.init()
+    await flush()
+    expect(page.groupDimension.value).toBe('slurm_unix_group') // 后端 default
+    page.selectedGroupDimension.value = 'slurm_account'
+    expect(page.groupDimension.value).toBe('slurm_account') // 用户选择生效
+    expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 纯 viewstate：不发新请求
+  })
+
   it('成功后的瞬时轮询失败：旧数据保留，不触发整页错误态', async () => {
     const page = useOverviewPage({ initialCluster: 'c1' })
     await page.init()
@@ -499,6 +518,14 @@ describe('页面装配源级断言', () => {
     expect(source).toMatch(/:title="snapshotError"/)
     expect(source).toMatch(/snapshotError/) // useOverviewPage → 页面透传
     expect(source).toMatch(/overviewPartial/)
+  })
+
+  it('index.vue：组维度 viewstate 与面板 typed emit 接线（Task2）', () => {
+    const source = readSource('../index.vue')
+    expect(source).toMatch(/@select-dimension="onSelectDimension"/) // 面板维度选择 → 页面 viewstate
+    expect(source).toMatch(/groupDimension: groupDimension\.value/) // panelContext 携带生效维度
+    expect(source).toMatch(/hasCluster: clusterName\.value !== ''/) // 未选集群禁用入口
+    expect(source).toMatch(/selectedGroupDimension\.value = dimension/) // 回写可写 viewstate
   })
 
   it('router：/joblens 壳内注册 overview 子路由', () => {

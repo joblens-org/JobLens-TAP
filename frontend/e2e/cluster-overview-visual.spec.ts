@@ -86,7 +86,10 @@ test('V2 desktop：每个面板有可见语义标题；GPU 空数据显示暂无
 
   for (const [id, title] of [
     ['dist_host', '主机分布 Top20'],
-    ['dist_group', '用户组分布 Top20'],
+    // fix1 P3：组分布标题反映新语义。本套件 fixture（overviewFixture 无 group_dimensions
+    // 新键）= 旧后端响应 → 精确断言 legacy 标注形态，不模糊放松；新响应形态
+    // 「组分布 Top20 · 维度（source）」由 e2e/group-dimensions.spec.ts G1 覆盖。
+    ['dist_group', '组分布 Top20（旧版兼容）'],
     ['ts_cpu_by_host', '主机 CPU 用量 (%)'],
     ['ts_mem', '集群内存总用量 (MiB)'],
     ['jobs_table', '运行中作业'],

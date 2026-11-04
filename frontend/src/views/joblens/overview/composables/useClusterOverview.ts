@@ -22,10 +22,11 @@ import {
   fetchClusterTimeseries,
   fetchRunningJobsLive,
 } from '@/api/joblens'
-import type { ClusterOverview, ClusterTimeseries, JobLiveRow } from '@/api/types'
+import type { ClusterOverview, ClusterTimeseries, GroupDimensionId, JobLiveRow } from '@/api/types'
 import { toISOWithTZ } from '@/domain/datetime'
 
 import { HOST_MAX_REFS, planHostParams, type HostParamsPlan } from './hostParams'
+import { effectiveGroupDimension } from '../groupDimensions'
 
 /** 时序窗口档位：窗 ≤24h、interval ∈[60s,1h]，与后端参数约束对齐 */
 export type TimeseriesRange = '1h' | '6h' | '24h'
@@ -145,6 +146,13 @@ export function useClusterOverview(clusterName: Ref<string>) {
   })
   // 当前集群快照是否为部分口径（partial=true：来源部分失败/截断）——页面持续告警直至恢复完整
   const overviewPartial = computed(() => overview.value?.partial === true)
+
+  // ---- 组维度（Task2）：客户端 viewstate，不触发任何新请求 ----
+  // 用户选择只在当前集群生效：切簇即重置（下方 watch），同簇轮询不重置；
+  // 生效维度 = 用户选择（仍在响应维度集合内）否则后端 default_group_dimension，
+  // 旧响应（无新键）恒 null，绝不从 live 截断行推断默认。
+  const selectedGroupDimension = ref<GroupDimensionId | null>(null)
+  const groupDimension = computed<GroupDimensionId | null>(() => effectiveGroupDimension(overview.value, selectedGroupDimension.value))
 
   let started = false
   let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -366,6 +374,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
     tsError.value = null
     hostPlan.value = null
     overviewFresh.value = false // 旧集群取数证据不得跨集群继承（fix1 必修3）
+    selectedGroupDimension.value = null // 维度选择是当前集群的 viewstate，切簇即清理（A→B→A 不残留）
     // 切簇立即推进上下文代次（fix1 必修2）：不等 B 快照完成即作废 A 的在途快照与时序，
     // A→B→A 的 ABA 亦被 epoch 单调性隔离
     lifecycleEpoch++
@@ -385,6 +394,9 @@ export function useClusterOverview(clusterName: Ref<string>) {
     timeseriesRange,
     tsError,
     hostPlan,
+    // 组维度（Task2）：selected 是可写 viewstate（选择器回写），groupDimension 是生效值
+    selectedGroupDimension,
+    groupDimension,
     // 独立透出的快照错误（F4）：overview 失败而 live 成功等场景不被整页 fatal 独占，
     // 页面渲染非致命告警，不静默陈旧
     snapshotError,
