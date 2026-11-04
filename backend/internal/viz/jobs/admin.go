@@ -27,6 +27,10 @@ type AdminJob struct {
 	Slot         string   `json:"slot,omitempty"`
 	HepJobType   string   `json:"hepjob_job_type"`
 	HepRealGroup string   `json:"hepjob_real_group"`
+	// Groups 是调度器组字段原值快照（scheduler_groups）。指针 + omitempty：
+	// 仅有真实调度器来源的作业携带该对象，legacy 构造值不产生 {"scheduler":""}
+	// 噪声；仅供展示与聚合，不参与筛选与作业身份。
+	Groups *scheduler.JobGroupMetadata `json:"scheduler_groups,omitempty"`
 }
 
 type AdminJobFilter = scheduler.AdminJobFilter
@@ -216,5 +220,11 @@ func (s *Service) adminProvider(rc *ResolvedCluster, tags []string, tag string) 
 }
 
 func adminScopedJob(rc *ResolvedCluster, tag string, job scheduler.AdminJob) AdminJob {
-	return AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, StartedAt: job.StartedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot, HepJobType: job.HepJobType, HepRealGroup: job.HepRealGroup}
+	scoped := AdminJob{ClusterName: rc.Name, Tag: tag, ClusterType: rc.Type, JobID: job.JobID, Owner: job.Owner, Status: job.Status, SubmittedAt: job.SubmittedAt, StartedAt: job.StartedAt, Nodes: slices.Clone(job.Nodes), Slot: job.Slot, HepJobType: job.HepJobType, HepRealGroup: job.HepRealGroup}
+	// scheduler_groups 原样透传（typed 值拷贝），不补值不猜调度器。
+	if job.Groups.Scheduler != "" {
+		groups := job.Groups
+		scoped.Groups = &groups
+	}
+	return scoped
 }

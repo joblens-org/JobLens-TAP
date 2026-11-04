@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RealGroup"
+// admin 投影在 legacy 基础上追加 AcctGroup（scheduler_groups 双源需要）。
+const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RealGroup,AcctGroup"
 
 func (p *CondorRestdProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
 	constraint, err := filter.condorConstraint()

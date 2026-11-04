@@ -11,7 +11,8 @@ import (
 )
 
 // Job 调度器作业统一视图。Raw 为 legacy 映射 dict 的完整键集
-// （Condor 对齐 _map_job_classad 13 键，Slurm 对齐 _build_job_dict 12 键）。
+// （Condor 对齐 _map_job_classad 13 键，Slurm 对齐 _build_job_dict 12 键）；
+// 2026-11-04 起另含新增的 scheduler_groups 组元数据键（Task1，不在 legacy 键数内）。
 type Job struct {
 	JobID     string
 	Owner     string
@@ -176,7 +177,8 @@ func mapCondorStatus(jobstatus int64) string {
 }
 
 // mapCondorClassad 将 restd classad（小写字段）映射为 Job，
-// Raw 为 _map_job_classad（htc_restd_jobs.py:92-106）的 13 键 dict：
+// Raw 为 _map_job_classad（htc_restd_jobs.py:92-106）的 13 个 legacy 键 dict
+// （另含新增的 scheduler_groups 组元数据键，非 legacy 键数）：
 //   - JobNodeList 仅 RUNNING 取 remotehost（:79-83）
 //   - jobStartTime 仅 RUNNING/HOLDING 取 jobstartdate（:73-77）
 //   - hold_reason 仅 HOLDING 取 holdreason（:85-88）
@@ -216,6 +218,8 @@ func mapCondorClassad(classad map[string]any, schedd string) Job {
 		"HepJob_RealGroup": strValue(classad["hepjob_realgroup"]),
 		"HepJob_JobType":   hepJobType,
 		"schedd":           schedd,
+		// 调度器组字段原值快照（HepJob_RealGroup / AcctGroup 双源，不逐行 fallback）。
+		"scheduler_groups": CondorJobGroups(classad),
 	}
 	return Job{
 		JobID:     jobID,

@@ -34,6 +34,8 @@
 
 作业响应增加 `hepjob_job_type`、`hepjob_real_group`，未提供时为空字符串；总览的 `job_filter` 回显实际条件。ClassAd 所属组与调度器 `tag` 独立，作业身份、只读下钻和批量采集仍使用原有 tag。运行作业数、样本状态与排名表示筛选范围内的结果。页面点击“查询作业”或按回车提交条件，URL 保存已应用的条件及集群，刷新保留条件。节点详情沿用当前 ClassAd 条件。
 
+作业响应（2026-11-04）另增 `scheduler_groups` 调度器组字段原值快照对象（Condor `{scheduler,condor_real_group?,condor_acct_group?}`，Slurm `{scheduler,slurm_account?,slurm_group_name?,slurm_group_id?}`，键 omitempty、仅有真实调度器来源的作业携带）；只供展示，不参与 `hepjob_*` 筛选与作业身份，详见 [http-api.md](http-api.md) 注。
+
 前端将资源总览和作业检索分为两个视图。带 `hepjob_job_type` 或 `hepjob_real_group` 的链接直接打开作业检索；`view=jobs` / `view=resources` 保留手动选择。来源不完整时先显示可展开摘要；作业表首行呈现身份与观测值，展开查看调度器 tag、提交时间及逐节点采集证据。实验组和类型由调度器过滤；用户、状态、tag 和作业 ID 只筛选已返回结果。作业页的“清空作业条件”保留集群，资源页的“重置筛选”清空页面筛选。资源视图可见时每 30 秒自动刷新；作业检索默认手动刷新，开启后每 60 秒更新一次，页面隐藏时暂停。
 
 预检请求：

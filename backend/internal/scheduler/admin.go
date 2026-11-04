@@ -34,6 +34,9 @@ type AdminJob struct {
 	Slot         string
 	HepJobType   string
 	HepRealGroup string
+	// Groups 是调度器组字段原值快照（scheduler_groups），由两类 admin mapper
+	// 统一填充；仅供展示与聚合，不参与筛选（AdminJobFilter 仍按 HepRealGroup）。
+	Groups JobGroupMetadata
 }
 
 // AdminNode 仅提供调度状态注释，不定义注册中心的节点全集。
@@ -206,6 +209,8 @@ func adminCondorJob(raw map[string]any) (AdminJob, error) {
 	job := AdminJob{JobID: fmt.Sprintf("%d.%d", safeInt(raw["clusterid"]), safeInt(raw["procid"])), Owner: strValue(raw["owner"]), Status: status, SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["jobstartdate"]), Nodes: []string{}}
 	job.HepJobType, _ = raw["hepjob_jobtype"].(string)
 	job.HepRealGroup, _ = raw["hepjob_realgroup"].(string)
+	// 组字段原值快照（RealGroup / AcctGroup 双源）。
+	job.Groups = CondorJobGroups(raw)
 	hosts := strings.FieldsFunc(strValue(raw["remotehost"]), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
 	for _, host := range hosts {
 		slot, node, ok := strings.Cut(host, "@")
@@ -237,7 +242,8 @@ func adminSlurmJob(raw map[string]any) (AdminJob, error) {
 	if err != nil {
 		return AdminJob{}, err
 	}
-	return AdminJob{JobID: idString(raw["job_id"]), Owner: strValue(raw["user_name"]), Status: adminSlurmState(raw["job_state"]), SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["start_time"]), Nodes: nodes}, nil
+	// 组字段原值快照（account / group_name / group_id 三源分立）。
+	return AdminJob{JobID: idString(raw["job_id"]), Owner: strValue(raw["user_name"]), Status: adminSlurmState(raw["job_state"]), SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["start_time"]), Nodes: nodes, Groups: SlurmJobGroups(raw)}, nil
 }
 
 func adminStateWords(value any) []string {

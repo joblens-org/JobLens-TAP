@@ -356,7 +356,7 @@ func (s *Service) allJobs(ctx context.Context, p AllJobsParams, forceRefresh boo
 // Slurm start_time）；未开始/未上报的作业诚实输出空串，不把提交时间冒充
 // 开始时间，也不制造时间。
 func adminJobRow(job AdminJob) map[string]any {
-	return map[string]any{
+	row := map[string]any{
 		"jobId":            job.JobID,
 		"jobType":          job.HepJobType,
 		"jobSubmitTime":    job.SubmittedAt,
@@ -368,6 +368,12 @@ func adminJobRow(job AdminJob) map[string]any {
 		"HepJob_JobType":   job.HepJobType,
 		"_cluster_tag":     job.Tag,
 	}
+	// scheduler_groups 与用户路径 Raw 同键同构（typed 值），聚合与 live 行共用
+	// GroupMetadataFromRow 读取；legacy 构造值不写入该键。
+	if job.Groups != nil && job.Groups.Scheduler != "" {
+		row["scheduler_groups"] = *job.Groups
+	}
+	return row
 }
 
 // QueryJobs 对齐 job_service.query_jobs：取数与缓存编排委托 allJobs helper

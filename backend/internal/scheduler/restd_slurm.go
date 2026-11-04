@@ -128,6 +128,9 @@ func mapSlurmJob(raw map[string]any) Job {
 		"owner":            owner,
 		"HepJob_RealGroup": strValue(raw["account"]),
 		"HepJob_JobType":   jobName,
+		// 调度器组字段原值快照（account / group_name / group_id 三源分立）；
+		// 旧 HepJob_RealGroup=account 兼容映射保持不变。
+		"scheduler_groups": SlurmJobGroups(raw),
 	}
 	return Job{
 		JobID:     jobID,

@@ -44,6 +44,7 @@ import (
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
@@ -337,14 +338,17 @@ const runningJobsLiveLimit = 500
 
 // runningJobsLiveRow 是 running_jobs_live 的响应行：调度器基础字段 + 实时样本
 // 字段（复合键 [cluster_tag, job_id] join；无样本作业 live 字段零值、采样时间为空）。
+// Groups 为 scheduler_groups 原值快照（Spec 新契约）：仅有真实调度器来源的行
+// 携带该对象（指针 + omitempty），legacy 行键缺席；旧 group 字段语义不变。
 type runningJobsLiveRow struct {
-	JobID        string `json:"job_id"`
-	ClusterTag   string `json:"cluster_tag"`
-	Owner        string `json:"owner"`
-	JobType      string `json:"job_type"`
-	Group        string `json:"group"`
-	Host         string `json:"host"`
-	JobStartTime string `json:"job_start_time"`
+	JobID        string                      `json:"job_id"`
+	ClusterTag   string                      `json:"cluster_tag"`
+	Owner        string                      `json:"owner"`
+	JobType      string                      `json:"job_type"`
+	Group        string                      `json:"group"`
+	Groups       *scheduler.JobGroupMetadata `json:"scheduler_groups,omitempty"`
+	Host         string                      `json:"host"`
+	JobStartTime string                      `json:"job_start_time"`
 
 	CPUPercent    float64 `json:"cpu_percent"`
 	MemMB         float64 `json:"mem_mb"`
@@ -503,12 +507,19 @@ func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive) []ru
 		tag := jobRowString(row, "_cluster_tag")
 		jobID := jobRowString(row, "jobId")
 		live := liveByKey[tag+"\x00"+jobID]
+		// scheduler_groups 原值快照：行无 metadata（legacy 构造/未知调度器）
+		// 时键缺席，不从旧 group 字段补值。
+		var groups *scheduler.JobGroupMetadata
+		if meta := scheduler.GroupMetadataFromRow(row); meta.Scheduler != "" {
+			groups = &meta
+		}
 		out = append(out, runningJobsLiveRow{
 			JobID:        jobID,
 			ClusterTag:   tag,
 			Owner:        jobRowString(row, "owner"),
 			JobType:      runningJobsLiveJobType(row),
 			Group:        jobRowString(row, "HepJob_RealGroup"),
+			Groups:       groups,
 			Host:         jobs.ShortHostnameFromNodelist(jobRowString(row, "JobNodeList")),
 			JobStartTime: jobRowString(row, "jobStartTime"),
 

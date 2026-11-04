@@ -12,9 +12,11 @@ import (
 	"net/url"
 )
 
-// Condor RESTD 投影字段清单（对齐 htc_restd_jobs.py:139 / :170 的两个 projection）。
+// Condor RESTD 投影字段清单（对齐 htc_restd_jobs.py:139 / :170 的两个 projection）；
+// 普通投影在 legacy 基础上追加 AcctGroup（scheduler_groups 双源需要，不新增
+// AccountingGroup），存在性校验投影保持最小字段集。
 const (
-	condorUserProjection  = "Owner,ClusterId,ProcId,HepJob_RealGroup,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RequestOS,HoldReason"
+	condorUserProjection  = "Owner,ClusterId,ProcId,HepJob_RealGroup,AcctGroup,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RequestOS,HoldReason"
 	condorExistProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost"
 )
 

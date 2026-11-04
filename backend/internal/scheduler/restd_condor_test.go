@@ -103,7 +103,7 @@ func TestCondorRestdRequestParams(t *testing.T) {
 	if c := gotQuery.Get("constraint"); c != `Owner=="wz\"ycc"` {
 		t.Errorf("constraint=%q", c)
 	}
-	if gotQuery.Get("projection") != "Owner,ClusterId,ProcId,HepJob_RealGroup,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RequestOS,HoldReason" {
+	if gotQuery.Get("projection") != "Owner,ClusterId,ProcId,HepJob_RealGroup,AcctGroup,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RequestOS,HoldReason" {
 		t.Errorf("projection=%q", gotQuery.Get("projection"))
 	}
 }
