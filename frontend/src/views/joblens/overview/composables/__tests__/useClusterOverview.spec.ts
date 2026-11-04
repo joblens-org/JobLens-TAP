@@ -10,10 +10,15 @@ import type { ClusterOverview, ClusterTimeseries, JobLiveRow } from '@/api/types
 import { hasTimezoneSuffix, toISOWithTZ } from '@/domain/datetime'
 
 import {
+  DEFAULT_OVERVIEW_DASHBOARD,
+} from '../defaultOverviewDashboard'
+import {
   TS_PANEL_KEYS,
+  buildTsPanels,
   useClusterOverview,
   type PanelData,
 } from '../useClusterOverview'
+import { planTimeseriesRequests } from '../queryPlanner'
 
 // fixture 键契约与 backend/internal/vizapi jobs_test.go / jobs_ts_test.go 真实序列化同源；
 // metrics 值序列元素 null = 该桶无样本（断线），composable 必须原样透传（禁止 ?? 0）。
@@ -952,6 +957,8 @@ describe('useClusterOverview', () => {
     })
   })
 
+  // ---- Task2 组维度：TS specs/keys 由默认面板定义推导；维度是客户端 viewstate ----
+
   /** Slurm 集群 overview fixture（Task1 wire：三维 + 恒默认 slurm_unix_group） */
   const slurmGroupOverview: ClusterOverview = {
     ...overviewFixture,
@@ -974,6 +981,13 @@ describe('useClusterOverview', () => {
       { id: 'condor_acct_group', label: '计费组', source: 'AcctGroup', items: [{ name: 'BES.physics.default', count: 2 }], total: 2, covered_count: 2, missing_count: 0, other_count: 0 },
     ],
   }
+
+  it('TS 面板键由默认面板定义推导：与 DEFAULT_OVERVIEW_DASHBOARD 的 ts 面板 id 一致（不维护第二份）', () => {
+    const dashboardTsIds = DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels
+      .filter(p => p.type === 'line' || p.type === 'stat' || p.type === 'text')
+      .map(p => p.id)
+    expect([...TS_PANEL_KEYS].sort()).toEqual([...dashboardTsIds].sort())
+  })
 
   it('组维度：默认取后端 default_group_dimension；用户切换为纯 viewstate（不发新请求）', async () => {
     vi.mocked(fetchClusterOverview).mockResolvedValue(slurmGroupOverview)
@@ -1032,4 +1046,41 @@ describe('useClusterOverview', () => {
     expect(composable.groupDimension.value).toBeNull() // 无维度集合可校验，不猜
   })
 
+  it('buildTsPanels：合成同源新指标面板 binding 沿用 cpumem|none，缺 metric 空容器不补 0，null 保留', () => {
+    const dashboardPanels = DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels
+    const cpuPanel = dashboardPanels.find(p => p.id === 'ts_cpu')!
+    const clonedPanels = [...dashboardPanels, { ...cpuPanel, id: 'extra-cpu', metric: { collector: 'cpumem', output: 'new_metric' } }] as typeof dashboardPanels
+    const plan = planTimeseriesRequests(clonedPanels)
+    expect(plan.requests).toHaveLength(4)
+    const extraBinding = plan.bindings.find(b => b.key === 'extra-cpu')
+    expect(extraBinding, '新 binding 存在').toBeDefined()
+    expect(`${extraBinding!.request.collector}|${extraBinding!.request.groupBy}`).toBe('cpumem|none')
+
+    const responses = new Map([
+      ['cpumem|none', { timestamps: ['t0', 't1'], metrics: { cpu_percent: { total: [12.5, null] } } } as ClusterTimeseries],
+    ])
+    const result = buildTsPanels(plan, responses, {}, new Set())
+    // 新 metric 缺数据：空容器（该采集器无此输出），不补 0
+    expect(result['extra-cpu']).toEqual({ timestamp: ['t0', 't1'], value: [] })
+    // 既有 metric：null 契约红线原样保留
+    expect(result['ts_cpu']).toEqual({ timestamp: ['t0', 't1'], value: [12.5, null] })
+    // host 绑定缺响应：空记录兜底
+    expect(result['ts_cpu_by_host']).toEqual({ timestamp: [], value: {} })
+  })
+
+  it('buildTsPanels：失败组合（retainedCombos）保留旧面板，成功组合照常覆盖', () => {
+    const plan = planTimeseriesRequests(DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels)
+    const previous: Record<string, PanelData> = {
+      ts_cpu: { timestamp: ['old'], value: [1] },
+      ts_gpu_util: { timestamp: ['old-gpu'], value: [2] },
+    }
+    const responses = new Map([
+      ['cpumem|none', { timestamps: ['t0'], metrics: { cpu_percent: { total: [5] } } } as ClusterTimeseries],
+    ])
+    const retained = new Set(['gpu|none'])
+    const result = buildTsPanels(plan, responses, previous, retained)
+    expect(result['ts_cpu']).toEqual({ timestamp: ['t0'], value: [5] })
+    expect(result['ts_gpu_util']).toEqual(previous['ts_gpu_util']) // 失败组合旧数据保留
+    expect(result['ts_gpu_util']).toBe(previous['ts_gpu_util'])
+  })
 })

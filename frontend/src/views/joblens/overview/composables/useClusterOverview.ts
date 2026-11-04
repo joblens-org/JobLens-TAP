@@ -9,7 +9,9 @@
  * - 时序 null 契约红线：metrics 值序列元素 null = 该桶无样本（断线），
  *   转换只做键选取、原样透传，禁止 ?? 0 之类的补零。
  * - 六个 ts 面板共享四个请求：ts_cpu/ts_mem 共用 cpumem|none、
- *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none。
+ *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none
+ *   （Task2 接缝：面板键/组合/metric 绑定由 DEFAULT_OVERVIEW_DASHBOARD 经
+ *   queryPlanner.planTimeseriesRequests 推导，本文件不再手工维护第二份列表）。
  * - liveLoaded：首次 running_jobs_live 成功即置 true 且不回退，消解 live 空数组的
  *   "未加载/真无作业"二义，是 jobs 面板骨架判定（isOverviewPanelPending）的依据。
  * - 任一 ts 组合失败：tsError 记「时序加载失败（N/M 组合）」供页面渲染警告条（非致命，
@@ -25,7 +27,9 @@ import {
 import type { ClusterOverview, ClusterTimeseries, GroupDimensionId, JobLiveRow } from '@/api/types'
 import { toISOWithTZ } from '@/domain/datetime'
 
+import { DEFAULT_OVERVIEW_DASHBOARD } from './defaultOverviewDashboard'
 import { HOST_MAX_REFS, planHostParams, type HostParamsPlan } from './hostParams'
+import { planTimeseriesRequests, type TsQueryPlan } from './queryPlanner'
 import { effectiveGroupDimension } from '../groupDimensions'
 
 /** 时序窗口档位：窗 ≤24h、interval ∈[60s,1h]，与后端参数约束对齐 */
@@ -37,17 +41,15 @@ export interface PanelData {
   value: (number | null)[] | Record<string, (number | null)[]>
 }
 
-/** 六个 ts 面板键（与 DEFAULT_OVERVIEW_DASHBOARD 的 ts 面板 id 一致） */
-export const TS_PANEL_KEYS = [
-  'ts_cpu',
-  'ts_mem',
-  'ts_conn',
-  'ts_cpu_by_host',
-  'ts_gpu_util',
-  'ts_gpu_mem',
-] as const
+/**
+ * 时序查询规划：由默认面板定义推导（Task2 接缝），不再手工维护第二份
+ * TS 面板键/spec 列表——新增同源指标面板只改 DEFAULT_OVERVIEW_DASHBOARD，
+ * 请求去重与 metric 绑定随之更新。
+ */
+const OVERVIEW_TS_PLAN: TsQueryPlan = planTimeseriesRequests(DEFAULT_OVERVIEW_DASHBOARD.tabs[0]?.panels ?? [])
 
-export type TsPanelKey = (typeof TS_PANEL_KEYS)[number]
+/** ts 面板键（= DEFAULT_OVERVIEW_DASHBOARD 的 line/stat/text 面板 id） */
+export const TS_PANEL_KEYS: readonly string[] = OVERVIEW_TS_PLAN.bindings.map((b) => b.key)
 
 /** 轮询节奏 30s（单定时器）；时序每 TS_POLL_TICKS 拍刷新一次（30s×2=60s，F3） */
 const POLL_INTERVAL_MS = 30_000
@@ -59,30 +61,6 @@ const RANGE_WINDOWS: Record<TimeseriesRange, { windowMs: number; interval: strin
   '6h': { windowMs: 21_600_000, interval: '5m', intervalMs: 300_000 },
   '24h': { windowMs: 86_400_000, interval: '15m', intervalMs: 900_000 },
 }
-
-/** ts 面板 → (collector, group_by, metric) 数据源定义（与 brief 六键一致） */
-interface TsPanelSpec {
-  key: TsPanelKey
-  collector: 'cpumem' | 'net' | 'gpu'
-  groupBy: 'none' | 'host'
-  metric: string
-}
-
-const TS_PANEL_SPECS: readonly TsPanelSpec[] = [
-  { key: 'ts_cpu', collector: 'cpumem', groupBy: 'none', metric: 'cpu_percent' },
-  { key: 'ts_mem', collector: 'cpumem', groupBy: 'none', metric: 'mem_mb' },
-  { key: 'ts_conn', collector: 'net', groupBy: 'none', metric: 'connections' },
-  { key: 'ts_cpu_by_host', collector: 'cpumem', groupBy: 'host', metric: 'cpu_percent' },
-  { key: 'ts_gpu_util', collector: 'gpu', groupBy: 'none', metric: 'gpu_util' },
-  { key: 'ts_gpu_mem', collector: 'gpu', groupBy: 'none', metric: 'mem_mb' },
-]
-
-/** 去重后的时序请求组合（六面板共享四请求） */
-const TS_REQUEST_COMBOS: ReadonlyArray<Pick<TsPanelSpec, 'collector' | 'groupBy'>> =
-  [...new Set(TS_PANEL_SPECS.map(spec => `${spec.collector}|${spec.groupBy}`))].map(key => {
-    const [collector, groupBy] = key.split('|') as ['cpumem' | 'net' | 'gpu', 'none' | 'host']
-    return { collector, groupBy }
-  })
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
@@ -98,29 +76,31 @@ function timeseriesWindow(range: TimeseriesRange): { from: string; to: string } 
   }
 }
 
-/** 时序响应 → 六面板形状：只做键选取与缺失兜底（空序列/空记录），null 元素原样保留。
+/** 时序响应 → ts 面板形状：只做键选取与缺失兜底（空序列/空记录），null 元素原样保留。
+ * 按 plan.bindings 逐面板取数（同组合共享响应、按绑定 metric 取序列）。
  * retainedCombos（请求失败或规划不支持）在存在旧面板时保留旧数据：告警/降级提示可见，
- * 面板不静默清空。 */
-function buildTsPanels(
+ * 面板不静默清空。导出供 planner 接缝测试（合成面板 binding / null 不补 0）。 */
+export function buildTsPanels(
+  plan: TsQueryPlan,
   responses: Map<string, ClusterTimeseries>,
   previous: Record<string, PanelData>,
   retainedCombos: ReadonlySet<string>,
 ): Record<string, PanelData> {
   const panels: Record<string, PanelData> = {}
-  for (const spec of TS_PANEL_SPECS) {
-    const comboKey = `${spec.collector}|${spec.groupBy}`
-    const fallback = previous[spec.key]
+  for (const binding of plan.bindings) {
+    const comboKey = `${binding.request.collector}|${binding.request.groupBy}`
+    const fallback = previous[binding.key]
     if (retainedCombos.has(comboKey) && fallback !== undefined) {
-      panels[spec.key] = fallback
+      panels[binding.key] = fallback
       continue
     }
     const ts = responses.get(comboKey)
-    const series = ts?.metrics[spec.metric]
-    panels[spec.key] = {
+    const series = ts?.metrics[binding.metric]
+    panels[binding.key] = {
       timestamp: ts?.timestamps ?? [],
       // host 模式整条记录透传（键为主机名）；none 模式取 total 序列。
       // 缺失 metric 是"该采集器无数据"，兜底为空容器而非补零。
-      value: spec.groupBy === 'host' ? (series ?? {}) : (series?.total ?? []),
+      value: binding.request.groupBy === 'host' ? (series ?? {}) : (series?.total ?? []),
     }
   }
   return panels
@@ -237,7 +217,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
     const plan = planHostParams(windowMs, intervalMs, hostRefEstimate())
     hostPlan.value = plan
     try {
-      const activeCombos = TS_REQUEST_COMBOS.filter(combo =>
+      const activeCombos = OVERVIEW_TS_PLAN.requests.filter(combo =>
         !(combo.groupBy === 'host' && plan.unsupported))
       const settled = await Promise.allSettled(
         activeCombos.map(({ collector, groupBy }) =>
@@ -269,7 +249,7 @@ export function useClusterOverview(clusterName: Ref<string>) {
       tsError.value = failedCombos.size === 0
         ? null
         : `时序加载失败（${failedCombos.size}/${activeCombos.length} 组合）`
-      tsPanels.value = buildTsPanels(responses, tsPanels.value, retainedCombos)
+      tsPanels.value = buildTsPanels(OVERVIEW_TS_PLAN, responses, tsPanels.value, retainedCombos)
       tsLoading.value = false
       return true
     } finally {
