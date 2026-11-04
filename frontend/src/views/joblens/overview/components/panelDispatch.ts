@@ -70,3 +70,35 @@ export function isOverviewPanelPending(
   if (panel.type === 'jobs') return loading && !context.liveLoaded
   return false
 }
+
+/** ts 序列是否存在至少一个非 null 样本（null 桶是断线，不是空面板） */
+function hasSeriesSamples(value: PanelData['value']): boolean {
+  if (Array.isArray(value)) return value.some(item => item !== null)
+  return Object.values(value).some(series => series.some(item => item !== null))
+}
+
+/**
+ * 面板数据域是否"真实无样本"（非 loading 的 empty 语义）：宿主据此渲染语义空态
+ * （'暂无数据'），不把空数据交给图表渲染成 0..1 假空坐标（GPU 无采集数据的合法空）。
+ * - ts：数据缺失 / 空时间轴 / 所有序列全 null → 空；
+ * - distribution/jobtype：分布缺失或空数组 → 空；
+ * - jobs：不走面板级空态（表格自带"暂无运行中作业"文案，列头仍可见）。
+ * loading 未到位的"未加载"语义由 isOverviewPanelPending 承载，本函数不做 loading 判断。
+ */
+export function isOverviewPanelEmpty(
+  panel: PanelConfig,
+  context: OverviewDataContext,
+): boolean {
+  if (TS_PANEL_TYPES.has(panel.type)) {
+    const data = context.ts[panel.id]
+    if (data === undefined) return true
+    return data.timestamp.length === 0 || !hasSeriesSamples(data.value)
+  }
+  if (panel.type === 'distribution' || panel.type === 'jobtype') {
+    const output = panel.metric.output
+    if (!DISTRIBUTION_OUTPUT_KEYS.has(output)) return true
+    const data = context.overview?.[output as keyof Pick<ClusterOverview, 'by_job_type' | 'by_host' | 'by_group'>]
+    return (data?.length ?? 0) === 0
+  }
+  return false
+}

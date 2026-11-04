@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { formatDurationSince, formatServerTimeLocal, hasTimezoneSuffix, normalizeTs, parseServerTime, toISOWithTZ, withTimezone } from '@/domain/datetime'
+import { formatDurationSince, formatServerTimeLocal, formatShortAxisTime, hasTimezoneSuffix, normalizeTs, parseServerTime, toISOWithTZ, withTimezone } from '@/domain/datetime'
 
 afterEach(() => vi.useRealTimers())
 
@@ -124,5 +124,36 @@ describe('formatServerTimeLocal', () => {
 
     expect(formatServerTimeLocal('2026-09-11 13:00:00')).toBe(expected)
     expect(formatServerTimeLocal('2026-09-11 13:00:00')).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+  })
+})
+
+describe('formatShortAxisTime（task-5：时序 x 轴短本地标签，≤14 字符无 T）', () => {
+  it('非本地零点 → HH:mm，且与 Date 本地字段一致（解析→格式化接线）', () => {
+    const label = formatShortAxisTime('2026-11-04T00:05:00Z')
+    expect(label).not.toContain('T')
+    expect(label.length).toBeLessThanOrEqual(14)
+    const d = new Date('2026-11-04T00:05:00Z')
+    if (d.getHours() === 0 && d.getMinutes() === 0) {
+      expect(label).toMatch(/^\d{2}-\d{2} 00:00$/)
+    } else {
+      const pad = (n: number) => String(n).padStart(2, '0')
+      expect(label).toBe(`${pad(d.getHours())}:${pad(d.getMinutes())}`)
+    }
+  })
+
+  it('本地零点标签带日期上下文 → MM-DD HH:mm（跨日窗口可读）', () => {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    const label = formatShortAxisTime(toISOWithTZ(d))
+    expect(label).toMatch(/^\d{2}-\d{2} 00:00$/)
+    expect(label.length).toBeLessThanOrEqual(14)
+  })
+
+  it('带时区偏移的后端时间戳按本地渲染；无法解析原样返回', () => {
+    expect(formatShortAxisTime('not-a-time')).toBe('not-a-time')
+    expect(formatShortAxisTime('')).toBe('')
+    const label = formatShortAxisTime('2026-11-04T12:34:00+08:00')
+    expect(label).not.toContain('T')
+    expect(label.length).toBeLessThanOrEqual(14)
   })
 })

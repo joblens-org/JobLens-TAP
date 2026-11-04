@@ -31,6 +31,14 @@ function orDash(value: string | undefined): string {
   return value && value.trim() !== '' ? value : EMPTY_CELL
 }
 
+/**
+ * Mem 列显式 MiB 文案：原始数值已是 MiB（mem_mb 契约），无二次换算；
+ * 最多 2 位小数、整数不强补 .00（0 → '0 MiB'、1024 → '1024 MiB'、612.5 → '612.5 MiB'）。
+ */
+export function formatMiB(value: number): string {
+  return `${Math.round(value * 100) / 100} MiB`
+}
+
 /** 族有效性单元格：采样时间非空才格式化取值，否则 '—' */
 function familyCell(sampleTime: string, format: () => string): string {
   return sampleTime.trim() !== '' ? format() : EMPTY_CELL
@@ -51,7 +59,7 @@ export function buildJobsTableRows(rows: JobLiveRow[], now: Date): JobsTableRowV
     host: orDash(row.host),
     startTime: row.job_start_time ? formatServerTimeLocal(row.job_start_time) : EMPTY_CELL,
     cpu: familyCell(row.cpu_sample_time, () => `${row.cpu_percent}%`),
-    mem: familyCell(row.cpu_sample_time, () => `${row.mem_mb} MiB`),
+    mem: familyCell(row.cpu_sample_time, () => formatMiB(row.mem_mb)),
     connections: familyCell(row.net_sample_time, () => String(row.connections)),
     duration: formatDurationSince(row.job_start_time, now),
   }))

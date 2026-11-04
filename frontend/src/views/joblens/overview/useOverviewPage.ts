@@ -12,7 +12,7 @@
  *   firstLoadFailed=true，页面渲染错误态 + 重试，不放行 jobs 面板的「暂无运行中作业」
  *   假空态（panelDispatch 的 pending 分支只覆盖 loading 期间，首拉失败残窗归页面层）。
  */
-import { computed, nextTick, onScopeDispose, ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 
 import { getClusters } from '@/api/jobs'
 import type { ClusterInfo } from '@/api/types'
@@ -54,6 +54,13 @@ export interface OverviewPageOptions {
   loadClusters?: () => Promise<unknown>
   /** cluster 变更的 URL 同步出口（页面用 router.replace 实现；测试注入 spy） */
   syncCluster?: (cluster: string) => void
+  /**
+   * route.query.cluster 回读源（页面传入 getter，须读响应式状态如 computed ref）。
+   * task-5：同页 query 变化（pushState/popstate、浏览器前进/后退）数据跟随当前
+   * query——与"selectCluster 回写 URL"对称的只读入口，命中同值时静默跳过（一致性
+   * 守卫，防 replace 自激重复拉取）。缺省不启用（node 单测无路由）。
+   */
+  routeCluster?: () => string
 }
 
 export function useOverviewPage(options: OverviewPageOptions = {}) {
@@ -109,6 +116,23 @@ export function useOverviewPage(options: OverviewPageOptions = {}) {
   function selectCluster(name: string): void {
     clusterName.value = name
     syncCluster?.(name)
+  }
+
+  /**
+   * route query 回读入口（task-5）：URL 已是事实来源，只更新数据源集群、不回写 URL
+   * （与 selectCluster 的唯一回写出口对称）。同值守卫是 selectCluster 回写的自激防护：
+   * router.replace 落地触发 query 变化时 clusterName 已是新值，静默跳过不重复拉取。
+   */
+  function applyClusterFromRoute(name: string): void {
+    if (!name || name === clusterName.value) return
+    clusterName.value = name
+  }
+
+  // query-only 导航 / popstate（浏览器前进后退）：数据跟随当前 query（task-5 A02 语义纠正）
+  if (options.routeCluster) {
+    watch(options.routeCluster, (next) => {
+      applyClusterFromRoute(next)
+    })
   }
 
   /** 页面初始化：拉集群列表 → URL 无集群时默认选第一个（回写 URL）→ 有集群即启动轮询。

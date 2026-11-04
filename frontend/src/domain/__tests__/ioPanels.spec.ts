@@ -33,6 +33,10 @@ describe('IO 面板量纲隔离', () => {
     expect(metricUnitSuffix('bytes', 2)).toBe('MiB')
     expect(metricUnitSuffix('bytes_per_sec', 2)).toBe('MiB/s')
     expect(metricUnitSuffix('ops_per_sec', 2)).toBe('ops/s')
+    // task-5：显式 MiB 单位（overview ts_mem/ts_gpu_mem 原始数值已是 MiB）
+    // 后缀恒为 MiB，不做 1024 幂缩放（power 参数对显式单位无效）
+    expect(metricUnitSuffix('MiB')).toBe('MiB')
+    expect(metricUnitSuffix('MiB', 3)).toBe('MiB')
   })
   it('同一数据输出提供文件、速率、总量和 IOPS 四种独立视图', () => {
     expect(ioPanelPresets.map(p => [p.view, p.type, p.unit])).toEqual([

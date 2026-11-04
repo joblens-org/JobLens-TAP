@@ -1,7 +1,7 @@
 import type { CollectorOutput, PanelConfig } from '@/api/types'
 
 export type IoView = 'files' | 'speed' | 'totals' | 'iops'
-export type MetricUnit = CollectorOutput['unit'] | 'ops_per_sec'
+export type MetricUnit = CollectorOutput['unit'] | 'ops_per_sec' | 'MiB'
 
 interface IoPreset {
   readonly view: IoView
@@ -92,5 +92,7 @@ export function metricUnitSuffix(unit: MetricUnit, power = 0): string {
     case 'ops_per_sec': return 'ops/s'
     case 'count': return 'count'
     case 'percent': return '%'
+    // 显式 MiB：数据原始数值已是 MiB（overview mem_mb 契约），恒定后缀不做 1024 幂缩放
+    case 'MiB': return 'MiB'
   }
 }

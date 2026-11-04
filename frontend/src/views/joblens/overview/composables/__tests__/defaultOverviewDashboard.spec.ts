@@ -48,7 +48,7 @@ describe('DEFAULT_OVERVIEW_DASHBOARD', () => {
     }
   })
 
-  it('grid 布局合理：不越 12 列、两两不重叠、无负坐标', () => {
+  it('grid 布局合理：不越 12 列、同行面板 x 区间不交叠、无负坐标（task-5：y 为行元数据）', () => {
     const panels = DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels
     for (const p of panels) {
       expect(p.grid.w).toBeLessThanOrEqual(12)
@@ -56,12 +56,15 @@ describe('DEFAULT_OVERVIEW_DASHBOARD', () => {
       expect(p.grid.y).toBeGreaterThanOrEqual(0)
       expect(p.grid.h).toBeGreaterThan(0)
     }
+    // overview 只读网格按 w 做 grid-column span、按 y 分行渲染：同一行的面板
+    // x 区间不得交叠（覆盖半幅左右配对），不同行允许 y 相同与否不再构成约束
     for (let i = 0; i < panels.length; i++) {
       for (let j = i + 1; j < panels.length; j++) {
         const a = panels[i].grid
         const b = panels[j].grid
-        const overlaps = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-        expect(overlaps, `${panels[i].id} 与 ${panels[j].id} 重叠`).toBe(false)
+        if (a.y !== b.y) continue
+        const overlapsX = a.x < b.x + b.w && b.x < a.x + a.w
+        expect(overlapsX, `同一行中 ${panels[i].id} 与 ${panels[j].id} 的 x 区间交叠`).toBe(false)
       }
     }
   })
@@ -70,5 +73,43 @@ describe('DEFAULT_OVERVIEW_DASHBOARD', () => {
     for (const panel of DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels) {
       expect(panel.title.trim().length).toBeGreaterThan(0)
     }
+  })
+
+  it('布局行为化（task-5）：通栏面板 w=12、时序/分布两两同行 w=6、数组顺序即阅读顺序', () => {
+    const panels = DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels
+    const byId = (id: string) => panels.find(p => p.id === id)!
+
+    // 通栏：jobtype 卡与作业表占满 12 列（mobile 单列 / desktop 全宽）
+    for (const id of ['jobtype', 'jobs_table']) {
+      expect(byId(id).grid.w, `${id} 通栏 w=12`).toBe(12)
+    }
+
+    // 两列配对：dist/ts 面板左右各占半幅（w=6）且同行（y 相同）——桌面 1280 两列保持
+    const pairs: Array<[string, string]> = [
+      ['dist_host', 'dist_group'],
+      ['ts_cpu', 'ts_mem'],
+      ['ts_conn', 'ts_cpu_by_host'],
+      ['ts_gpu_util', 'ts_gpu_mem'],
+    ]
+    for (const [left, right] of pairs) {
+      expect(byId(left).grid.w, `${left} 半幅 w=6`).toBe(6)
+      expect(byId(right).grid.w, `${right} 半幅 w=6`).toBe(6)
+      expect(byId(left).grid.y, `${left}/${right} 同行`).toBe(byId(right).grid.y)
+    }
+
+    // 数组顺序 = DOM 渲染顺序 = mobile 单列堆叠的阅读顺序（先汇总卡，再分布，再时序，最后表格）
+    expect(panels.map(p => p.id)).toEqual([
+      'jobtype',
+      'dist_host', 'dist_group',
+      'ts_cpu', 'ts_mem',
+      'ts_conn', 'ts_cpu_by_host',
+      'ts_gpu_util', 'ts_gpu_mem',
+      'jobs_table',
+    ])
+  })
+
+  it('紧凑语义（task-5）：作业表排在最后，其后无面板（消除页尾固定预留空白的行为前提）', () => {
+    const panels = DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels
+    expect(panels[panels.length - 1].id).toBe('jobs_table')
   })
 })

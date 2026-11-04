@@ -1,11 +1,12 @@
 <template>
   <!--
-    JobsTablePanel - 运行中作业实时表（方案 v4.1 Task 8）
+    JobsTablePanel - 运行中作业实时表（方案 v4.1 Task 8；task-5 有界滚动）
     rows 为 running_jobs_live 行数组；列值族有效性（采样时间缺失 → '—'，
-    实测 0 → 0）在 jobsTableRows.ts 纯函数中落地；无监视操作列。
-    row-key 用 jobKey 复合键 (cluster_tag, job_id)，双 tag 同 jobid 不冲突。
+    实测 0 → 0）在 jobsTableRows.ts 纯函数中落地（Mem 列显式 MiB，最多 2 位小数）；
+    无监视操作列。row-key 用 jobKey 复合键 (cluster_tag, job_id)，双 tag 同 jobid
+    不冲突。max-height=500：多行表内部纵向有界滚动，少行时高度自适应内容。
   -->
-  <el-table :data="rowModels" row-key="key" size="small" empty-text="暂无运行中作业">
+  <el-table :data="rowModels" row-key="key" size="small" :max-height="500" empty-text="暂无运行中作业">
     <el-table-column prop="jobId" label="Job ID" min-width="110" show-overflow-tooltip />
     <el-table-column prop="owner" label="Owner" min-width="90" show-overflow-tooltip />
     <el-table-column prop="jobType" label="Type" min-width="100" show-overflow-tooltip />

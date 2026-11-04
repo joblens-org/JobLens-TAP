@@ -4,6 +4,7 @@ import type { ClusterOverview, JobLiveRow, PanelConfig } from '@/api/joblens'
 import { DEFAULT_OVERVIEW_DASHBOARD } from '../../composables/defaultOverviewDashboard'
 import {
   OVERVIEW_PANEL_TYPES,
+  isOverviewPanelEmpty,
   isOverviewPanelPending,
   resolveOverviewPanelProps,
   type OverviewDataContext,
@@ -150,5 +151,40 @@ describe('isOverviewPanelPending（loading 且数据域未到位 → 骨架）',
     // 首屏/首拉失败后：loading=true 且从未成功拉过 live，空数组是"未加载"而非"无作业"
     const unloaded: OverviewDataContext = { overview: null, live: [], liveLoaded: false, ts: {} }
     expect(isOverviewPanelPending(makePanel('jobs'), unloaded, true)).toBe(true)
+  })
+})
+
+describe('isOverviewPanelEmpty（非 loading 的真实无样本 → 语义空态，不渲染假空图）', () => {
+  it('ts 面板：数据缺失/空时间轴/全 null 序列 → 空；有样本 → 非空', () => {
+    const line = makePanel('line')
+    expect(isOverviewPanelEmpty(line, { ...baseContext, ts: {} })).toBe(true)
+    expect(isOverviewPanelEmpty(line, { ...baseContext, ts: { ts_cpu: { timestamp: [], value: [] } } })).toBe(true)
+    expect(isOverviewPanelEmpty(line, { ...baseContext, ts: { ts_cpu: { timestamp: ['t0'], value: [null] } } })).toBe(true)
+    expect(isOverviewPanelEmpty(line, baseContext)).toBe(false)
+  })
+
+  it('ts host 模式：空记录/全 null 序列 → 空；任一主机有样本 → 非空', () => {
+    const hostPanel = makePanel('line', { id: 'ts_cpu_by_host' })
+    expect(isOverviewPanelEmpty(hostPanel, { ...baseContext, ts: { ts_cpu_by_host: { timestamp: ['t0'], value: {} } } })).toBe(true)
+    expect(isOverviewPanelEmpty(hostPanel, { ...baseContext, ts: { ts_cpu_by_host: { timestamp: ['t0'], value: { n1: [null] } } } })).toBe(true)
+    expect(isOverviewPanelEmpty(hostPanel, { ...baseContext, ts: { ts_cpu_by_host: { timestamp: ['t0'], value: { n1: [null], n2: [3] } } } })).toBe(false)
+  })
+
+  it('GPU 合法空数据（响应无该指标序列）→ 空，不渲染 0..1 假空坐标', () => {
+    const gpu = makePanel('line', { id: 'ts_gpu_util' })
+    expect(isOverviewPanelEmpty(gpu, { ...baseContext, ts: { ts_gpu_util: { timestamp: ['t0', 't1'], value: [] } } })).toBe(true)
+  })
+
+  it('distribution/jobtype：数据缺失或空数组 → 空；有分布数据 → 非空', () => {
+    expect(isOverviewPanelEmpty(makePanel('distribution'), baseContext)).toBe(false)
+    const jobtype = makePanel('jobtype', { metric: { collector: 'overview', output: 'by_job_type' } })
+    expect(isOverviewPanelEmpty(jobtype, baseContext)).toBe(false)
+    const emptyDistribution = { ...baseContext, overview: { ...overviewFixture, by_host: [] } }
+    expect(isOverviewPanelEmpty(makePanel('distribution'), emptyDistribution)).toBe(true)
+    expect(isOverviewPanelEmpty(makePanel('distribution'), { ...baseContext, overview: null })).toBe(true)
+  })
+
+  it('jobs：空数组是表格自身空态（暂无运行中作业文案），不走面板级空态', () => {
+    expect(isOverviewPanelEmpty(makePanel('jobs'), { ...baseContext, live: [] })).toBe(false)
   })
 })

@@ -12,6 +12,7 @@ import { getClusters } from '@/api/jobs'
 import type { ClusterInfo, ClusterOverview, ClusterTimeseries, JobLiveRow } from '@/api/types'
 
 import { normalizeClusters, useOverviewPage } from '../useOverviewPage'
+import { ref } from 'vue'
 
 // node env、无 @vue/test-utils、无 vite vue 插件：.vue 组件无法被加载（Task 8 已核实的
 // 全仓测试约束）。页面测试分两层：
@@ -168,6 +169,53 @@ describe('useOverviewPage', () => {
     expect(fetchClusterOverview).toHaveBeenLastCalledWith('c3')
     expect(fetchRunningJobsLive).toHaveBeenLastCalledWith('c3')
     expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // cluster 变更重拉时序
+  })
+
+  it('route query 回读（task-5）：同页 query 变化数据跟随当前 query，且不回写 URL', async () => {
+    const syncCluster = vi.fn()
+    const queryCluster = ref('c1')
+    const page = useOverviewPage({ initialCluster: 'c1', routeCluster: () => queryCluster.value, syncCluster })
+    await page.init()
+    await flush()
+    const overviewCallsAfterInit = vi.mocked(fetchClusterOverview).mock.calls.length
+    expect(overviewCallsAfterInit).toBe(1)
+
+    // 模拟 pushState+popstate / 浏览器前进后退：query 变为 c2
+    queryCluster.value = 'c2'
+    await flush()
+    await flush()
+
+    expect(page.clusterName.value).toBe('c2')
+    expect(syncCluster).not.toHaveBeenCalled() // URL 已是事实来源，回读入口不回写
+    expect(vi.mocked(fetchClusterOverview)).toHaveBeenLastCalledWith('c2')
+    expect(vi.mocked(fetchRunningJobsLive)).toHaveBeenLastCalledWith('c2')
+  })
+
+  it('route query 回读一致性守卫（task-5）：selectCluster 回写引发的同值 query 变化不重复拉取（防 replace 自激）', async () => {
+    const syncCluster = vi.fn()
+    const queryCluster = ref('c1')
+    const page = useOverviewPage({ initialCluster: 'c1', routeCluster: () => queryCluster.value, syncCluster })
+    await page.init()
+    await flush()
+    expect(vi.mocked(fetchClusterOverview)).toHaveBeenCalledTimes(1)
+
+    // 下拉选择 c3：回写 URL（单次拉取）；router.replace 落地后 query 变为 c3（同值守卫命中）
+    page.selectCluster('c3')
+    await flush()
+    expect(syncCluster).toHaveBeenCalledWith('c3')
+    expect(vi.mocked(fetchClusterOverview)).toHaveBeenCalledTimes(2)
+    queryCluster.value = 'c3'
+    await flush()
+    await flush()
+    expect(vi.mocked(fetchClusterOverview)).toHaveBeenCalledTimes(2) // 自激防护：无第二波请求
+
+    // 浏览器后退回 c1：数据跟随 query 回切并真实请求 c1
+    queryCluster.value = 'c1'
+    await flush()
+    await flush()
+    expect(page.clusterName.value).toBe('c1')
+    expect(syncCluster).toHaveBeenCalledTimes(1) // 回读路径不回写
+    expect(vi.mocked(fetchClusterOverview)).toHaveBeenLastCalledWith('c1')
   })
 
   it('轮询启停接线：init 启动；dispose 永久停（retry 不复活已卸载实例）', async () => {
@@ -396,23 +444,27 @@ describe('页面装配源级断言', () => {
     return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')
   }
 
-  it('index.vue：GridStackPanel 只读布局 + OverviewPanelHost 分发 + JobStatsCards 装配', () => {
+  it('index.vue：overview 局部只读 CSS 网格布局 + OverviewPanelHost 分发 + JobStatsCards 装配', () => {
     const source = readSource('../index.vue')
-    expect(source).toContain("import GridStackPanel from '@/components/GridStackPanel.vue'")
     expect(source).toContain("import OverviewPanelHost from './components/OverviewPanelHost.vue'")
     expect(source).toContain("import JobStatsCards from '@/views/joblens/joblist/components/JobStatsCards.vue'")
     expect(source).toContain('DEFAULT_OVERVIEW_DASHBOARD')
-    expect(source).toContain(':editable="false"') // 只读看板（拖拽编辑属后置清单）
-    expect(source).toContain('#[`panel-${panel.id}`]') // GridStackPanel 具名插槽分发
+    // task-5：overview 局部只读网格（不再复用全站 GridStack 显示；panelconfig 仍驱动跨度与顺序）
+    expect(source).toContain('overview-grid')
+    expect(source).toMatch(/data-panel-id="panel\.id"/) // 语义稳定标记：验收定位不依赖布局库
+    expect(source).toMatch(/gs-id="panel\.id"/) // controller-visual 选择子兼容
+    expect(source).toMatch(/gridColumn: `span \$\{panel\.grid\.w\}`/) // 跨度来自 panel.grid.w
+    expect(source).toMatch(/@media \(max-width: 768px\)/) // ≤768 单列全宽（overview 局部断点）
     expect(source).toContain(':data="panelContext"')
     expect(source).toContain(':loading="loading"')
     expect(source).toMatch(/:stats="overview\.stats"/)
   })
 
-  it('index.vue：URL ?cluster= 同步、首拉失败兜底与轮询接线', () => {
+  it('index.vue：URL ?cluster= 同步、query 回读、首拉失败兜底与轮询接线', () => {
     const source = readSource('../index.vue')
     expect(source).toContain("import { useOverviewPage } from './useOverviewPage'")
     expect(source).toMatch(/route\.query\.cluster/) // 初始值来自 URL
+    expect(source).toMatch(/routeCluster/) // task-5：query 回读源（同页 query 变化数据跟随）
     expect(source).toMatch(/router\.replace\(\{ query: \{ \.\.\.route\.query, cluster \}\s*\}\)/) // 同步出口
     expect(source).toMatch(/firstLoadFailed/) // 整页错误态分支
     expect(source).toMatch(/clustersReady && panels\.length > 0 && clusterName/) // init 前不渲染面板，防 init 前空态闪现

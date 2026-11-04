@@ -17,6 +17,7 @@ import type { EChartsOption } from 'echarts'
 import EchartsLine from '@/components/EchartsLine.vue'
 import { CHART_DEFAULT_COLORS } from '@/utils/constants'
 import { maxLog1024, formatChartTooltipValue } from '@/utils/format'
+import { formatServerTimeLocal, formatShortAxisTime } from '@/domain/datetime'
 import type { PanelConfig } from '@/api/joblens'
 import { ioSeriesKeys, metricUnitSuffix, resolveIoView, type MetricUnit } from '@/domain/ioPanels'
 import { scaleNullable } from '@/domain/detailProjection'
@@ -62,7 +63,8 @@ function resolveUnit(panel: PanelConfig): PanelUnit {
   const ioView = resolveIoView(panel)
   if (ioView) return ioView.unit
   const opt = panel.options?.unit
-  if (opt === 'percent' || opt === 'bytes' || opt === 'bytes_per_sec' || opt === 'count' || opt === 'ops_per_sec') {
+  // 'MiB'：overview mem_mb 契约——原始数值已是 MiB，后缀恒 MiB、不做 1024 幂缩放
+  if (opt === 'percent' || opt === 'bytes' || opt === 'bytes_per_sec' || opt === 'count' || opt === 'ops_per_sec' || opt === 'MiB') {
     return opt
   }
   const output = panel.metric?.output
@@ -205,15 +207,25 @@ const chartOption = computed<EChartsOption>(() => {
   return {
     color: CHART_DEFAULT_COLORS,
     ...linePanelLayout(legendData),
-    xAxis: { type: 'category', data: xData, axisLabel: { hideOverlap: true, interval: Math.max(0, Math.ceil(xData.length / 6) - 1) } },
+    // x 轴 category 值仍是原始 timestamp（数据/时区不改），仅标签渲染为短本地时间
+    xAxis: {
+      type: 'category',
+      data: xData,
+      axisLabel: {
+        hideOverlap: true,
+        interval: Math.max(0, Math.ceil(xData.length / 6) - 1),
+        formatter: (value: string) => formatShortAxisTime(value),
+      },
+    },
     yAxis: buildYAxis(suffix, hasNegativeSeries),
     tooltip: {
       trigger: 'axis',
       formatter: (params: unknown) => {
         const arr = Array.isArray(params) ? params : [params]
         const first = arr[0]
+        // tooltip 保留完整本地日期时间（原始 category 值为后端 ISO timestamp）
         const xLabel = first && typeof first === 'object' && 'name' in first ? String((first as Record<string, unknown>).name ?? '') : ''
-        return [xLabel, ...tooltipLines(arr, suffix)].join('<br/>')
+        return [formatServerTimeLocal(xLabel), ...tooltipLines(arr, suffix)].join('<br/>')
       },
     },
     series,

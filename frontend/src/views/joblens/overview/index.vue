@@ -1,9 +1,10 @@
 <template>
   <!--
-    ClusterOverview - 集群总览页（方案 v4.1 Task 9）
+    ClusterOverview - 集群总览页（方案 v4.1 Task 9；task-5 响应式与语义容器修复）
     页面逻辑在 useOverviewPage（node env 可测的纯逻辑层），本文件只做模板装配与路由接线：
     顶栏（cluster 下拉 + 时序档位段选 + 「在作业列表中查看」跳转）→ JobStatsCards
-    （overview.stats）→ GridStackPanel 只读默认布局（DEFAULT_OVERVIEW_DASHBOARD 单 tab）
+    （overview.stats）→ overview 局部只读 CSS 网格（DEFAULT_OVERVIEW_DASHBOARD 单 tab，
+    w→span、数组序→阅读序；不用全站 GridStack 显示，jobtype/表格高度由内容决定）
     + OverviewPanelHost 分发。首拉失败整页错误态 + 重试（评审钉死：不放行 jobs 面板
     「暂无运行中作业」假空态）。
   -->
@@ -92,37 +93,44 @@
         show-icon
       />
       <JobStatsCards v-if="overview" :stats="overview.stats" />
-      <!-- clustersReady 守卫：init 启动轮询前面板数据未开始加载，先渲染会闪现面板空态 -->
-      <GridStackPanel
+      <!-- clustersReady 守卫：init 启动轮询前面板数据未开始加载，先渲染会闪现面板空态。
+           overview 局部只读网格：panel.grid.w 驱动 span（12 通栏/6 半幅两列），
+           数组顺序即 DOM 顺序即阅读顺序；data-panel-id/gs-id 语义标记供验收定位 -->
+      <div
         v-if="clustersReady && panels.length > 0 && clusterName"
         class="overview-grid"
-        :panels="panels"
-        :editable="false"
       >
-        <template
+        <section
           v-for="panel in panels"
           :key="panel.id"
-          #[`panel-${panel.id}`]
+          class="overview-panel"
+          :class="{ 'overview-panel--chart': isChartPanel(panel) }"
+          :data-panel-id="panel.id"
+          :gs-id="panel.id"
+          :aria-label="panel.title"
+          :style="{ gridColumn: `span ${panel.grid.w}` }"
         >
           <OverviewPanelHost :panel="panel" :data="panelContext" :loading="loading" />
-        </template>
-      </GridStackPanel>
+        </section>
+      </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
 /**
- * ClusterOverview - 集群总览页（方案 v4.1 Task 9）
+ * ClusterOverview - 集群总览页（方案 v4.1 Task 9；task-5 响应式与语义容器修复）
  * 装配约定见文件头注释；页面逻辑（集群列表/默认选择/URL 同步/轮询启停/首拉失败兜底）
  * 全部在 useOverviewPage，本文件不写业务判断。
  * 时序组合失败为非致命：warning el-alert 呈现 tsError，不进首拉失败整页错误态。
+ * URL ?cluster= 双向：初始值 + 下拉回写（router.replace），同页 query 变化/前进后退
+ * 经 routeCluster 回读源跟随当前 query（一致性守卫在 useOverviewPage）。
  */
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import GridStackPanel from '@/components/GridStackPanel.vue'
 import JobStatsCards from '@/views/joblens/joblist/components/JobStatsCards.vue'
+import type { PanelConfig } from '@/api/joblens'
 
 import type { TimeseriesRange } from './composables/useClusterOverview'
 import { DEFAULT_OVERVIEW_DASHBOARD } from './composables/defaultOverviewDashboard'
@@ -140,6 +148,14 @@ const initialCluster = typeof queryCluster === 'string'
   : Array.isArray(queryCluster)
     ? (queryCluster[0] ?? '')
     : ''
+
+/** route.query.cluster 响应式只读源：同页 query 变化 / popstate 时数据跟随当前 query */
+const routeCluster = computed(() => {
+  const query = route.query.cluster
+  if (typeof query === 'string') return query
+  if (Array.isArray(query)) return query[0] ?? ''
+  return ''
+})
 
 const {
   clusters,
@@ -164,6 +180,8 @@ const {
   dispose,
 } = useOverviewPage({
   initialCluster,
+  // route 回读源（task-5）：query-only 导航/前进后退数据跟随当前 query，不回写 URL
+  routeCluster: () => routeCluster.value,
   // URL 同步出口：replace 不产生历史记录（?cluster= 是视图状态而非导航）
   syncCluster: (cluster: string) => {
     void router.replace({ query: { ...route.query, cluster } })
@@ -172,6 +190,14 @@ const {
 
 /** 默认布局面板（单 tab；多 tab 编辑器属后置清单，不渲染 tabs UI） */
 const panels = DEFAULT_OVERVIEW_DASHBOARD.tabs[0]?.panels ?? []
+
+/**
+ * 图表面板（折线/分布）使用固定高度带宽（含标题）；jobtype 卡与作业表高度由内容
+ * 决定（表格内部有界滚动），消除固定预留空白（task-5 紧凑布局语义）。
+ */
+function isChartPanel(panel: PanelConfig): boolean {
+  return panel.type === 'line' || panel.type === 'distribution'
+}
 
 /** OverviewPanelHost 的 typed context（panelDispatch 契约：live 键名与 composable 不同） */
 const panelContext = computed<OverviewDataContext>(() => ({
@@ -279,4 +305,34 @@ onUnmounted(() => {
 .overview-fatal {
   padding: 64px 0;
 }
+
+/* ---- 面板只读网格（overview 局部模式，task-5）----
+   不复用全站 GridStack 显示：总览是纯只读默认布局，CSS Grid 即可表达 panelconfig
+   （grid.w → span、数组序 → 阅读序），并让 jobtype/表格高度由内容决定，消除桌面
+   固定 y/h 预留的数百像素空白。panelId 语义标记（data-panel-id/gs-id）保留，
+   验收/回归定位不依赖布局库；editor/详情页共享 GridStack 行为不受影响。 */
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.overview-panel {
+  min-width: 0;
+}
+
+/* 图表面板（折线/分布）：固定高度带宽（含 ChartCard 标题）；半幅 ~600px 两列可读 */
+.overview-panel--chart {
+  height: 320px;
+}
+
+/* ---- 移动端（≤768px）单列全宽（overview 局部断点）----
+   跨度还原为整行（!important 覆盖行内 span），DOM 顺序即堆叠顺序；图表保持 320px
+   高（≥240 可读下限），jobtype/表格仍由内容决定高度，无桌面 y 坐标残留空位。 */
+@media (max-width: 768px) {
+  .overview-panel {
+    grid-column: 1 / -1 !important;
+  }
+}
+
 </style>

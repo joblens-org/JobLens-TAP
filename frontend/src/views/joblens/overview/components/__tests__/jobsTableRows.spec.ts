@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { JobLiveRow } from '@/api/joblens'
 import { jobKey } from '@/api/joblens'
 
-import { buildJobsTableRows, formatDurationSince } from '../jobsTableRows'
+import { buildJobsTableRows, formatDurationSince, formatMiB } from '../jobsTableRows'
 
 function liveRow(overrides: Partial<JobLiveRow> = {}): JobLiveRow {
   return {
@@ -27,6 +27,26 @@ function liveRow(overrides: Partial<JobLiveRow> = {}): JobLiveRow {
 /** 固定"当前时间"，时长断言确定性 */
 const NOW = new Date('2026-11-03T09:00:00+08:00')
 const DASH = '—'
+
+describe('formatMiB（task-5：表格 Mem 列显式 MiB，最多 2 位小数）', () => {
+  it('小数最多 2 位：440.39453125 → 440.39 MiB', () => {
+    expect(formatMiB(440.39453125)).toBe('440.39 MiB')
+  })
+
+  it('一位小数不补零：612.5 → 612.5 MiB', () => {
+    expect(formatMiB(612.5)).toBe('612.5 MiB')
+  })
+
+  it('整数不强补 .00：1024 → 1024 MiB；0 → 0 MiB（实测 0 与缺失 — 语义分开）', () => {
+    expect(formatMiB(1024)).toBe('1024 MiB')
+    expect(formatMiB(0)).toBe('0 MiB')
+  })
+
+  it('mem 单元格走同一格式化（族有效时），原始 MiB 数值无二次换算', () => {
+    const rows = buildJobsTableRows([liveRow({ mem_mb: 440.39453125 })], NOW)
+    expect(rows[0].mem).toBe('440.39 MiB')
+  })
+})
 
 describe('buildJobsTableRows 族有效性（缺失族显示 —，实测零显示 0）', () => {
   it('双族（cpumem + net 采样时间均非空）：CPU/Mem/连接照常显示', () => {

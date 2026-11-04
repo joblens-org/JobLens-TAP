@@ -91,6 +91,23 @@ export function formatDurationSince(startIso: string | null | undefined, now: Da
   return `${Math.floor(diffSeconds / 86400)}d${Math.floor((diffSeconds % 86400) / 3600)}h${Math.floor((diffSeconds % 3600) / 60)}m${diffSeconds % 60}s`
 }
 
+/**
+ * 时序 x 轴短标签（浏览器本地时区）：非零点 HH:mm，本地零点 MM-DD HH:mm
+ * （跨日窗口给日期上下文）。≤14 字符、无 'T'；x 轴原始 timestamp 数据/时区不变，
+ * 仅展示层转换。无法解析原样返回（脏数据不丢失）。供 LinePanel（detail/overview 共用）。
+ */
+export function formatShortAxisTime(value: string): string {
+  const date = parseServerTime(value)
+  if (!date) return value
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const hh = pad(date.getHours())
+  const mi = pad(date.getMinutes())
+  if (date.getHours() === 0 && date.getMinutes() === 0) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hh}:${mi}`
+  }
+  return `${hh}:${mi}`
+}
+
 export function withTimezone(value: string): string {
   if (hasTimezoneSuffix(value)) return value
   const normalized = value.includes('T') ? value : value.replace(' ', 'T')
