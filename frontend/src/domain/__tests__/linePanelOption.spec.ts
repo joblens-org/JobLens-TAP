@@ -122,8 +122,7 @@ it('malformed：全 null 指标 → 不抛异常，数据点全 null（无绘制
   expect(series[1].data).toEqual([null, null, null])
 })
 
-it('alignedTimeAxis 不回归：band 双序列经时间轴对齐后 null 断点保留且 connectNulls=false', () => {
-  const leaf = bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, { min: 3, max: 6 }, null, { min: 5, max: 9 }])
+it('alignedTimeAxis 不回归：band 双序列经时间轴对齐后 null 断点保留且 connectNulls=false', () => {  const leaf = bandLeaf('Read', 'read_speed', [{ min: 1, max: 2 }, { min: 3, max: 6 }, null, { min: 5, max: 9 }])
   const { series } = buildPanelLineSeries([leaf], { outputId: 'job_io' })
   const option: EChartsOption = {
     xAxis: { type: 'category', data: times },
@@ -142,4 +141,54 @@ it('alignedTimeAxis 不回归：band 双序列经时间轴对齐后 null 断点�
   expect(lowerData.map(point => point[1])).toEqual([1, 3, null, 5])
   expect(upperData.map(point => point[1])).toEqual([1, 3, null, 4])
   expect(lowerData.map(point => point[0])).toEqual(upperData.map(point => point[0]))
+})
+
+// ---------------------------------------------------------------------------
+// plain 单线分支孤立点可见性（task-5 sparse followup：稀疏序列不可整图藏空）
+// ---------------------------------------------------------------------------
+
+it('plain：孤立非 null 样本（含实测 0）必须显示可见 marker，null/0 原始数据保持', () => {
+  // overview ts_cpu/ts_mem 真实形态：[100,null,0] 两个孤立点没有可连线段，
+  // 常态 showSymbol:false 会把整图藏空（只剩坐标轴）
+  const leaf: PanelSeriesLeaf = { name: 'CPU', key: 'cpu_percent', values: [100, null, 0], negative: false }
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'cpumem' })
+  expect(series).toHaveLength(1)
+  const item = series[0]
+  expect(item.data).toEqual([100, null, 0]) // null 断线与实测 0 原样保留
+  expect(item.showSymbol).toBe(true) // RED：当前 false → 无任何绘制点
+  expect(item.symbol).toBe('circle')
+  expect(item.symbolSize).toBe(4)
+  expect(item.showAllSymbol).toBe(true) // 长轴 interval 下孤立点不被坐标轴间隔隐藏
+  // 不桥接缺失：connectNulls 选项保持缺省（ECharts 模型缺省 false，不插值不外推）
+  expect(item.connectNulls).toBeUndefined()
+})
+
+it('plain：两侧缺失的中间孤立样本同样显示 marker', () => {
+  const leaf: PanelSeriesLeaf = { name: 'GPU', key: 'gpu_util', values: [null, 55, null], negative: false }
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'gpu' })
+  expect(series[0].showSymbol).toBe(true)
+  expect(series[0].data).toEqual([null, 55, null])
+})
+
+it('plain：单样本序列显示 marker（单点没有可连线段）', () => {
+  const leaf: PanelSeriesLeaf = { name: 'Mem', key: 'mem_mb', values: [440.39], negative: false }
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'cpumem' })
+  expect(series[0].showSymbol).toBe(true)
+})
+
+it('plain：连续序列（含 null 桶但无孤立点）保持 marker 隐藏，不引入全量逐点 symbol', () => {
+  // 真实 INK 高密度曲线形态：周期性断桶但每个非 null 点都有相邻非 null 邻居
+  const dense = Array.from({ length: 300 }, (_, i) => (i % 50 === 0 ? null : i))
+  const leaf: PanelSeriesLeaf = { name: 'Conn', key: 'connections', values: dense, negative: false }
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'net' })
+  expect(series[0].showSymbol).toBe(false)
+})
+
+it('plain：>2000 长序列维持 large/sampling 降载路径，marker 保持隐藏', () => {
+  const values = Array.from({ length: 2500 }, (_, i) => (i % 97 === 0 && i > 0 ? null : i))
+  const leaf: PanelSeriesLeaf = { name: 'Dense', key: 'k', values, negative: false }
+  const { series } = buildPanelLineSeries([leaf], { outputId: 'o' })
+  expect(series[0].showSymbol).toBe(false)
+  expect((series[0] as { sampling?: string }).sampling).toBe('lttb')
+  expect((series[0] as { large?: boolean }).large).toBe(true)
 })

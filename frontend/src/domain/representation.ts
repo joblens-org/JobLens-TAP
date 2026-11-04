@@ -294,6 +294,15 @@ export function buildPanelLineSeries(
         ...bandSymbol,
       })
     } else {
+      // 孤立非 null 样本（两侧缺样本或序列边界，含单样本与实测 0）没有可连线段，
+      // 常态 showSymbol:false 会把稀疏序列整图藏空（只剩坐标轴）。复用 band 分支的
+      // 孤立点策略：仅当该序列存在孤立点时显示 circle 4px marker——不 connectNulls
+      // 桥接、不补 0；连续序列（含 >2000 走 large/sampling 降载路径）保持 marker
+      // 隐藏，不引入全量逐点 symbol 的渲染开销（细节页高密度曲线零回归）。
+      const hasIsolatedPoint =
+        !long && leaf.values.some((value, index) =>
+          value !== null && leaf.values[index - 1] == null && leaf.values[index + 1] == null,
+        )
       series.push({
         id: `${options.outputId}:${leaf.key}`,
         name: leaf.name,
@@ -302,7 +311,9 @@ export function buildPanelLineSeries(
         ...smooth,
         itemStyle: { color: base },
         lineStyle: { color: base, width: 2 },
-        ...symbol,
+        ...(hasIsolatedPoint
+          ? { symbol: 'circle' as const, symbolSize: 4, showSymbol: true, showAllSymbol: true }
+          : symbol),
       })
     }
     legendData.push(leaf.name)
