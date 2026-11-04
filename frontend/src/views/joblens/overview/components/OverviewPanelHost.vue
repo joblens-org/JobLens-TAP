@@ -40,6 +40,12 @@
           />
         </el-select>
       </div>
+      <el-button
+        v-if="isJobsEntryPanel(props.panel)"
+        class="jobs-entry-button"
+        :disabled="!props.data.hasCluster"
+        @click="emit('viewJobs')"
+      >在作业列表中查看</el-button>
     </template>
   </ChartCard>
 </template>
@@ -52,6 +58,7 @@ import type { GroupDimensionId, PanelConfig } from '@/api/joblens'
 
 import {
   isGroupDimensionPanel,
+  isJobsEntryPanel,
   isOverviewPanelEmpty,
   isOverviewPanelPending,
   overviewPanelEmptyText,
@@ -73,6 +80,7 @@ const props = withDefaults(defineProps<{
 
 /** typed emit：导航归页面（router 在页面层），维度选择回写页面 viewstate */
 const emit = defineEmits<{
+  (e: 'viewJobs'): void
   (e: 'selectDimension', dimension: GroupDimensionId): void
 }>()
 

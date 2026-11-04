@@ -313,6 +313,9 @@ test('A05 cpumem-only/net-only/both/neither/actual-zero：—与实测0严格区
   await hub.install(page)
   await loginHarness(page)
   const track = trackConsole(page)
+  // 固定当前时间：2026-11-03T02:00Z = 北京 10:00 → start(08:00+08) 差 2h；setFixedTime 不接管定时器，
+  // 不引入本测试无需的轮询行为。duration 列精确断言（formatDurationSince 天级为合法输出）。
+  await page.clock.setFixedTime(new Date('2026-11-03T02:00:00Z'))
 
   await openOverview(page)
   const rows = page.locator('.cluster-overview .el-table__body tr')
@@ -338,9 +341,9 @@ test('A05 cpumem-only/net-only/both/neither/actual-zero：—与实测0严格区
   expect(await cellOf('u-zero', 6)).toBe('0%')
   expect(await cellOf('u-zero', 7)).toBe('0 MiB')
   expect(await cellOf('u-zero', 8)).toBe('0')
-  // 无样本但已运行：时长列仍可读（开始时间在族有效范围外）
+  // 无样本但已运行：时长列仍可读（开始时间在族有效范围外）；固定 now=start+2h → 精确 2h0m0s
   const neitherDuration = await cellOf('u-neither', 9)
-  expect(neitherDuration).toMatch(/^\d+h\d+m\d+s$/)
+  expect(neitherDuration).toBe('2h0m0s')
 
   expect(track.pageErrors).toEqual([])
 })
@@ -887,7 +890,8 @@ test('A12 总览B跳作业列表：首请求均B+reload保持+start/duration真�
     queryJob: hub.counts['query_job'] ?? 0,
     live: hub.counts['running_jobs_live'] ?? 0,
   }
-  await page.getByRole('button', { name: '在作业列表中查看' }).click()
+  // 顶部工具栏入口（新 jobs 卡片入口为另一批准行为，由 G3 独立覆盖；scope 避免严格模式二义）
+  await page.locator('.overview-toolbar').getByRole('button', { name: '在作业列表中查看' }).click()
   await expect(page).toHaveURL(/\/joblens\?cluster=cluster-beta$/)
 
   // 跳转后的第一批 query_job / running_jobs_live 均为 B
@@ -965,7 +969,8 @@ test('A14 窄屏390x844：截图+无横向溢出+控件可操作', async ({ page
   await expect.poll(() => hub.hostRequests().length).toBeGreaterThan(0)
   const latest = hub.hostRequests().slice(-1)[0]!
   expect(Date.parse(latest.params.to) - Date.parse(latest.params.from)).toBe(RANGE_WINDOWS['24h'].windowMs)
-  const jump = page.getByRole('button', { name: '在作业列表中查看' })
+  // 顶部工具栏入口（scope 到 toolbar，避免与新 jobs 卡入口重名二义；仍断言可见）
+  const jump = page.locator('.overview-toolbar').getByRole('button', { name: '在作业列表中查看' })
   await expect(jump).toBeVisible()
   // el-table 自带横向滚动：文档不溢出，表格容器可滚动
   const tableScrollable = await page.evaluate(() => {

@@ -115,6 +115,7 @@
             :data="panelContext"
             :loading="loading"
             @select-dimension="onSelectDimension"
+            @view-jobs="viewInJobList"
           />
         </section>
       </div>

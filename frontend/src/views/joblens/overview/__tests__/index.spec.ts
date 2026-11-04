@@ -523,6 +523,7 @@ describe('页面装配源级断言', () => {
   it('index.vue：组维度 viewstate 与面板 typed emit 接线（Task2）', () => {
     const source = readSource('../index.vue')
     expect(source).toMatch(/@select-dimension="onSelectDimension"/) // 面板维度选择 → 页面 viewstate
+    expect(source).toMatch(/@view-jobs="viewInJobList"/) // 面板作业入口 → 页面统一导航（router 在页面层）
     expect(source).toMatch(/groupDimension: groupDimension\.value/) // panelContext 携带生效维度
     expect(source).toMatch(/hasCluster: clusterName\.value !== ''/) // 未选集群禁用入口
     expect(source).toMatch(/selectedGroupDimension\.value = dimension/) // 回写可写 viewstate
