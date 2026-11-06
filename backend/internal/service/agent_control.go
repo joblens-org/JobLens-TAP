@@ -75,10 +75,13 @@ type CollectionControlRequest struct {
 }
 
 // LegacyCollectionRequest 是旧 Agent 的 opt=add 请求体。
-// JobID 有意缺省：旧 Agent 由 sub_attr 中的原生身份解析并自行分配内部 ID，
-// Spectra 既不做数字拼接，也不分配哈希。
+// JobID 恢复冻结 TAP 基线语义（parseJobIDToUint64：Condor 原生 ID 去点拼接、
+// Slurm 逻辑作业号）：现网 Trigger 的 add_condorjob/add_slurmjob 在缺失 JobID 时
+// 直接报错（agent-api.md §5.4 曾标注的代际差异）。JobID 只作旧 Agent 作业注册键，
+// 身份仍以 typed sub_attr 为准；Spectra 依旧不分配哈希，也不发 instance_id。
 type LegacyCollectionRequest struct {
 	Operation  string         `json:"opt"`
+	JobID      uint64         `json:"JobID"`
 	Slot       string         `json:"slot,omitempty"`
 	Collectors []string       `json:"Lens"`
 	SubAttr    map[string]any `json:"sub_attr"`
@@ -265,6 +268,11 @@ func buildCollectionPayloads(target ControlTarget) (collectionPayloads, error) {
 			if strings.TrimSpace(target.Slot) == "" {
 				return collectionPayloads{}, fmt.Errorf("旧协议下无法确认 Condor 执行 slot")
 			}
+			legacyJobID, err := strconv.ParseUint(parts[0]+parts[1], 10, 64)
+			if err != nil {
+				return collectionPayloads{}, fmt.Errorf("condor 旧协议 JobID 无效: %w", err)
+			}
+			legacy.JobID = legacyJobID
 			legacy.Slot = target.Slot
 			legacy.SubAttr["cluster_id"] = clusterID
 			legacy.SubAttr["proc_id"] = procID
@@ -285,6 +293,7 @@ func buildCollectionPayloads(target ControlTarget) (collectionPayloads, error) {
 			}
 			legacy.SubAttr["job_id"] = jobIDValue
 			legacy.SubAttr["step_id"] = stepValue
+			legacy.JobID = jobIDValue
 			if target.Owner != "" {
 				legacy.SubAttr["user"] = target.Owner
 			}

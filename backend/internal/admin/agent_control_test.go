@@ -118,8 +118,11 @@ func TestAdminDispatchFallsBackToLegacyOnlyForOldAgent(t *testing.T) {
 		t.Fatalf("legacy fallback count wrong: native=%v legacy=%v", h.adds, h.legacyAdds)
 	}
 	body := h.lastBody
-	if _, ok := body["JobID"]; ok {
-		t.Fatalf("legacy payload carries a fabricated internal ID: %+v", body)
+	if body["JobID"] != float64(1234) {
+		t.Fatalf("legacy baseline JobID (frozen TAP digit concat) lost: %+v", body)
+	}
+	if keys := fieldKeys(body); keys["job_id_internal"] || keys["internal_job_id"] {
+		t.Fatalf("fabricated internal ID field in legacy payload: %+v", body)
 	}
 	if body["opt"] != "add" {
 		t.Fatalf("legacy payload lost opt=add: %+v", body)

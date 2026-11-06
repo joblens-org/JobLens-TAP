@@ -282,20 +282,22 @@ Spectra **不解析** `code`/`message`：非 2xx 一律按 HTTP 状态作为失�
 `reset_auto` 等旧协议无法表达的操作。降级只针对单次请求，不改写后续请求的契约选择。
 
 旧载荷（`LegacyCollectionRequest`）：`POST /joblens/{condor|slurm}_job`，body 为
-`{"opt":"add","slot":...,"Lens":[节点侧实例名],"sub_attr":{...}}`：
+`{"opt":"add","JobID":<uint64>,"slot":...,"Lens":[节点侧实例名],"sub_attr":{...}}`：
 
-- Condor：`slot` 必填（旧协议无法确认执行 slot 时直接报错，不做猜测）；`sub_attr` 为
+- Condor：`slot` 必填（旧协议无法确认执行 slot 时直接报错，不做猜测）；`JobID` 为原生 ID 去点拼接的
+  uint64（`"12.34"→1234`，与冻结 TAP `parseJobIDToUint64` 一致）；`sub_attr` 为
   `{"cluster_id":<uint64>,"proc_id":<uint64>}`，`owner` 有值才带。
-- Slurm：`sub_attr` 为 `{"job_id":<uint64>,"step_id":<uint64>}`，step 缺省 `0`，`user` 有值才带；`job_id` 为 0 拒绝。
-- **没有 `JobID` 字段**：身份由 typed `sub_attr` 提供，旧 Agent 自行解析本地证据并分配内部 ID；Spectra 既不拼接
-  数字也不分配哈希，也不发 `instance_id`。
+- Slurm：`JobID` 为逻辑作业号 uint64；`sub_attr` 为 `{"job_id":<uint64>,"step_id":<uint64>}`，step 缺省 `0`，
+  `user` 有值才带；`job_id` 为 0 拒绝。
+- **`JobID` 只作旧 Agent 作业注册键**：身份仍由 typed `sub_attr` 提供；`JobID` 按冻结 TAP 基线取值
+  （拼接/逻辑作业号），Spectra 不分配哈希，也不发 `instance_id`。
 - 旧协议只有 `opt=add`：`reset_auto` 直接报错，不会改写成 `opt=add` + 空 `Lens` 假装成功。
 
-> 代际差异（as-implemented，未在本版本修正）：本仓 Trigger 的旧路由仍要求 `JobID`
-> （`SlurmJobRequest.JobID` 必填；`CondorJobRequest.JobID` 虽可选但 `add_condorjob`/`add_slurmjob` 在缺失时报错），
-> 因此上面的无 `JobID` 旧载荷只对更早一代「按 typed `sub_attr` 解析身份」的 Agent 有效；
-> 「新 Trigger + 旧 Core」组合在能力路由上得到 503，Spectra 按 §5.4 不降级，直接报错。
-> 部署时必须把 Trigger 与 Core 作为同一代升级。
+> 代际差异修正（2026-11-06）：本仓 Trigger 的旧路由要求 `JobID`（`SlurmJobRequest.JobID` 必填；
+> `CondorJobRequest.JobID` 虽可选但 `add_condorjob`/`add_slurmjob` 在缺失时报 500 "JobID is required"）。
+> 此前版本旧载荷不带 `JobID`，对现网 Agent 全部触发失败（IHEPCondor 集群因此无采集数据）；现恢复基线语义。
+> 「新 Trigger + 旧 Core」组合在能力路由上得到 503 时，Spectra 仍按 §5.4 不降级、直接报错；
+> 部署时仍须把 Trigger 与 Core 作为同一代升级。
 
 ### 5.5 语义边界（有意为之）
 

@@ -253,7 +253,10 @@ func TestControlDispatchFallsBackToLegacyOnlyForOldAgent(t *testing.T) {
 				t.Fatalf("legacy payloads = %d, want 2", len(legacies))
 			}
 			for _, sent := range legacies {
-				assertNoFabricatedInternalID(t, sent)
+				assertNoInternalIDFields(t, sent)
+				if sent["JobID"] != float64(1234) {
+					t.Fatalf("legacy baseline JobID (frozen TAP digit concat) lost: %+v", sent)
+				}
 				if sent["opt"] != "add" {
 					t.Fatalf("legacy opt lost: %+v", sent)
 				}
@@ -599,6 +602,18 @@ func assertNoFabricatedInternalID(t *testing.T, body map[string]any) {
 	for key := range collectFieldNames(body) {
 		switch key {
 		case "JobID", "job_id_internal", "internal_job_id":
+			t.Fatalf("fabricated internal ID field %q in payload: %+v", key, body)
+		}
+	}
+}
+
+// assertNoInternalIDFields 旧载荷允许携带冻结 TAP 基线语义的 JobID（旧 Agent
+// 注册键），但仍不得出现 Spectra 自造的内部 ID 字段。
+func assertNoInternalIDFields(t *testing.T, body map[string]any) {
+	t.Helper()
+	for key := range collectFieldNames(body) {
+		switch key {
+		case "job_id_internal", "internal_job_id":
 			t.Fatalf("fabricated internal ID field %q in payload: %+v", key, body)
 		}
 	}
