@@ -183,6 +183,7 @@
         :job-list="paginatedJobList"
         :live-rows="liveRows"
         :joblens-services="joblensServices"
+        :services-state="servicesState"
         :job-status-map="jobStatusMap"
         :current-page="currentPage"
         :page-size="pageSize"
@@ -325,6 +326,7 @@ import { ElMessage } from 'element-plus'
 import { useMonitorHistory } from './composables/useMonitorHistory'
 import { resolveClusterQueryValue, resolveInitialCluster } from './clusterNav'
 import { createRequestGuard } from './requestGuards'
+import type { ServicesState } from './components/operationGate'
 import JobStatsCards from './components/JobStatsCards.vue'
 import RunningJobTable from './components/RunningJobTable.vue'
 import MonitorHistoryTable from './components/MonitorHistoryTable.vue'
@@ -352,6 +354,8 @@ const clusters = ref<string[]>([])
 
 /** JobLens 服务节点列表（短主机名） */
 const joblensServices = ref<string[]>([])
+/** 服务健康门状态：pending=列表加载中 / ready=就绪 / error=加载失败（P1-4：与「超出范围」区分） */
+const servicesState = ref<ServicesState>('pending')
 
 /** 用户组列表 */
 const userGroups = ref<{ group: string }[]>([])
@@ -804,7 +808,10 @@ async function fetchLiveRows() {
 async function getJobLensServices() {
   try {
     const res: any = await getJoblensServices()
-    if (!Array.isArray(res)) return
+    if (!Array.isArray(res)) {
+      servicesState.value = 'error'
+      return
+    }
     const hosts: string[] = []
     for (const item of res) {
       // 旧版后端返回 { host, status }，新版返回 { service_name, status }
@@ -815,7 +822,9 @@ async function getJobLensServices() {
     }
     hosts.sort()
     joblensServices.value = hosts
+    servicesState.value = 'ready'
   } catch (error: any) {
+    servicesState.value = 'error'
     showError(error, 'Failed to fetch service list')
   }
 }

@@ -62,7 +62,6 @@
                 size="small"
                 effect="plain"
               >
-                <span v-if="row.jobStatus === 'RUNNING'" class="loading-spinner" />
                 {{ row.jobStatus }}
               </el-tag>
             </template>
@@ -203,17 +202,46 @@
             <template #default="{ row }">
               <div class="operation-buttons">
                 <!--
-                  监视按钮逻辑:
-                  1. 非 RUNNING 或工作节点不在 joblensServices 范围内 → 禁用
-                  2. jobStatusMap 中没有该 jobId → 加载中（禁用）
-                  3. jobStatusMap[jobId]._error === true → 红色（状态查询失败）
-                  4. jobStatusMap[jobId].is_monitoring === true → 绿色（调度器命中，作业存活）
-                  5. 否则 → 蓝色（可监视）
+                  监视按钮逻辑（服务健康门 → 监视状态两段判定）:
+                  1. 服务列表加载中/加载失败 → checking/unavailable（与「超出范围」区分，
+                     不把未完成或失败的检查误导成节点不可采集）
+                  2. 非 RUNNING / 无节点 / 节点不在 joblensServices 范围内 → out（禁用）
+                  3. jobStatusMap 中没有该 jobId → 加载中（禁用）
+                  4. jobStatusMap[jobId]._error === true → 红色（状态查询失败）
+                  5. jobStatusMap[jobId].is_monitoring === true → 绿色（调度器命中，作业存活）
+                  6. 否则 → 蓝色（可监视）
                   注: 状态来自批量端点 jobs_are_monitoring（不查 ES），
                   is_monitoring 表示调度器当前确认作业存活（非历史授权）。
                 -->
+                <!-- 服务门：检查中 -->
                 <el-button
-                  v-if="!isMonitorable(row)"
+                  v-if="serviceGateOf(row) === 'checking'"
+                  link
+                  size="default"
+                  class="service-pending-btn"
+                  title="Checking service availability..."
+                  aria-label="Checking service availability"
+                  disabled
+                >
+                  <el-icon class="is-loading"><Loading /></el-icon>
+                </el-button>
+
+                <!-- 服务门：列表不可用（依赖故障，可刷新重试） -->
+                <el-button
+                  v-else-if="serviceGateOf(row) === 'unavailable'"
+                  link
+                  size="default"
+                  class="service-unavailable-btn"
+                  title="Service list unavailable — click Refresh to retry"
+                  aria-label="Service list unavailable"
+                  disabled
+                >
+                  <el-icon><Warning /></el-icon>
+                </el-button>
+
+                <!-- 服务门：超出监控范围 -->
+                <el-button
+                  v-else-if="serviceGateOf(row) === 'out'"
                   link
                   size="default"
                   class="disable-monitor-btn"
@@ -304,11 +332,12 @@
  * 展示 HTCondor 作业列表，每行含监视按钮
  */
 import { computed } from 'vue'
-import { Monitor, Loading, CircleClose } from '@element-plus/icons-vue'
+import { Monitor, Loading, CircleClose, Warning } from '@element-plus/icons-vue'
 import { formatServerTimeLocal, formatDurationSince } from '@/domain/datetime'
 import { getStatusType } from '@/utils/format'
 import { PAGE_SIZE_OPTIONS } from '@/utils/constants'
 import type { JobLiveRow } from '@/api/joblens'
+import { serviceGate, type ServicesState } from './operationGate'
 import {
   buildLiveLookup,
   connectionsCellText,
@@ -324,6 +353,8 @@ const props = defineProps<{
   /** running_jobs_live 行数组（页面 30s 轮询），按复合键合并进实时资源列；缺省视为无样本 */
   liveRows?: JobLiveRow[]
   joblensServices: string[]
+  /** 服务健康门状态：pending=列表加载中 / ready=就绪 / error=加载失败；缺省 ready（向后兼容） */
+  servicesState?: ServicesState
   jobStatusMap: Record<string, any>
   currentPage: number
   pageSize: number
@@ -372,13 +403,9 @@ function durationOf(job: any): string {
   return formatDurationSince(job.jobStartTime, new Date())
 }
 
-/** 判断作业是否可监视：RUNNING + 有节点 + 节点在监控范围内 */
-function isMonitorable(row: any): boolean {
-  return (
-    row.jobStatus === 'RUNNING' &&
-    !!row.JobNodeList &&
-    joblensServiceSet.value.has(getHostFromNodeList(row.JobNodeList))
-  )
+/** 服务健康门判定（checking/unavailable/out/pass），见 operationGate.ts */
+function serviceGateOf(row: any) {
+  return serviceGate(row, props.servicesState ?? 'ready', joblensServiceSet.value, getHostFromNodeList)
 }
 
 /** 表头排序变化 → 归一化后上抛父组件（服务端排序） */
@@ -504,6 +531,24 @@ function getShortHostname(host: string): string {
   margin: 0 2px !important;
 }
 
+/* 服务门：检查中（中性占位，旋转图标自带进行中语义） */
+.service-pending-btn {
+  font-size: 16px;
+  color: var(--text-color-secondary);
+  padding: 6px 8px !important;
+  margin: 0 2px !important;
+}
+
+/* 服务门：列表不可用（警示色，提示刷新重试而非节点超出范围） */
+.service-unavailable-btn {
+  font-size: 16px;
+  color: var(--color-warning);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--border-radius-sm);
+  padding: 6px 8px;
+  margin: 0 2px !important;
+}
+
 /* 查询失败按钮 */
 .monitor-error-btn {
   font-size: 16px;
@@ -602,26 +647,7 @@ function getShortHostname(host: string): string {
   color: var(--text-color-secondary);
 }
 
-/* ---- 加载动画 ----
-   用于 RUNNING 状态前的旋转图标 */
-.loading-spinner {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--text-color-placeholder);
-  border-top-color: var(--primary-color);
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-  margin-right: 4px;
-  vertical-align: middle;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-/* ---- Element Plus 表格深度覆盖 ----
-   确保所有单元格垂直居中，边框统一；文本列保持左对齐便于扫读 */
+/* Element Plus 表格深度覆盖 */
 :deep(.el-table) {
   font-size: var(--font-size-md);
   color: var(--text-color-primary);
