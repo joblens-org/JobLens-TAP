@@ -152,7 +152,7 @@ test('监视图标直开详情页（新标签页），不再经过只读弹窗',
 
   const popupPromise = page.waitForEvent('popup')
   await monitorBtn.click()
-  const popup = await popupPromise()
+  const popup = await popupPromise
   await popup.waitForLoadState('domcontentloaded')
 
   // 详情 URL 携带 jobid/属主/集群/组；不再出现 Job Monitor 弹窗

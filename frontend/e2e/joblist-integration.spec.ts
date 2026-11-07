@@ -135,7 +135,7 @@ test('监视图标直开真实作业详情页（新标签页，含 URL 参数）
 
   const popupPromise = page.waitForEvent('popup')
   await monitorBtn.click()
-  const popup = await popupPromise()
+  const popup = await popupPromise
   await popup.waitForLoadState('domcontentloaded')
 
   // 直开详情：URL 含 jobid 与集群；列表页不再弹 Job Monitor 对话框
