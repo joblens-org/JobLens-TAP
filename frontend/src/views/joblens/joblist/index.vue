@@ -191,7 +191,7 @@
         :load-error="loadError"
         :sort-by="sortBy"
         :sort-order="sortOrder"
-        @monitor="monitorJob"
+        @monitor="getJobDetail"
         @retry="fetchData()"
         @size-change="handleSizeChange"
         @current-change="handleCurrentChange"
@@ -229,62 +229,8 @@
       </template>
     </el-dialog>
 
-    <!-- 监视器对话框 -->
-    <el-dialog
-      title="Job Monitor"
-      v-model="monitorDialogVisible"
-      width="min(95vw, 960px)"
-      :before-close="handleMonitorClose"
-    >
-      <div v-if="currentJob">
-        <!-- 作业基本信息 -->
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="Job ID">
-            <el-tag size="small" type="info">{{ currentJob.jobId }}</el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="Status">
-            <el-tag :type="getStatusType(currentJob.jobStatus)" size="small">
-              {{ currentJob.jobStatus }}
-            </el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="Submit Time">{{ formatServerTimeLocal(currentJob.jobSubmitTime) }}</el-descriptions-item>
-          <el-descriptions-item label="Start Time">{{ formatServerTimeLocal(currentJob.jobStartTime) }}</el-descriptions-item>
-          <el-descriptions-item label="Work Node">{{ currentJob.JobNodeList || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="Runtime">{{ calculateDuration(currentJob.jobStartTime) }}</el-descriptions-item>
-        </el-descriptions>
-
-        <!-- 引导文案：实时监控数据在详情页 -->
-        <p class="monitor-hint">Live monitoring data (CPU / Memory / GPU / File IO / Network / IO Latency / FS Metadata) is available on the Details page.</p>
-      </div>
-
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="monitorDialogVisible = false">Close</el-button>
-          <el-button type="primary" @click="getJobDetail(currentJob)">Details</el-button>
-        </span>
-      </template>
-    </el-dialog>
-
-    <!-- 详情对话框 -->
-    <el-dialog title="Job Details" v-model="detailsDialogVisible" width="min(95vw, 800px)">
-      <el-descriptions :column="1" border v-if="currentJob">
-        <el-descriptions-item label="Full Job ID">{{ currentJob.jobId }}</el-descriptions-item>
-        <el-descriptions-item label="Job Description">{{ currentJob.description || 'No description' }}</el-descriptions-item>
-        <el-descriptions-item label="Command">
-          <el-input type="textarea" :rows="3" v-model="currentJob.cmd" readonly />
-        </el-descriptions-item>
-        <el-descriptions-item label="Arguments">
-          <el-input type="textarea" :rows="3" v-model="currentJob.args" readonly />
-        </el-descriptions-item>
-        <el-descriptions-item label="Output Path">{{ currentJob.output || 'Not specified' }}</el-descriptions-item>
-        <el-descriptions-item label="Error Path">{{ currentJob.error || 'Not specified' }}</el-descriptions-item>
-      </el-descriptions>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button @click="detailsDialogVisible = false">Close</el-button>
-        </span>
-      </template>
-    </el-dialog>
+    <!-- 监视入口已直开详情页（新标签页）：原先的只读监视/详情弹窗移除，
+         采集触发由详情页 ensureCollection 承担（P2-7 流程减跳） -->
 
     <!-- Agent API 弹窗 — 用户级 token 管理 + collect/share 用法 -->
     <AgentApiDialog v-model="agentApiDialogVisible" />
@@ -318,8 +264,7 @@ import {
   updateMonitorRecordArchive,
 } from '@/api/joblens'
 import type { HtcJobQuery, JobLiveRow, JobsAreMonitoringData } from '@/api/joblens'
-import { calculateDuration, getStatusType, getShortHostname } from '@/utils/format'
-import { formatServerTimeLocal } from '@/domain/datetime'
+import { getShortHostname } from '@/utils/format'
 import { JOB_LIST_REFRESH_INTERVAL } from '@/utils/constants'
 import { showError } from '@/utils/errors'
 import { ElMessage } from 'element-plus'
@@ -436,15 +381,9 @@ const stats = ref({
 })
 
 // ============================================================
-// 监视器对话框状态
+// 自动刷新
 // ============================================================
 
-/** 监视器对话框可见性 */
-const monitorDialogVisible = ref(false)
-/** 详情对话框可见性 */
-const detailsDialogVisible = ref(false)
-/** 当前选中作业 */
-const currentJob = ref<any>(null)
 /** 自动刷新定时器 */
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
 
@@ -569,7 +508,7 @@ onMounted(async () => {
   autoRefreshTimer = setInterval(() => {
     // 页面不可见（后台标签页）时暂停轮询，避免空转请求
     if (document.hidden) return
-    if (!monitorDialogVisible.value) refreshData()
+    refreshData()
   }, JOB_LIST_REFRESH_INTERVAL)
 })
 
@@ -923,22 +862,7 @@ function handleCurrentChange(val: number) {
 }
 
 // ============================================================
-// 监视器
-// ============================================================
-
-/** 打开监视器对话框 */
-function monitorJob(job: any) {
-  currentJob.value = job
-  monitorDialogVisible.value = true
-}
-
-/** 关闭监视器对话框 */
-function handleMonitorClose() {
-  monitorDialogVisible.value = false
-}
-
-// ============================================================
-// 作业详情
+// 作业详情（监视入口直开：Monitor 图标 → getJobDetail，原只读弹窗已移除）
 // ============================================================
 
 /** 在新标签页打开作业详情 */
@@ -956,7 +880,6 @@ function getJobDetail(jobDetail: any) {
   const clusterName = jobDetail.cluster_name || displayClusterName.value || ''
   const url = `/joblens/detail?jobid=${encodeURIComponent(jobDetail.jobId)}&tgt_username=${encodeURIComponent(jobDetail.owner || '')}&cluster_name=${encodeURIComponent(clusterName)}&real_group=${encodeURIComponent(realGroup)}`
   window.open(url, '_blank')
-  monitorDialogVisible.value = false
 }
 
 // ============================================================
@@ -1255,29 +1178,6 @@ async function fetchPageJobStatus(pageData: any[]) {
 .refresh-btn:active {
   transform: translateY(0);
   box-shadow: 0 6px 14px rgba(64, 158, 255, 0.2);
-}
-
-/* ---- 监视器对话框引导文案 ---- */
-.monitor-hint {
-  margin-top: var(--spacing-md);
-  color: var(--text-color-secondary);
-  font-size: var(--font-size-sm);
-}
-
-/* ---- 资源使用数字 ----
-   大号粗体，深色 */
-.resource-number {
-  font-size: 28px;
-  font-weight: 600;
-  color: var(--text-color-primary);
-  margin-bottom: var(--spacing-xs);
-}
-
-/* ---- 资源使用标签 ----
-   中灰色，标准字号 */
-.resource-label {
-  color: var(--text-color-regular);
-  font-size: var(--font-size-md);
 }
 
 /* ---- 响应式 ----
