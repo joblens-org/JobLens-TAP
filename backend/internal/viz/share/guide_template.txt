@@ -49,6 +49,11 @@ GET {{BASE}}/api/v2/agent/{{TOKEN}}/guide
 - 200 且 Content-Type 为 text/plain、内容为本指南：Token 在本次请求时有效。
 - 404 且 error=agent token not found：Token 不存在（轮换后的旧值也如此）。
 - 410 且 error=agent token expired or revoked：已过期或撤销。停止操作，请用户重新提供凭证。
+- 长任务预计超出 Token 剩余有效期时，可自续期（仅当前有效时可用）：
+  POST {{BASE}}/api/v2/agent/{{TOKEN}}/renew
+  - 200 且 {"status":"renewed","expires_at":"..."}：有效期已推进到 now+TTL（不缩短既有值），
+    继续原任务；建议在到期前（如剩余不足 1 天时）续期。
+  - 410：已过期/撤销，续期无法自救，按上一条处理。
 - 普通 HTML 404、登录页或重定向不是 Token 判定结果，应检查部署路径/代理配置。
 GET {{BASE}}/health
 - 200 且 JSON 为 {"status":"healthy"}：服务存活（统一浅层探针，不校验 token、不查 ES）。

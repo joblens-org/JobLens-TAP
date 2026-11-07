@@ -58,6 +58,7 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 | 是否存在、有没有数据、数据时间段 | `GET /jobs/{c}/{j}/availability` 或 `GET /jobs/{c}/{j}/coverage` | "172.0 有数据吗 / 哪段时间有数据？" |
 | 采集、触发、抓数据 | `POST /collect` | "触发 172.0 的数据采集" |
 | 字段、有哪些指标、口径 | `GET /data-intro` | "cpu 字段是什么口径？" |
+| 续期、延期、token 快过期 | `POST /renew` | "token 还有几天过期？帮我续期" |
 
 不要把这些端点用于：作业提交/取消、资源配额、任意作业列表、采集器配置——这些能力 JobLens 不提供。
 
@@ -67,6 +68,9 @@ TAP 数据面（供授权数据面板；需 `Authorization: Bearer <访问令牌
 
 1. **Token 校验**：`GET [BASE_URL]/api/v2/agent/[TOKEN]/guide`
    - 200 text/plain → 有效；404 `agent token not found` → 不存在；410 → 已过期/撤销（停止，请用户重新提供）。
+   - 长任务预计超出 token 剩余有效期时，先 `POST [BASE_URL]/api/v2/agent/[TOKEN]/renew` 自续期
+     （200 `{"status":"renewed","expires_at":...}`）。**仅有效 token 可续期**：每次把有效期推进到
+     now+TTL（不缩短既有值）；410 后无法自救，须用户重新提供凭证。
 2. **检查数据覆盖区间**：`GET .../jobs/{cluster}/{job}/coverage` 返回窗口内有数据的 `from/to/count`（按采集器拆分）。
    `availability` 只回答授权窗口内是否有命中：`exists=false` 可能是作业已结束或窗口不匹配，**不代表没有历史数据**，
    coverage 仅返回时间包络，不保证采样连续；两个接口均不能扩大授权，授权外目标须核实授权依据。

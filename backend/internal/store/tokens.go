@@ -108,6 +108,31 @@ func (s *Store) TouchAgentToken(ctx context.Context, token string) error {
 	return nil
 }
 
+// RenewAgentToken 令牌面自续期：不轮换 token 值、不改 user_groups/is_admin
+// 快照，仅把 expires_at 推进到 max(既有值, now+ttlHours)——TTL 调小或更长
+// TTL 签发的存量令牌不会被续期反向缩短。撤销行不更新（返回撤销后的现状，
+// 由调用方按 410 拒绝）。对照 Renew 语义见 agent-api.md §2。
+func (s *Store) RenewAgentToken(ctx context.Context, token string, ttlHours int) (*AgentToken, error) {
+	current, err := s.GetAgentTokenByToken(ctx, token)
+	if err != nil {
+		return nil, fmt.Errorf("renew agent token: %w", err)
+	}
+	if current == nil {
+		return nil, nil
+	}
+	expiresISO := pythonISO(s.now().Add(time.Duration(ttlHours) * time.Hour))
+	if current.ExpiresAt >= expiresISO {
+		// 既有有效期不早于新值：保持不变（不缩短），仍返回现状。
+		return current, nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE agent_tokens SET expires_at = ? WHERE token = ? AND revoked = 0`,
+		expiresISO, token); err != nil {
+		return nil, fmt.Errorf("renew agent token: %w", err)
+	}
+	return s.GetAgentTokenByToken(ctx, token)
+}
+
 // RevokeAgentToken 对照 Python revoke_agent_token：按 username 置撤销位。
 func (s *Store) RevokeAgentToken(ctx context.Context, username string) error {
 	_, err := s.db.ExecContext(ctx,

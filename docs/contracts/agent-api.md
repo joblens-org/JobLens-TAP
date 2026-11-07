@@ -34,6 +34,7 @@
 | 13 | GET | `/api/v2/agent/{token}/resources/references/observe-long-job.md` | 令牌 | - | 长作业观测模板，`text/markdown`、`no-store`、独立 ETag/304 |
 | 14 | GET | `/api/v2/agent/{token}/resources/scripts/joblens_watch.sh` | 令牌 | - | Bash 调度器 watcher，`text/x-shellscript`、`no-store`、独立 ETag/304 |
 | 15 | GET | `/api/v2/agent/{token}/resources/scripts/joblens_analyze.py` | 令牌 | - | Python 本地分析助手，`text/x-python`、`no-store`、独立 ETag/304 |
+| 16 | POST | `/api/v2/agent/{token}/renew` | 令牌 | - | `{"status":"renewed","expires_at":"<ISO>"}`，no-store |
 
 说明：管理面（#1-#3）成功响应用 envelope `ok()` = `{"data":..., "meta":{}}`，错误用
 `err()`；令牌面（#4-#12）用标准 HTTP 语义裸 JSON。
@@ -56,6 +57,12 @@
 - 唯一主动凭证 = 用户级**访问令牌**（物理表 `agent_tokens`，名字保留以兼容 Python 基线，
   Phase 5 再统一命名）。
 - **有效性** = 存在 + 未 `revoked` + `expires_at` > 当前 UTC ISO8601（字典序比较）。
+- **自续期（#16 renew，2026-11-07 起）**：令牌面唯一写自身有效性的端点。仅在令牌
+  当前有效时可达（过期/撤销由 `AgentTokenAuth` 统一 410，过期后无法自救）；
+  `expires_at` 推进到 `max(既有值, now+TTL)`（TTL 取创建同款 `AgentTokenTTLHours`，
+  不缩短既有值）；不轮换 token 值、不改 `user_groups`/`is_admin` 快照。活跃
+  agent 每次续期最多把生命延长一个 TTL，静默闲置超过 TTL 仍失效；用户撤销/
+  轮换立即终止续期能力（revoke 恒优先）。
 - **统一校验**：`AgentTokenAuth` 中间件对全部 `/api/v2/agent/*` 校验——
   404 `agent token not found` / 410 `agent token expired or revoked`；
   成功后 `touch`（`last_used_at` 滑动，含 stream/availability）。

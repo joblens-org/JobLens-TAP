@@ -5,6 +5,7 @@
 // 路由挂载（统一前缀 /api/v2/agent/:token，认证由 AgentTokenAuth 中间件统一完成）：
 //
 //	POST /agent/:token/collect                以 token 所属用户身份触发采集（best-effort 幂等）
+//	POST /agent/:token/renew                  令牌自续期（仅当前有效时可达；expires=max(既有, now+TTL)）
 //	GET  /agent/:token/guide                  内嵌 token 的使用指南（有意回显 token，no-store）
 //	GET  /agent/:token/skill                  与代码实际接口对齐的 TAP 查询手册（原 /skill 迁入）
 //	GET  /agent/:token/data-intro             字段释义文档（原公开端点迁入，须凭证）
@@ -141,6 +142,7 @@ func (h *agentHandler) register(rg *gin.RouterGroup) {
 	group := rg.Group("/agent/:token")
 	group.Use(AgentTokenAuth(h.deps.Store))
 	group.POST("/collect", h.collect)
+	group.POST("/renew", h.renew)
 	group.GET("/guide", h.guide)
 	group.GET("/resources/*resource", h.resource)
 	group.GET("/skill", h.skill)
@@ -232,6 +234,32 @@ func (h *agentHandler) collect(c *gin.Context) {
 		"recorded": recorded,
 		"note":     "data may take seconds to appear; re-query the job data link",
 	})
+}
+
+// renew 令牌面自续期：仅在令牌当前有效时可达（过期/撤销由 AgentTokenAuth 统一
+// 410 拦截，过期后无法自救，revoked 恒优先）。expires_at 推进到 max(既有值,
+// now+TTL)：活跃 agent 每次续期最多把生命延长一个 TTL，静默闲置超过 TTL 仍会
+// 失效，用户侧撤销/轮换立即终止续期能力。token 值与 user_groups/is_admin 快照
+// 不变（快照语义见 agent-api.md §2）。
+func (h *agentHandler) renew(c *gin.Context) {
+	row := agentTokenFromContext(c)
+	if row == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	updated, err := h.deps.Store.RenewAgentToken(c.Request.Context(), row.Token, h.share.agentTokenTTLHours())
+	if err != nil {
+		slog.Error("agent token renew failed", "username", row.Username, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+		return
+	}
+	if updated == nil || !share.TokenValid(updated.Revoked, updated.ExpiresAt) {
+		// 续期窗口内被并发撤销/过期：按统一语义 410。
+		c.JSON(http.StatusGone, gin.H{"error": "agent token expired or revoked"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"status": "renewed", "expires_at": updated.ExpiresAt})
 }
 
 // resource 通过 Agent Token 提供随服务部署的版本化只读模板和脚本。
