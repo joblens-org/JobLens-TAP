@@ -103,6 +103,8 @@ type jobHandler struct {
 
 	// httpClient 用于 query_services 的 registry 查询。
 	httpClient *http.Client
+	// servicesCache 是 query_services 转发的进程缓存（TTL + 失败回退，见 services_cache.go）。
+	servicesCache *servicesCache
 
 	// monitor 是 job_monitor_data 的服务接缝（T4）。
 	monitor monitorService
@@ -127,10 +129,11 @@ func RegisterJobRoutes(rg *gin.RouterGroup, deps JobDeps) {
 // newJobHandler 构造 handler：进程内 jobs.Service + ES 探针 + registry 客户端。
 func newJobHandler(deps JobDeps) *jobHandler {
 	h := &jobHandler{
-		deps:       deps,
-		service:    jobs.NewService(deps.Config, deps.Cluster, deps.Store),
-		authDeps:   AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+		deps:          deps,
+		service:       jobs.NewService(deps.Config, deps.Cluster, deps.Store),
+		authDeps:      AuthDeps{Config: deps.Config, Store: deps.Store, Auth: deps.Auth},
+		httpClient:    &http.Client{Timeout: 10 * time.Second},
+		servicesCache: newServicesCache(0),
 	}
 	if deps.Jobs != nil {
 		h.service = deps.Jobs
@@ -750,9 +753,14 @@ func (h *jobHandler) userGroups(c *gin.Context) {
 }
 
 // queryServices 对齐 query_joblens_services（joblens.py:223-243）：转发 registry
-// services 查询，旧 {status,msg,data} 形态。
+// services 查询，旧 {status,msg,data} 形态。转发结果经进程缓存（TTL 15s）共享；
+// registry 故障时回退最近一次成功列表（stale-while-error），从未成功过才报 500。
 func (h *jobHandler) queryServices(c *gin.Context) {
 	if _, _, ok := h.currentUsername(c); !ok {
+		return
+	}
+	if data, ok := h.servicesCache.get(); ok {
+		writeLegacyServices(c, "200", "success", data)
 		return
 	}
 	serviceURL := ""
@@ -764,15 +772,15 @@ func (h *jobHandler) queryServices(c *gin.Context) {
 	}
 	resp, err := h.httpClient.Get(serviceURL)
 	if err != nil {
-		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		h.writeServicesFallback(c, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// registry 非 2xx 时不能把它当成服务列表解码后返回 200；否则依赖故障会被
-	// 静默伪装成“没有服务”。
+	// 静默伪装成“没有服务”。有历史成功条目时回退 stale，否则如实报错。
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		slog.Warn("registry services query failed", "status_code", resp.StatusCode)
-		writeLegacyServices(c, "500", "Err:registry temporarily unavailable", nil)
+		h.writeServicesFallback(c, fmt.Errorf("registry temporarily unavailable (status %d)", resp.StatusCode))
 		return
 	}
 	// 对齐 Python json.loads(req.content.decode())：数字保留原始形态（UseNumber）。
@@ -780,10 +788,22 @@ func (h *jobHandler) queryServices(c *gin.Context) {
 	dec.UseNumber()
 	var data any
 	if err := dec.Decode(&data); err != nil {
-		writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", err), nil)
+		h.writeServicesFallback(c, err)
 		return
 	}
+	h.servicesCache.remember(data)
 	writeLegacyServices(c, "200", "success", data)
+}
+
+// writeServicesFallback 在转发失败时回退最近一次成功列表；无历史条目时维持
+// 旧 500 错误形态（首次部署/冷启动即故障的场景仍如实暴露依赖故障）。
+func (h *jobHandler) writeServicesFallback(c *gin.Context, cause error) {
+	if data, ok := h.servicesCache.stale(); ok {
+		slog.Warn("registry services query failed; serving last known good list", "error", cause)
+		writeLegacyServices(c, "200", "success", data)
+		return
+	}
+	writeLegacyServices(c, "500", fmt.Sprintf("Err:%v", cause), nil)
 }
 
 // jobMonitorData 对齐 get_job_monitor_data（joblens.py:461-522）：
