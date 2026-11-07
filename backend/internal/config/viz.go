@@ -84,8 +84,11 @@ type VizConfig struct {
 	SlurmAPIVersion    string `env:"SLURM_API_VERSION" envDefault:"v0.0.44"`
 
 	// ---- 查询 / 可见性缓存 TTL（秒；<=0 禁用）----
-	JobQueryCacheTTL   int `env:"JOBLENS_JOB_QUERY_CACHE_TTL" envDefault:"20"`
-	VisibilityCacheTTL int `env:"JOBLENS_VISIBILITY_CACHE_TTL" envDefault:"30"`
+	JobQueryCacheTTL int `env:"JOBLENS_JOB_QUERY_CACHE_TTL" envDefault:"20"`
+	// VisibilityCacheTTL 默认 90s：须显著大于前端 30s 轮询周期，否则每轮轮询
+	// 缓存恰好过期、退化为全量冷探测（30s==30s 的节律错配）；数据面授权判定
+	// 的滞后上限即该 TTL，属主内可见性不放大。
+	VisibilityCacheTTL int `env:"JOBLENS_VISIBILITY_CACHE_TTL" envDefault:"90"`
 
 	// ---- 就绪探针（/ready）----
 	// 超时限制单次依赖检查总时长；缓存避免高频探针放大上游故障。

@@ -191,7 +191,7 @@ func TestVizConfigLegacyDefaults(t *testing.T) {
 	if v.JobQueryCacheTTL != 20 {
 		t.Errorf("JobQueryCacheTTL=%d", v.JobQueryCacheTTL)
 	}
-	if v.VisibilityCacheTTL != 30 {
+	if v.VisibilityCacheTTL != 90 {
 		t.Errorf("VisibilityCacheTTL=%d", v.VisibilityCacheTTL)
 	}
 

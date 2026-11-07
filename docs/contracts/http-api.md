@@ -47,7 +47,7 @@
 | 1 | GET /joblens/query_job | cookie | Q: cluster_name*,page*,limit*,target_username,user_groups,sort_by=jobSubmitTime,sort_order=desc,status,service_node,job_id,work_node,submit_time_start/end,start_time_start/end,force_refresh | 旧 `{status:"200",msg,data:{joblist,total,stats,partial?}}`（:72-156）|
 | 2 | GET /joblens/query_clusters | 公开 | 无 | 新 `ok(list)`（:162-182）|
 | 3 | GET /joblens/user_groups | cookie | Q: target_username,cluster_name* | 旧 `{status:"200",data:{userGroups:[{group,cluster_name}]}}`（:188-217）|
-| 4 | GET /joblens/query_services | cookie | 无（服务端取 registry 配置） | 旧 `{status:"200",data}`（:223-243）|
+| 4 | GET /joblens/query_services | cookie | 无（服务端取 registry 配置） | 旧 `{status:"200",data}`（:223-243）。转发结果经服务端进程缓存共享（TTL 15s）；registry 故障时回退最近一次成功列表（stale-while-error，warn 日志），从未成功过才返回 500 |
 | 5 | POST /joblens/job_opt | 公开 | B: `{cluster_name,jobId,user_groups[]}` | 旧 `{status,msg,data}`（collect_service 返回）（:249-277）|
 | 6 | POST /joblens/monitor_record | cookie | B: `{jobInfo{jobId,...},tgt_username,cluster_name,user_groups[]}` | 旧 `{status:"200"}`（:283-320）|
 | 7 | GET /joblens/is_recorded | cookie | Q: job_id*,cluster_name*,user_groups | 旧；无记录时 `status=J06`（:326-354）|
@@ -55,7 +55,7 @@
 | 9 | POST /joblens/job_is_exist | cookie | B: `{jobId,target_username,cluster_name,user_groups}` | 旧；分支 `J05`/`J01`/`J07`（:394-455；J07 为 Go 侧上游故障扩展）|
 | 10 | POST /joblens/job_monitor_data | cookie | B: `{jobId,target_username,start_time*,end_time,cluster_name,user_groups,sections,interval,since,cursor,limit}` | 旧（monitor_service 返回；404 软状态=未采集）（:461-522）|
 | 11 | POST /joblens/job_is_monitoring | cookie | B: `{jobId,cluster_name,user_groups}` | 旧 `{status:"200",data:{is_monitoring,time_diff,first_seen,last_seen,observed_hosts}}`（:528-576）；`first_seen/last_seen` 是监控首末样本时间（Time 缺失时为 null），`observed_hosts` 为授权范围内样本最多 64 个去重主机名（无样本为空数组），不是完整的调度器执行节点列表。停止作业详情仅在历史启动时间/节点缺失时分别以 `First Monitored` / `Observed Node` 展示观测值，不冒充调度器元数据。|
-| 11b | POST /joblens/jobs_are_monitoring | cookie | B: `{cluster_name*,target_username,jobs*:[{jobId*,user_groups}]}`，≤200 条 | 旧 `{status:"200",data:{statuses:{[jobId]:{is_monitoring,_error?}}}}`。joblist 页专用批量版：**不查 ES**，`is_monitoring` 取调度器授权结果（调度器命中=true；仅历史授权/不可见=false）；调度器故障/证据异常为 false+`_error=true`；作业间有界并行（≤12），per-tag 调度器探测走进程内 TTL 缓存（正 30s/负 2s）。详情页的时间范围语义（time_diff/first_seen/last_seen）仍由 #11 承担。|
+| 11b | POST /joblens/jobs_are_monitoring | cookie | B: `{cluster_name*,target_username,jobs*:[{jobId*,user_groups}]}`，≤200 条 | 旧 `{status:"200",data:{statuses:{[jobId]:{is_monitoring,_error?}}}}`。joblist 页专用批量版：**不查 ES**，`is_monitoring` 取调度器授权结果（调度器命中=true；仅历史授权/不可见=false）；调度器故障/证据异常为 false+`_error=true`。**快照快速路径**：页内作业优先由与 #3 query_job 同源同键的 jobCache 快照直接判定（零逐作业探测，同时按 AuthorizeJob live 分支同语义推进 grant）；快照不可用/缺席的作业回退逐作业探测（作业间有界并行 ≤12，per-tag 走进程内 TTL 缓存，正 `JOBLENS_VISIBILITY_CACHE_TTL` 默认 90s/负 2s）。详情页的时间范围语义（time_diff/first_seen/last_seen）仍由 #11 承担。|
 | 12 | GET /joblens/health | 公开 | 无 | 新 `ok(data)`；失败 err+500（:582-592）|
 | 13 | GET /joblens/es_health | 公开 | 无 | 新 `ok(data)`；502 `UPSTREAM_ERROR`/500（:598-610）|
 | 14 | GET /joblens/ready | 公开 | 无 | 新 `ok(null)`（:616-619）|
