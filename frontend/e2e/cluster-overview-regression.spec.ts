@@ -199,7 +199,7 @@ test('B3 admin目标用户透传到query_job/live/批量监视状态', async ({ 
   expect(track.pageErrors).toEqual([])
 })
 
-test('B4 live列存在不改变监视按钮原行为：仍打开监视对话框+族有效性列保持', async ({ page }) => {
+test('B4 live列存在不改变监视按钮行为：直开详情页+族有效性列保持', async ({ page }) => {
   const hub = regressionHub()
   mockAuth(page)
   await hub.install(page)
@@ -214,20 +214,23 @@ test('B4 live列存在不改变监视按钮原行为：仍打开监视对话框+
   await expect(rowA).toContainText('12.5%')
   await expect(rowA).toContainText('440.5')
   await expect(rowB).toContainText('—')
-  // 监视按钮原行为：打开监视对话框（含作业信息），不跳转、不发起采集
+  // 监视按钮新行为（P2-7）：新标签页直开详情页；列表页不再出现只读监视对话框。
+  // 采集触发/历史登记等写语义随之移入详情页（ensureCollection），列表页自身零写。
+  const popupPromise = page.waitForEvent('popup')
   await rowA.getByLabel('Start Monitoring').click()
-  const dialog = page.locator('.el-dialog').filter({ hasText: 'Job ID' })
-  await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText('900.0')
-  await expect(dialog).toContainText('RUNNING')
-  await expect(dialog).toContainText('2026-11-04 08:00:00')
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(dialog).not.toBeVisible()
+  const popup = await popupPromise
+  expect(popup.url()).toContain('/joblens/detail?')
+  expect(popup.url()).toContain('jobid=900.0')
+  await popup.close()
+  await expect(page.locator('.el-dialog').filter({ hasText: 'Job ID' })).toHaveCount(0)
 
   // 无 live 样本的行监视按钮行为一致
+  const popupPromise2 = page.waitForEvent('popup')
   await rowB.getByLabel('Start Monitoring').click()
-  await expect(page.locator('.el-dialog').filter({ hasText: 'Job ID' })).toBeVisible()
-  // 未发生任何写端点请求（监视对话框只是展示）
+  const popup2 = await popupPromise2
+  expect(popup2.url()).toContain('jobid=901.0')
+  await popup2.close()
+  // 列表页自身未发生任何写端点请求（写语义在详情页）
   expect(hub.ofEndpoint('job_opt').length).toBe(0)
   expect(hub.ofEndpoint('monitor_record').length).toBe(0)
   expect(track.pageErrors).toEqual([])
