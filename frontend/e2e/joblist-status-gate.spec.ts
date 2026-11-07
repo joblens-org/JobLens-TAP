@@ -59,10 +59,7 @@ async function mockJoblistDependencies(page: import('@playwright/test').Page, ov
     status: 200, contentType: 'application/json',
     body: JSON.stringify({ status: '200', msg: 'ok', data: { joblist: ROWS, total: ROWS.length, stats: { total: 3, running: 2, idle: 1, holding: 0, completed: 0, other: 0 } } }),
   }))
-  await page.route('**/joblens/running_jobs_live**', route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ status: '200', msg: 'ok', data: [] }),
-  }))
+  // running_jobs_live：joblist 实时资源列已移除，页面不再请求该端点（不设 mock）
   await page.route('**/joblens/jobs_are_monitoring', route => route.fulfill({
     status: 200, contentType: 'application/json',
     body: JSON.stringify({

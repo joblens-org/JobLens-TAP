@@ -148,49 +148,6 @@
             :show-overflow-tooltip="true"
           />
 
-          <!-- 实时 CPU% 列 — cpumem 采样族有效才显示（无样本 '—'）；≥95 红 / ≥80 橙 -->
-          <el-table-column
-            label="CPU%"
-            align="right"
-            min-width="80"
-            :resizable="true"
-          >
-            <template #default="{ row }">
-              <span :class="cpuCellClass(liveRowOf(row))">{{ cpuCellText(liveRowOf(row)) }}</span>
-            </template>
-          </el-table-column>
-
-          <!-- 实时内存列 — 单位在列头（MB），族有效性同 CPU（cpumem 族） -->
-          <el-table-column
-            label="Mem (MB)"
-            align="right"
-            min-width="95"
-            :resizable="true"
-          >
-            <template #default="{ row }">{{ memCellText(liveRowOf(row)) }}</template>
-          </el-table-column>
-
-          <!-- 实时连接数列 — net 采样族有效才显示 -->
-          <el-table-column
-            label="连接数"
-            align="right"
-            min-width="80"
-            :resizable="true"
-          >
-            <template #default="{ row }">{{ connectionsCellText(liveRowOf(row)) }}</template>
-          </el-table-column>
-
-          <!-- 运行时长列 — 调度器 jobStartTime → now，随轮询重渲染刷新 -->
-          <el-table-column
-            label="运行时长"
-            class-name="time-cell"
-            min-width="130"
-            :resizable="true"
-            :show-overflow-tooltip="true"
-          >
-            <template #default="{ row }">{{ durationOf(row) }}</template>
-          </el-table-column>
-
           <!-- 操作列 — 监视按钮 -->
           <el-table-column
             prop="operation"
@@ -333,25 +290,14 @@
  */
 import { computed } from 'vue'
 import { Monitor, Loading, CircleClose, Warning } from '@element-plus/icons-vue'
-import { formatServerTimeLocal, formatDurationSince } from '@/domain/datetime'
+import { formatServerTimeLocal } from '@/domain/datetime'
 import { getStatusType } from '@/utils/format'
 import { PAGE_SIZE_OPTIONS } from '@/utils/constants'
-import type { JobLiveRow } from '@/api/joblens'
 import { serviceGate, type ServicesState } from './operationGate'
-import {
-  buildLiveLookup,
-  connectionsCellText,
-  cpuCellClass,
-  cpuCellText,
-  findLiveRow,
-  memCellText,
-} from './runningLiveColumns'
 
 // ---- Props 定义 ----
 const props = defineProps<{
   jobList: any[]
-  /** running_jobs_live 行数组（页面 30s 轮询），按复合键合并进实时资源列；缺省视为无样本 */
-  liveRows?: JobLiveRow[]
   joblensServices: string[]
   /** 服务健康门状态：pending=列表加载中 / ready=就绪 / error=加载失败；缺省 ready（向后兼容） */
   servicesState?: ServicesState
@@ -389,19 +335,6 @@ const defaultSort = computed(() => {
 
 /** 服务节点集合：O(1) 判断某节点是否在监控范围内（替代每行 Array.includes 线性查找） */
 const joblensServiceSet = computed(() => new Set(props.joblensServices))
-
-/** live 行复合键索引：liveRows 每次轮询/翻页变化时整表重建，行查找 O(1) */
-const liveByKey = computed(() => buildLiveLookup(props.liveRows ?? []))
-
-/** 调度器行对应的 live 行：键名适配在 runningLiveColumns（jobId/_cluster_tag ↔ job_id/cluster_tag） */
-function liveRowOf(job: any): JobLiveRow | undefined {
-  return findLiveRow(liveByKey.value, job)
-}
-
-/** 运行时长单元格：jobStartTime → now；随任意重渲染（含 30s 轮询）刷新 */
-function durationOf(job: any): string {
-  return formatDurationSince(job.jobStartTime, new Date())
-}
 
 /** 服务健康门判定（checking/unavailable/out/pass），见 operationGate.ts */
 function serviceGateOf(row: any) {
@@ -574,18 +507,6 @@ function getShortHostname(host: string): string {
   background: #e6f7ff !important;
   color: var(--text-color-placeholder) !important;
   border-color: var(--text-color-placeholder) !important;
-}
-
-/* ---- 实时资源列着色 ----
-   CPU% 阈值告警：≥95 红（拥挤）/ ≥80 橙（偏高），族无效（'—'）与低负载不着色 */
-.live-cpu-critical {
-  color: var(--color-danger);
-  font-weight: 600;
-}
-
-.live-cpu-warning {
-  color: var(--color-warning);
-  font-weight: 600;
 }
 
 /* ---- 分页容器 ----

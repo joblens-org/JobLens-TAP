@@ -12,7 +12,7 @@
  */
 import { expect, test, type Page } from '@playwright/test'
 
-import { OverviewApiHub, liveRow, trackConsole } from './fixtures/cluster-overview/mockApi'
+import { OverviewApiHub, trackConsole } from './fixtures/cluster-overview/mockApi'
 
 test.use({ timezoneId: 'Asia/Shanghai' })
 
@@ -50,13 +50,7 @@ function regressionHub(): OverviewApiHub {
       { name: 'cluster-alpha', display_name: 'Alpha 集群', type: 'condor', tags: ['cpu'] },
       { name: 'cluster-beta', display_name: 'Beta 集群', type: 'condor', tags: ['gpu'] },
     ],
-    liveByCluster: {
-      'cluster-alpha': [
-        liveRow({ job_id: '900.0', cluster_tag: 'alpha-tag', cpu_percent: 12.5, mem_mb: 440.5, connections: 3 }),
-        liveRow({ job_id: '901.0', cluster_tag: 'alpha-tag', cpu_percent: 0, mem_mb: 0, connections: 0, cpu_sample_time: '', net_sample_time: '' }),
-      ],
-      'cluster-beta': [liveRow({ job_id: '950.0', cluster_tag: 'beta-tag' })],
-    },
+    // joblist 实时资源列已移除：本 hub 不再提供 running_jobs_live 样本
   })
   hub.queryJobByCluster['cluster-alpha'] = {
     joblist: [jobRow('900.0'), jobRow('901.0')],
@@ -93,8 +87,6 @@ test('B1 joblist无query默认选首集群：首请求即首集群+URL回写', a
   expect(first.params.page).toBe('1')
   expect(first.params.sort_by).toBe('jobSubmitTime')
   expect(first.params.sort_order).toBe('desc')
-  // 同轮 live 请求同集群
-  expect(hub.ofEndpoint('running_jobs_live')[0]!.params.cluster_name).toBe('cluster-alpha')
   // 统计卡来自 query_job stats
   await expect(page.locator('.stats-container .stat-card-total .stat-number')).toHaveText('25')
   await expect(page.locator('.job-list-view .el-table__body tr')).toHaveCount(2)
@@ -170,7 +162,7 @@ test('B2 筛选+排序+分页+手动刷新+30s轮询全部服务端参数生效'
   expect(track.pageErrors).toEqual([])
 })
 
-test('B3 admin目标用户透传到query_job/live/批量监视状态', async ({ page }) => {
+test('B3 admin目标用户透传到query_job/批量监视状态', async ({ page }) => {
   const hub = regressionHub()
   mockAuth(page, { username: 'root', is_admin: true })
   await hub.install(page)
@@ -180,7 +172,6 @@ test('B3 admin目标用户透传到query_job/live/批量监视状态', async ({ 
   await expect(page.locator('.job-list-view .el-table__body tr')).toHaveCount(2)
   const baseline = {
     queryJob: hub.ofEndpoint('query_job').length,
-    live: hub.ofEndpoint('running_jobs_live').length,
     status: hub.ofEndpoint('jobs_are_monitoring').length,
   }
 
@@ -188,8 +179,6 @@ test('B3 admin目标用户透传到query_job/live/批量监视状态', async ({ 
   await page.getByLabel('Search by username').click()
   await expect.poll(() => hub.ofEndpoint('query_job').length).toBeGreaterThan(baseline.queryJob)
   expect(hub.ofEndpoint('query_job').slice(-1)[0]!.params.target_username).toBe('zhangsan')
-  await expect.poll(() => hub.ofEndpoint('running_jobs_live').length).toBeGreaterThan(baseline.live)
-  expect(hub.ofEndpoint('running_jobs_live').slice(-1)[0]!.params.target_username).toBe('zhangsan')
   // 批量监视状态 POST 体透传 target_username
   await expect.poll(() => hub.ofEndpoint('jobs_are_monitoring').length).toBeGreaterThan(baseline.status)
   const statusBody = hub.ofEndpoint('jobs_are_monitoring').slice(-1)[0]!.body as Record<string, unknown>
@@ -199,7 +188,7 @@ test('B3 admin目标用户透传到query_job/live/批量监视状态', async ({ 
   expect(track.pageErrors).toEqual([])
 })
 
-test('B4 live列存在不改变监视按钮行为：直开详情页+族有效性列保持', async ({ page }) => {
+test('B4 监视按钮行为守卫：直开详情页（实时资源列已按需求移除）', async ({ page }) => {
   const hub = regressionHub()
   mockAuth(page)
   await hub.install(page)
@@ -208,12 +197,14 @@ test('B4 live列存在不改变监视按钮行为：直开详情页+族有效性
   await page.goto('/joblens/')
   const rows = page.locator('.job-list-view .el-table__body tr')
   await expect(rows).toHaveCount(2)
-  // live 列正确渲染（族有效性：901.0 无样本 → —，900.0 实测值）
   const rowA = rows.filter({ hasText: '900.0' })
   const rowB = rows.filter({ hasText: '901.0' })
-  await expect(rowA).toContainText('12.5%')
-  await expect(rowA).toContainText('440.5')
-  await expect(rowB).toContainText('—')
+  // 实时资源列（CPU%/Mem/连接数/运行时长）已移除：表头不得再出现
+  const headers = page.locator('.el-table__header-wrapper th')
+  await expect(headers.filter({ hasText: 'CPU%' })).toHaveCount(0)
+  await expect(headers.filter({ hasText: 'Mem (MB)' })).toHaveCount(0)
+  await expect(headers.filter({ hasText: '连接数' })).toHaveCount(0)
+  await expect(headers.filter({ hasText: '运行时长' })).toHaveCount(0)
   // 监视按钮新行为（P2-7）：新标签页直开详情页；列表页不再出现只读监视对话框。
   // 采集触发/历史登记等写语义随之移入详情页（ensureCollection），列表页自身零写。
   const popupPromise = page.waitForEvent('popup')

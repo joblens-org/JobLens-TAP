@@ -74,29 +74,26 @@ describe('joblist index.vue 集群导航接线（F6 源级断言）', () => {
     expect(source).toMatch(/requested === selectedCluster\.value/)
   })
 
-  it('下拉切换回写 URL（replace）并共用 switchCluster；旧列表/live 在途失效', () => {
+  it('下拉切换回写 URL（replace）并共用 switchCluster；旧列表在途失效', () => {
     const source = readSource('../index.vue')
     expect(source).toMatch(/router\.replace\(\{ query: \{ \.\.\.route\.query, cluster: selectedCluster\.value \}\s*\}\)/)
     expect(source).toMatch(/function switchCluster\(\)/) // 切换路径唯一（下拉与 watcher 共用）
     expect(source).toMatch(/switchCluster\(\)/)
     // 切换即清空旧数据并触发新请求（守卫 invalidate 使旧在途响应失效）
     expect(source).toMatch(/currentPageJobs\.value = \[\]/)
-    expect(source).toMatch(/liveRows\.value = \[\]/)
     expect(source).toMatch(/fetchUserGroups\(\)\n\s*fetchData\(\)/)
   })
 
   it('fix1 必修5 接线：switchCluster/卸载即失效在途请求（守卫真实行为见 requestGuards.spec）', () => {
     const source = readSource('../index.vue')
     expect(source).toContain("import { createRequestGuard } from './requestGuards'")
-    expect(source).toMatch(/const liveGuard = createRequestGuard\(\)/)
-    // switchCluster 入口处同步失效（不等新列表成功才失效 live）
+    // switchCluster 入口处同步失效（不等新列表成功才失效）
     const switchBody = source.slice(source.indexOf('function switchCluster'), source.indexOf('function handleClusterChange'))
     expect(switchBody).toMatch(/listGuard\.invalidate\(\)/)
     expect(switchBody).toMatch(/userGroupGuard\.invalidate\(\)/)
-    expect(switchBody).toMatch(/liveGuard\.invalidate\(\)/)
     // 卸载同样失效全部在途
     const unmountBody = source.slice(source.indexOf('onBeforeUnmount'))
     expect(unmountBody).toMatch(/listGuard\.invalidate\(\)/)
-    expect(unmountBody).toMatch(/liveGuard\.invalidate\(\)/)
+    expect(unmountBody).toMatch(/userGroupGuard\.invalidate\(\)/)
   })
 })
