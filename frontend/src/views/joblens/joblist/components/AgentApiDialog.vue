@@ -22,7 +22,18 @@
               <el-button data-testid="copy-agent-token" @click="copyToken">Copy</el-button>
             </template>
           </el-input>
-          <p class="expires">Expires at: {{ activeToken.expires_at }}</p>
+          <p class="expires">
+            Expires at: {{ expiryView.label }}
+            <el-tag
+              v-if="expiryView.expiring"
+              type="warning"
+              size="small"
+              effect="plain"
+              class="expiry-warning"
+            >
+              expiring soon — Rotate to extend
+            </el-tag>
+          </p>
           <div class="token-actions">
             <el-button
               data-testid="rotate-agent-token"
@@ -105,6 +116,7 @@ import {
   type AgentTokenData,
 } from '@/api/share'
 import { showError } from '@/utils/errors'
+import { tokenExpiry } from './tokenExpiry'
 
 const props = withDefaults(
   defineProps<{
@@ -142,6 +154,9 @@ const activeToken = computed<AgentTokenData | null>(() => {
   if (current.expires_at && new Date(current.expires_at).getTime() <= Date.now()) return null
   return current
 })
+
+/** 到期视图：本地时间 + 相对描述；临期（≤7 天）附警示（过期 token 由 activeToken 过滤为空态） */
+const expiryView = computed(() => tokenExpiry(activeToken.value?.expires_at ?? '', new Date()))
 
 /** API 公共前缀（运行时注入，缺省 /joblens/api/v2，经 nginx 同源反代） */
 const apiBase = computed(() => {
@@ -283,6 +298,10 @@ async function copyUsage(): Promise<void> {
   margin: var(--spacing-sm) 0;
   color: var(--text-color-secondary);
   font-size: var(--font-size-sm);
+}
+
+.expiry-warning {
+  margin-left: var(--spacing-xs);
 }
 
 .empty {
