@@ -29,6 +29,7 @@ test('真实作业列表：admin 代查渲染 RUNNING 行且状态按钮收敛',
   await expect(page.locator('.el-table__row')).not.toHaveCount(0)
 
   // 默认按提交时间倒序，首页多为新提交的 IDLE：加 RUNNING 状态筛选后才是可监视行
+  await expect(page.locator('.el-loading-mask')).toHaveCount(0, { timeout: 60_000 })
   await page.locator('.advanced-filter-toggle').click()
   await page.locator('.advanced-filter-row .el-select').first().click()
   await page.locator('.el-select-dropdown__item', { hasText: 'RUNNING' }).first().click()
@@ -57,7 +58,8 @@ test('JobID 精确搜索：真实作业可定位', async ({ page }) => {
   await page.keyboard.press('Enter')
   await expect(page.locator('.el-table__row').first()).toBeVisible({ timeout: 60_000 })
 
-  // 展开高级筛选，填 JobID
+  // 展开高级筛选，填 JobID（先等加载遮罩消散，避免点击被拦截）
+  await expect(page.locator('.el-loading-mask')).toHaveCount(0, { timeout: 60_000 })
   await page.locator('.advanced-filter-toggle').click()
   await page.getByPlaceholder('Search Job ID').fill(REAL_JOB)
   await page.waitForTimeout(800) // 防抖

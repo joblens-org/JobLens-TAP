@@ -686,7 +686,14 @@ async function fetchData(silent = false, forceRefresh = false) {
     }
 
     const res: any = await getHtcJobs(query)
-    if (!listGuard.isValid(token)) return
+    if (!listGuard.isValid(token)) {
+      // 在途请求被新请求作废：非静默加载的遮罩必须随请求终结而清除，
+      // 否则一次「加载中快速搜索」会让全屏 loading 永久卡死（页面不可点）。
+      if (!silent) {
+        fullscreenLoading.value = false
+      }
+      return
+    }
 
     if (!silent) {
       fullscreenLoading.value = false
@@ -712,7 +719,12 @@ async function fetchData(silent = false, forceRefresh = false) {
     // 不新增独立定时器
     void fetchLiveRows()
   } catch (error: any) {
-    if (!listGuard.isValid(token)) return
+    if (!listGuard.isValid(token)) {
+      if (!silent) {
+        fullscreenLoading.value = false
+      }
+      return
+    }
     if (!silent) {
       fullscreenLoading.value = false
     }
