@@ -107,6 +107,42 @@ func (s *Service) cachedLookupJob(ctx context.Context, rc *ResolvedCluster, clus
 	return job, nil
 }
 
+// recordLiveGrant 校验一次调度器命中证据并落库/推进 grant（含去重窗口与
+// stale 观测处理），语义与抽取前的 AuthorizeJob live 分支完全一致：
+// 无效/超前的提交时间 → ErrInvalidJobEvidence；写冲突且 owner/submitted 变化
+// → ErrJobNotVisible；返回实际生效的 grant（store 缺省时仅构造不落库）。
+func (s *Service) recordLiveGrant(ctx context.Context, key store.JobGrantKey, jobID, queueTime, owner string, observed time.Time) (*store.JobOwnershipGrant, error) {
+	submitted, err := parseJobTime(queueTime)
+	if err != nil {
+		return nil, fmt.Errorf("%w: job %s has invalid queue time %q: %v", ErrInvalidJobEvidence, jobID, queueTime, err)
+	}
+	if submitted.After(observed) {
+		// 调度器时间明显超前（时钟漂移/脏数据）属于证据异常，不是“不可见”。
+		return nil, fmt.Errorf("%w: job %s queue time %s is after now %s", ErrInvalidJobEvidence, jobID, submitted, observed)
+	}
+	grant := &store.JobOwnershipGrant{JobGrantKey: key, Owner: owner, SubmittedAt: submitted, VerifiedUntil: observed}
+	// 活跃作业的重复轮询会以相同 owner/submitted 反复落库（仅 VerifiedUntil
+	// 推进），SQLite 写频从每请求每作业降为每去重窗口每作业；窗口内跳过
+	// 落库只影响 VerifiedUntil 推进粒度（≤ 窗口长），历史窗口在下次落库追平。
+	if s.store != nil && s.shouldSaveGrant(key, grant, observed) {
+		if err := s.store.SaveJobOwnershipGrant(ctx, *grant); err != nil {
+			if errors.Is(err, store.ErrStaleJobObservation) {
+				current, currentErr := s.store.GetJobOwnershipGrant(ctx, key)
+				if currentErr != nil {
+					return nil, currentErr
+				}
+				if current == nil || current.Owner != grant.Owner || !current.SubmittedAt.Equal(grant.SubmittedAt) {
+					return nil, ErrJobNotVisible
+				}
+				return current, nil
+			}
+			return nil, err
+		}
+		s.rememberGrantSave(key, grant, observed)
+	}
+	return grant, nil
+}
+
 func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*AuthorizedJobScope, error) {
 	if req.Username == "" || req.JobID == "" {
 		return nil, ErrJobNotVisible
@@ -184,35 +220,9 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			if job.JobID != req.JobID || job.Owner == "" {
 				continue
 			}
-			submitted, err := parseJobTime(job.QueueTime)
+			grant, err = s.recordLiveGrant(ctx, key, req.JobID, job.QueueTime, job.Owner, observed)
 			if err != nil {
-				return nil, fmt.Errorf("%w: job %s has invalid queue time %q: %v", ErrInvalidJobEvidence, req.JobID, job.QueueTime, err)
-			}
-			if submitted.After(observed) {
-				// 调度器时间明显超前（时钟漂移/脏数据）属于证据异常，不是“不可见”。
-				return nil, fmt.Errorf("%w: job %s queue time %s is after now %s", ErrInvalidJobEvidence, req.JobID, submitted, observed)
-			}
-			grant = &store.JobOwnershipGrant{JobGrantKey: key, Owner: job.Owner, SubmittedAt: submitted, VerifiedUntil: observed}
-			// 活跃作业的重复轮询会以相同 owner/submitted 反复落库（仅 VerifiedUntil
-			// 推进），SQLite 写频从每请求每作业降为每去重窗口每作业；窗口内跳过
-			// 落库只影响 VerifiedUntil 推进粒度（≤ 窗口长），历史窗口在下次落库追平。
-			if s.store != nil && s.shouldSaveGrant(key, grant, observed) {
-				if err := s.store.SaveJobOwnershipGrant(ctx, *grant); err != nil {
-					if errors.Is(err, store.ErrStaleJobObservation) {
-						current, currentErr := s.store.GetJobOwnershipGrant(ctx, key)
-						if currentErr != nil {
-							return nil, currentErr
-						}
-						if current == nil || current.Owner != grant.Owner || !current.SubmittedAt.Equal(grant.SubmittedAt) {
-							return nil, ErrJobNotVisible
-						}
-						grant = current
-					} else {
-						return nil, err
-					}
-				} else {
-					s.rememberGrantSave(key, grant, observed)
-				}
+				return nil, err
 			}
 			if job.Owner != req.Username {
 				if !req.IsAdmin {

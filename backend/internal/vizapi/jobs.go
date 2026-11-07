@@ -1034,7 +1034,9 @@ const batchJobStatusLimit = 200
 //   - 不查 ES：本页只需要「作业当前是否可监视」，is_monitoring 取调度器授权结果
 //     （授权通过且调度器命中=true；仅历史授权/不可见=false），ES 存在性检查由
 //     详情页的 job_is_monitoring 继续承担（time_diff/first_seen/last_seen 仍来自 ES）；
-//   - 作业间有界并行，per-tag 调度器探测走 AuthorizeJob 的进程内 TTL 缓存；
+//   - 快照快速路径：页内作业来自 query_job 刚取回的调度器快照，优先用同源
+//     jobCache 直接判定（含 grant 推进），零逐作业调度器探测；快照缺席的作业
+//     回退逐作业 AuthorizeJob 探测（作业间有界并行，per-tag 走进程内 TTL 缓存）；
 //   - 响应为旧 {status,msg,data} 形态，data.statuses 以 jobId 为键，HTTP 恒 200。
 func (h *jobHandler) jobsAreMonitoring(c *gin.Context) {
 	username, user, ok := h.currentUsername(c)
@@ -1102,10 +1104,33 @@ func (h *jobHandler) jobsAreMonitoring(c *gin.Context) {
 	}
 
 	statuses := make(map[string]any, len(items))
+	// 快照快速路径：与页面 query_job 同源同键的 jobCache 直接回答页内作业，
+	// 零逐作业调度器探测；快照不可用或个别作业缺席时回退旧探测路径。
+	snapStatus, snapOK := h.service.SnapshotBatchStatus(
+		c.Request.Context(), clusterName, queryUser, isAdmin, baseGroups,
+		func() []string {
+			ids := make([]string, 0, len(items))
+			for _, it := range items {
+				ids = append(ids, it.jobID)
+			}
+			return ids
+		}(),
+	)
+	pending := items
+	if snapOK && len(snapStatus) > 0 {
+		pending = make([]batchItem, 0, len(items))
+		for _, it := range items {
+			if st, ok := snapStatus[it.jobID]; ok {
+				statuses[it.jobID] = gin.H{"is_monitoring": st.IsMonitoring}
+			} else {
+				pending = append(pending, it)
+			}
+		}
+	}
 	var mu sync.Mutex
 	sem := make(chan struct{}, batchJobStatusConcurrency)
 	var wg sync.WaitGroup
-	for _, it := range items {
+	for _, it := range pending {
 		wg.Add(1)
 		go func(it batchItem) {
 			defer wg.Done()
