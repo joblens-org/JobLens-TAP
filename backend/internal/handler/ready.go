@@ -12,8 +12,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/model"
+	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/store"
 )
 
@@ -25,11 +27,13 @@ import (
 //   - 检查结果缓存数秒，避免高频探针放大上游故障；
 //   - 所有检查并发执行，并受总超时约束。
 type ReadyHandler struct {
-	cfg      *config.Config
-	store    *store.Store
-	client   *http.Client
-	timeout  time.Duration
-	cacheTTL time.Duration
+	cfg        *config.Config
+	store      *store.Store
+	esManager  *repository.ClientManager
+	clusterMgr *cluster.Manager
+	client     *http.Client
+	timeout    time.Duration
+	cacheTTL   time.Duration
 
 	mu          sync.Mutex
 	checking    sync.Mutex
@@ -53,7 +57,9 @@ type depResult struct {
 }
 
 // NewReadyHandler 创建就绪探针 handler。
-func NewReadyHandler(cfg *config.Config, st *store.Store) *ReadyHandler {
+// esManager 与 clusterMgr 用于检查图表数据源（ES）；为 nil 时跳过该项（测试/兼容）。
+func NewReadyHandler(cfg *config.Config, st *store.Store,
+	esManager *repository.ClientManager, clusterMgr *cluster.Manager) *ReadyHandler {
 	timeout := 3 * time.Second
 	cacheTTL := 5 * time.Second
 	if cfg != nil {
@@ -65,12 +71,14 @@ func NewReadyHandler(cfg *config.Config, st *store.Store) *ReadyHandler {
 		}
 	}
 	return &ReadyHandler{
-		cfg:      cfg,
-		store:    st,
-		client:   &http.Client{Timeout: timeout},
-		timeout:  timeout,
-		cacheTTL: cacheTTL,
-		last:     make(map[string]bool),
+		cfg:        cfg,
+		store:      st,
+		esManager:  esManager,
+		clusterMgr: clusterMgr,
+		client:     &http.Client{Timeout: timeout},
+		timeout:    timeout,
+		cacheTTL:   cacheTTL,
+		last:       make(map[string]bool),
 	}
 }
 
@@ -200,6 +208,27 @@ func (h *ReadyHandler) checks() []readyCheck {
 				})
 			}})
 		}
+	}
+
+	// 图表数据源：逐集群 ping ES。集群列表来自管理 API 的启用集群（EnabledMetas），
+	// 不依赖惰性创建的客户端，因此「还没有任何查询发生过」也能发现数据面不可用。
+	if h.esManager != nil && h.clusterMgr != nil {
+		checks = append(checks, readyCheck{name: "elasticsearch", probe: func(ctx context.Context) error {
+			metas := h.clusterMgr.EnabledMetas()
+			if len(metas) == 0 {
+				return nil
+			}
+			for _, meta := range metas {
+				client, _, err := h.esManager.GetClientForCluster(meta.Name)
+				if err != nil {
+					return fmt.Errorf("cluster %s: %w", meta.Name, err)
+				}
+				if err := client.Ping(ctx); err != nil {
+					return fmt.Errorf("cluster %s: %w", meta.Name, err)
+				}
+			}
+			return nil
+		}})
 	}
 
 	if h.cfg.Viz.CondorBackend == "restd" {

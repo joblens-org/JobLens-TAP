@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,7 +14,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/store"
 )
 
@@ -23,7 +27,7 @@ func newReadyTestHandler(t *testing.T, cfg *config.Config) *ReadyHandler {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	return NewReadyHandler(cfg, st)
+	return NewReadyHandler(cfg, st, nil, nil)
 }
 
 func readyResponse(t *testing.T, h *ReadyHandler) (int, string) {
@@ -51,6 +55,18 @@ func readyStatusServer(t *testing.T, status int) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func readyESServer(t *testing.T, status int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"version":{"number":"8.12.0"},"tagline":"You Know, for Search"}`))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -165,6 +181,62 @@ func TestReadyHonorsTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("超时未生效，耗时 %s", elapsed)
+	}
+}
+
+func newReadyTestHandlerWithES(t *testing.T, cfg *config.Config,
+	esMgr *repository.ClientManager, clusterMgr *cluster.Manager) *ReadyHandler {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "ready.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return NewReadyHandler(cfg, st, esMgr, clusterMgr)
+}
+
+func newClusterManager(t *testing.T, schemeURL string) *cluster.Manager {
+	t.Helper()
+	mgr := cluster.NewManager(schemeURL, time.Minute)
+	if err := mgr.InitialFetch(context.Background()); err != nil {
+		t.Fatalf("initial fetch: %v", err)
+	}
+	return mgr
+}
+
+func TestReadyESFailureIsUnready(t *testing.T) {
+	es := readyStatusServer(t, http.StatusInternalServerError)
+	management := readyJSONServer(t, fmt.Sprintf(
+		`{"clusters":[{"cluster_name":"c1","cluster_type":"condor","enabled":true,"extra":{"es_url":%q}}],"total":1}`,
+		es.URL))
+	registry := readyJSONServer(t, `{"services":[]}`)
+	restd := readyStatusServer(t, http.StatusOK)
+
+	cfg := readyTestConfig(management.URL, registry.URL, restd.URL)
+	clusterMgr := newClusterManager(t, management.URL)
+	h := newReadyTestHandlerWithES(t, cfg, repository.NewClientManager(clusterMgr), clusterMgr)
+
+	code, body := readyResponse(t, h)
+	if code != http.StatusServiceUnavailable || body != `{"status":"unready"}` {
+		t.Fatalf("code=%d body=%s", code, body)
+	}
+}
+
+func TestReadyESHealthyIsReady(t *testing.T) {
+	es := readyESServer(t, http.StatusOK)
+	management := readyJSONServer(t, fmt.Sprintf(
+		`{"clusters":[{"cluster_name":"c1","cluster_type":"condor","enabled":true,"extra":{"es_url":%q}}],"total":1}`,
+		es.URL))
+	registry := readyJSONServer(t, `{"services":[]}`)
+	restd := readyStatusServer(t, http.StatusOK)
+
+	cfg := readyTestConfig(management.URL, registry.URL, restd.URL)
+	clusterMgr := newClusterManager(t, management.URL)
+	h := newReadyTestHandlerWithES(t, cfg, repository.NewClientManager(clusterMgr), clusterMgr)
+
+	code, body := readyResponse(t, h)
+	if code != http.StatusOK || body != `{"status":"ready"}` {
+		t.Fatalf("code=%d body=%s", code, body)
 	}
 }
 

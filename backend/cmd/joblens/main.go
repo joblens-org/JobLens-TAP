@@ -234,7 +234,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 
 	querySvc := service.NewQueryService(cfg, esMgr, clusterMgr)
 	healthHandler := handler.NewHealthHandler(esMgr, Version, GitCommit, BuildTime)
-	readyHandler := handler.NewReadyHandler(cfg, st)
+	readyHandler := handler.NewReadyHandler(cfg, st, esMgr, clusterMgr)
 	timeseriesHandler := handler.NewTimeSeriesHandler(esMgr, querySvc)
 
 	// 创建路由（TAP 中间件链顺序不可变更）
