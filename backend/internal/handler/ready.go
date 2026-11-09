@@ -210,22 +210,46 @@ func (h *ReadyHandler) checks() []readyCheck {
 		}
 	}
 
-	// 图表数据源：逐集群 ping ES。集群列表来自管理 API 的启用集群（EnabledMetas），
+	// 图表数据源：逐启用集群 ping ES。集群列表来自管理 API 的启用集群（EnabledMetas），
 	// 不依赖惰性创建的客户端，因此「还没有任何查询发生过」也能发现数据面不可用。
+	// 各集群并发探测：客户端创建自带 5s 超时，串行会把就绪判定拖到十几秒。
 	if h.esManager != nil && h.clusterMgr != nil {
 		checks = append(checks, readyCheck{name: "elasticsearch", probe: func(ctx context.Context) error {
 			metas := h.clusterMgr.EnabledMetas()
 			if len(metas) == 0 {
 				return nil
 			}
+			errCh := make(chan error, len(metas))
+			var wg sync.WaitGroup
 			for _, meta := range metas {
-				client, _, err := h.esManager.GetClientForCluster(meta.Name)
-				if err != nil {
-					return fmt.Errorf("cluster %s: %w", meta.Name, err)
-				}
-				if err := client.Ping(ctx); err != nil {
-					return fmt.Errorf("cluster %s: %w", meta.Name, err)
-				}
+				wg.Add(1)
+				go func(name string) {
+					defer wg.Done()
+					client, _, err := h.esManager.GetClientForCluster(name)
+					if err != nil {
+						slog.Warn("readiness es client failed", "cluster", name, "error", err)
+						errCh <- fmt.Errorf("cluster %s: %w", name, err)
+						return
+					}
+					if err := client.Ping(ctx); err != nil {
+						slog.Warn("readiness es ping failed", "cluster", name, "error", err)
+						errCh <- fmt.Errorf("cluster %s: %w", name, err)
+					}
+				}(meta.Name)
+			}
+			done := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			close(errCh)
+			for err := range errCh {
+				return err
 			}
 			return nil
 		}})
