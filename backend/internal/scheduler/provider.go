@@ -4,7 +4,9 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -118,6 +120,55 @@ func toShanghaiTime(v any) string {
 	return time.Unix(ts, 0).In(shanghaiTZ).Format(shanghaiTimeLayout)
 }
 
+// ParseShanghaiTime 解析 toShanghaiTime 产出的 "YYYY-MM-DD HH:MM:SS"（上海 +8、
+// 无时区后缀）字符串；空串/格式不符返回 (zero, false)。消费方（如 ES 查询）
+// 必须先经本函数归一——ES 把无时区的裸时间串解释为 UTC，直接下发会差 8 小时。
+func ParseShanghaiTime(value string) (time.Time, bool) {
+	if strings.TrimSpace(value) == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.ParseInLocation(shanghaiTimeLayout, value, shanghaiTZ)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// condorRequestMemoryMB 取 Condor classad RequestMemory（restd 小写键
+// requestmemory，CLI 小写化后同构）：HTCondor 在 classad 中把申请内存归一为
+// MiB 整数（提交侧 request_memory = 2GB 等任意单位写入前已换算）。
+// 缺失 / 0 / 负数 / 非有限值 / 非法形态一律返回 0（= 无申请量，调用方不落键，
+// 不把缺失伪装成实测 0）。字符串数字容忍与 safeInt 既有语义一致。
+func condorRequestMemoryMB(value any) float64 {
+	var parsed float64
+	switch v := value.(type) {
+	case float64:
+		parsed = v
+	case int:
+		parsed = float64(v)
+	case int64:
+		parsed = float64(v)
+	case json.Number:
+		text, err := v.Float64()
+		if err != nil {
+			return 0
+		}
+		parsed = text
+	case string:
+		text, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0
+		}
+		parsed = text
+	default:
+		return 0
+	}
+	if math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
 // strSlice 取字符串数组字段（JSON 数组），非数组返回 nil。
 func strSlice(v any) []string {
 	arr, ok := v.([]any)
@@ -220,6 +271,12 @@ func mapCondorClassad(classad map[string]any, schedd string) Job {
 		"schedd":           schedd,
 		// 调度器组字段原值快照（HepJob_RealGroup / AcctGroup 双源，不逐行 fallback）。
 		"scheduler_groups": CondorJobGroups(classad),
+	}
+	// 申请内存（MiB，>0 才落键；缺失不伪装成 0）。Slurm 的 memory 字段为
+	// 带单位字符串（如 "1875M"）且分 per-node/per-cpu 形态，归一规则未定，
+	// 暂不下发——待与组维度统一设计（R6）一并处理。
+	if memRequest := condorRequestMemoryMB(classad["requestmemory"]); memRequest > 0 {
+		raw["mem_request_mb"] = memRequest
 	}
 	return Job{
 		JobID:     jobID,

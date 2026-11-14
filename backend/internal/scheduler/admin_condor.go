@@ -9,7 +9,9 @@ import (
 )
 
 // admin 投影在 legacy 基础上追加 AcctGroup（scheduler_groups 双源需要）。
-const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RealGroup,AcctGroup"
+// adminCondorProjection admin 全量查询投影；RequestMemory 为 2026-11 R2 新增
+// （mem_request_mb 申请内存来源）。
+const adminCondorProjection = "Owner,ClusterId,ProcId,Qdate,JobStatus,JobStartDate,RemoteHost,HepJob_JobType,HepJob_RealGroup,AcctGroup,RequestMemory"
 
 func (p *CondorRestdProvider) QueryAdmin(ctx context.Context, filter AdminJobFilter) (AdminSnapshot, error) {
 	constraint, err := filter.condorConstraint()

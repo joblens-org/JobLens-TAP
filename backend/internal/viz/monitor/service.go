@@ -118,6 +118,11 @@ type Service struct {
 	signer         monitorSigner
 	cursorTTL      time.Duration
 
+	// peakMu 保护 peakCache（PeakByJobs 的峰值 TTL 缓存）；惰性初始化，
+	// 测试里直接构造 Service 字面量时零值可用。
+	peakMu    sync.Mutex
+	peakCache map[string]peakEntry
+
 	// collectTrigger 是 job_opt / agent collect 复用的单 tag 采集触发接缝；
 	// 由 SetCollectTrigger 注入（生产封装 service.CollectionService.TriggerCollection）。
 	collectTrigger       CollectTriggerFunc

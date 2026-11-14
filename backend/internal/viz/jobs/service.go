@@ -373,6 +373,10 @@ func adminJobRow(job AdminJob) map[string]any {
 	if job.Groups != nil && job.Groups.Scheduler != "" {
 		row["scheduler_groups"] = *job.Groups
 	}
+	// 申请内存与用户路径 Raw 同键同构（MiB，>0 才落键）。
+	if job.MemRequestMB > 0 {
+		row["mem_request_mb"] = job.MemRequestMB
+	}
 	return row
 }
 

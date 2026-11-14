@@ -901,6 +901,11 @@ type fakeLive struct {
 	refs  []monitor.JobRef
 	rows  []monitor.JobLive
 	err   error
+
+	peakCalls int
+	peakRefs  []monitor.PeakRef
+	peaks     []monitor.JobPeak
+	peakErr   error
 }
 
 func (f *fakeLive) LatestByJobs(_ context.Context, rc *jobs.ResolvedCluster, refs []monitor.JobRef) ([]monitor.JobLive, error) {
@@ -908,6 +913,13 @@ func (f *fakeLive) LatestByJobs(_ context.Context, rc *jobs.ResolvedCluster, ref
 	f.rc = rc
 	f.refs = append([]monitor.JobRef(nil), refs...)
 	return f.rows, f.err
+}
+
+func (f *fakeLive) PeakByJobs(_ context.Context, rc *jobs.ResolvedCluster, refs []monitor.PeakRef) ([]monitor.JobPeak, error) {
+	f.peakCalls++
+	f.rc = rc
+	f.peakRefs = append([]monitor.PeakRef(nil), refs...)
+	return f.peaks, f.peakErr
 }
 
 // liveJobRows 构造 RUNNING（有样本/无样本各一，job_type 覆盖 HepJob_JobType 与
@@ -1020,6 +1032,89 @@ func TestRunningJobsLiveMergesBaseAndLiveFields(t *testing.T) {
 	wantRefs := []monitor.JobRef{{JobID: "21601.0", Tag: "tagA"}, {JobID: "21602.0", Tag: "tagA"}}
 	if !reflect.DeepEqual(fake.refs, wantRefs) {
 		t.Fatalf("refs=%v want %v", fake.refs, wantRefs)
+	}
+	// peakRefs：有开始时间的 RUNNING 行进峰值查询（Since=jobStartTime），无开始
+	// 时间/IDLE 不进。
+	wantPeakRefs := []monitor.PeakRef{
+		{JobID: "21601.0", Tag: "tagA", Since: "2026-11-03T09:00:00+08:00"},
+		{JobID: "21602.0", Tag: "tagA", Since: "2026-11-03T09:30:00+08:00"},
+	}
+	if !reflect.DeepEqual(fake.peakRefs, wantPeakRefs) {
+		t.Fatalf("peakRefs=%v want %v", fake.peakRefs, wantPeakRefs)
+	}
+}
+
+// 申请内存 + 峰值内存（2026-11 R2）：mem_request_mb 透传调度器行（>0 才出现）；
+// 峰值 = max(ES 自开始最大值, 当前最新样本)——无峰值结果的行由最新样本兜底，
+// 两者皆 0 时 omitempty 缺席；峰值查询失败降级（端点 200，mem_peak_mb 缺席）。
+func TestRunningJobsLiveMemRequestAndPeak(t *testing.T) {
+	rows := []map[string]any{
+		{
+			"jobId": "1.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "alice", "HepJob_JobType": "jupyter",
+			"jobStartTime": "2026-11-03T09:00:00+08:00", "mem_request_mb": float64(2048),
+		},
+		{
+			"jobId": "2.0", "jobStatus": "RUNNING", "_cluster_tag": "tagA",
+			"owner": "bob", "HepJob_JobType": "vnc",
+			"jobStartTime": "2026-11-03T09:30:00+08:00",
+		},
+	}
+	fake := &fakeLive{
+		rows: []monitor.JobLive{
+			{JobID: "1.0", Tag: "tagA", CPUPercent: 10, MemMB: 1024, CPUSampleTime: "t"},
+			{JobID: "2.0", Tag: "tagA", CPUPercent: 20, MemMB: 3000, CPUSampleTime: "t"},
+		},
+		peaks: []monitor.JobPeak{{JobID: "1.0", Tag: "tagA", MemMaxMB: 4096}},
+	}
+	r := newLiveRouter(t, rows, fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c1")
+	if code != http.StatusOK {
+		t.Fatalf("code=%d body=%v", code, body)
+	}
+	got := liveResponseRows(t, body)
+	if len(got) != 2 {
+		t.Fatalf("应有两行：%v", got)
+	}
+	// 行 1：申请内存透传；峰值取 max(4096, 1024)=4096（缓存值更高）。
+	if got[0]["mem_request_mb"] != float64(2048) {
+		t.Fatalf("mem_request_mb = %v, want 2048", got[0]["mem_request_mb"])
+	}
+	if got[0]["mem_peak_mb"] != float64(4096) {
+		t.Fatalf("mem_peak_mb = %v, want 4096", got[0]["mem_peak_mb"])
+	}
+	// 行 2：无申请内存键；无峰值结果 → 最新样本兜底 3000（峰值单调不减）。
+	if _, exists := got[1]["mem_request_mb"]; exists {
+		t.Fatalf("无申请内存不应出现该键：%v", got[1])
+	}
+	if got[1]["mem_peak_mb"] != float64(3000) {
+		t.Fatalf("mem_peak_mb = %v, want 3000（最新样本兜底）", got[1]["mem_peak_mb"])
+	}
+}
+
+// 峰值查询失败降级：端点仍 200、基础与最新样本字段完整，mem_peak_mb 缺席
+// （峰值为增强字段，不让整个 live 端点 502）。
+func TestRunningJobsLivePeakErrorDegrades(t *testing.T) {
+	fake := &fakeLive{
+		rows:    []monitor.JobLive{{JobID: "21601.0", Tag: "tagA", CPUPercent: 10, MemMB: 512, CPUSampleTime: "t"}},
+		peakErr: errors.New("es down"),
+	}
+	r := newLiveRouter(t, liveJobRows(), fake)
+	code, body := doGet(t, r, "/api/v2/joblens/running_jobs_live?cluster_name=c1")
+	if code != http.StatusOK {
+		t.Fatalf("峰值失败应降级 200，实际 %d body=%v", code, body)
+	}
+	rows := liveResponseRows(t, body)
+	if len(rows) == 0 {
+		t.Fatal("行不应丢失")
+	}
+	if rows[0]["mem_mb"] != float64(512) {
+		t.Fatalf("最新样本不受峰值降级影响：%v", rows[0]["mem_mb"])
+	}
+	for _, row := range rows {
+		if _, exists := row["mem_peak_mb"]; exists {
+			t.Fatalf("峰值失败时 mem_peak_mb 应缺席：%v", row)
+		}
 	}
 }
 

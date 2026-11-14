@@ -87,6 +87,9 @@ type collectService interface {
 // fake）。与 monitorService/checkService 分离，避免破坏既有 fake（接口隔离）。
 type liveService interface {
 	LatestByJobs(ctx context.Context, rc *jobs.ResolvedCluster, refs []monitor.JobRef) ([]monitor.JobLive, error)
+	// PeakByJobs 是内存峰值增强字段（2026-11 R2b）：失败由调用方降级，不参与
+	// 端点成败判定。
+	PeakByJobs(ctx context.Context, rc *jobs.ResolvedCluster, refs []monitor.PeakRef) ([]monitor.JobPeak, error)
 }
 
 // timeseriesService 是 cluster_timeseries 的接缝（生产 *monitor.Service 方法值，
@@ -343,6 +346,11 @@ const runningJobsLiveLimit = 500
 // 字段（复合键 [cluster_tag, job_id] join；无样本作业 live 字段零值、采样时间为空）。
 // Groups 为 scheduler_groups 原值快照（Spec 新契约）：仅有真实调度器来源的行
 // 携带该对象（指针 + omitempty），legacy 行键缺席；旧 group 字段语义不变。
+//
+// MemRequestMB / MemPeakMB（2026-11 R2）：申请内存来自调度器行 mem_request_mb
+// （Condor RequestMemory，MiB；Slurm 归一规则未定暂缺），峰值 = max(自作业开始
+// 的 ES mem_rss_kb 最大值, 当前最新样本)——与最新样本取 max 保证峰值单调不减。
+// 两者 0（未上报/无样本）时 omitempty 缺席，与"未采样"语义分开。
 type runningJobsLiveRow struct {
 	JobID        string                      `json:"job_id"`
 	ClusterTag   string                      `json:"cluster_tag"`
@@ -359,6 +367,9 @@ type runningJobsLiveRow struct {
 	PID           string  `json:"pid"`
 	CPUSampleTime string  `json:"cpu_sample_time"`
 	NetSampleTime string  `json:"net_sample_time"`
+
+	MemRequestMB float64 `json:"mem_request_mb,omitempty"`
+	MemPeakMB    float64 `json:"mem_peak_mb,omitempty"`
 }
 
 // runningJobsLiveResult 是 running_jobs_live 的响应数据；Jobs 恒非 nil（空序列化
@@ -443,7 +454,15 @@ func (h *jobHandler) runningJobsLive(c *gin.Context) {
 		abortDetail(c, http.StatusBadGateway, liveErr.Error())
 		return
 	}
-	WriteOK(c, runningJobsLiveResult{Jobs: runningJobsLiveRows(kept, liveRows)}, nil)
+	// 峰值是增强字段（R2b）：失败降级为缺席 + warn 日志，不让整个 live 端点 502
+	// （最新样本仍完整可用；峰值为慢变量，下一轮轮询自然恢复）。
+	peaks, peakErr := h.live.PeakByJobs(c.Request.Context(), rc, livePeakRefs(kept))
+	peakAvailable := peakErr == nil
+	if !peakAvailable {
+		slog.Warn("running_jobs_live peak query degraded", "cluster", clusterName, "error", peakErr)
+		peaks = nil
+	}
+	WriteOK(c, runningJobsLiveResult{Jobs: runningJobsLiveRows(kept, liveRows, peaks, peakAvailable)}, nil)
 }
 
 // selectRunningJobsLiveRows 过滤 RUNNING 行（键 jobStatus，对齐 BuildOverview 的
@@ -498,12 +517,42 @@ func authorizedJobRefs(rows []map[string]any) []monitor.JobRef {
 	return refs
 }
 
+// livePeakRefs 从调度器作业行构造峰值查询单元（复合键去重、顺序与行序一致）：
+// Since 取行内 jobStartTime（用户路径上海裸格式 / admin 路径 RFC3339，PeakByJobs
+// 自行归一）。无开始时间的行不进峰值查询（无法安全设下界，不做无界扫描）。
+func livePeakRefs(rows []map[string]any) []monitor.PeakRef {
+	refs := make([]monitor.PeakRef, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		tag := jobRowString(row, "_cluster_tag")
+		jobID := jobRowString(row, "jobId")
+		startTime := jobRowString(row, "jobStartTime")
+		if tag == "" || jobID == "" || startTime == "" {
+			continue
+		}
+		key := tag + "\x00" + jobID
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		refs = append(refs, monitor.PeakRef{JobID: jobID, Tag: tag, Since: startTime})
+	}
+	return refs
+}
+
 // runningJobsLiveRows 把截断后的 RUNNING 行与实时样本按复合键 join 成响应行：
 // 基础字段取自调度器行，live 字段查 liveByKey（无样本时零值、两采样时间为空）。
-func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive) []runningJobsLiveRow {
+// 峰值按 peakByKey join 后与当前最新样本取 max（缓存轮次之间的新高点由最新
+// 样本兜住，峰值单调不减）；peakAvailable=false（峰值查询失败降级）时整列
+// 缺席——不用最新样本冒充峰值。峰值与最新样本皆 0 → omitempty 缺席。
+func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive, peaks []monitor.JobPeak, peakAvailable bool) []runningJobsLiveRow {
 	liveByKey := make(map[string]monitor.JobLive, len(liveRows))
 	for _, liveRow := range liveRows {
 		liveByKey[liveRow.Tag+"\x00"+liveRow.JobID] = liveRow
+	}
+	peakByKey := make(map[string]float64, len(peaks))
+	for _, peak := range peaks {
+		peakByKey[peak.Tag+"\x00"+peak.JobID] = peak.MemMaxMB
 	}
 	out := make([]runningJobsLiveRow, 0, len(rows))
 	for _, row := range rows {
@@ -515,6 +564,13 @@ func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive) []ru
 		var groups *scheduler.JobGroupMetadata
 		if meta := scheduler.GroupMetadataFromRow(row); meta.Scheduler != "" {
 			groups = &meta
+		}
+		memPeak := 0.0
+		if peakAvailable {
+			memPeak = peakByKey[tag+"\x00"+jobID]
+			if live.MemMB > memPeak {
+				memPeak = live.MemMB
+			}
 		}
 		out = append(out, runningJobsLiveRow{
 			JobID:        jobID,
@@ -532,6 +588,9 @@ func runningJobsLiveRows(rows []map[string]any, liveRows []monitor.JobLive) []ru
 			PID:           live.PID,
 			CPUSampleTime: live.CPUSampleTime,
 			NetSampleTime: live.NetSampleTime,
+
+			MemRequestMB: jobRowFloat(row, "mem_request_mb"),
+			MemPeakMB:    memPeak,
 		})
 	}
 	return out
@@ -709,6 +768,27 @@ func jobRowString(row map[string]any, key string) string {
 		return text
 	}
 	return jsonScalarString(value)
+}
+
+// jobRowFloat 取调度器作业行的数值字段（mem_request_mb 等新增键）：缺失/None/
+// 非数值形态 → 0（调用方以 >0 判定有效性，不把缺失伪装成实测 0）。
+func jobRowFloat(row map[string]any, key string) float64 {
+	switch value := row[key].(type) {
+	case float64:
+		return value
+	case int:
+		return float64(value)
+	case int64:
+		return float64(value)
+	case json.Number:
+		parsed, err := value.Float64()
+		if err != nil {
+			return 0
+		}
+		return parsed
+	default:
+		return 0
+	}
 }
 
 // queryClusters 对齐 query_clusters（joblens.py:162-182）：新信封 ok(list)。

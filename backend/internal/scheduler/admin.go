@@ -34,6 +34,9 @@ type AdminJob struct {
 	Slot         string
 	HepJobType   string
 	HepRealGroup string
+	// MemRequestMB 是申请内存（MiB，Condor RequestMemory 归一值；0 = 未上报）。
+	// Slurm 带单位字符串的归一规则未定，暂不填充。
+	MemRequestMB float64
 	// Groups 是调度器组字段原值快照（scheduler_groups），由两类 admin mapper
 	// 统一填充；仅供展示与聚合，不参与筛选（AdminJobFilter 仍按 HepRealGroup）。
 	Groups JobGroupMetadata
@@ -209,6 +212,8 @@ func adminCondorJob(raw map[string]any) (AdminJob, error) {
 	job := AdminJob{JobID: fmt.Sprintf("%d.%d", safeInt(raw["clusterid"]), safeInt(raw["procid"])), Owner: strValue(raw["owner"]), Status: status, SubmittedAt: submitted, StartedAt: adminOptionalTimestamp(raw["jobstartdate"]), Nodes: []string{}}
 	job.HepJobType, _ = raw["hepjob_jobtype"].(string)
 	job.HepRealGroup, _ = raw["hepjob_realgroup"].(string)
+	// 申请内存（MiB；0 = 未上报，不落 wire 键）。
+	job.MemRequestMB = condorRequestMemoryMB(raw["requestmemory"])
 	// 组字段原值快照（RealGroup / AcctGroup 双源）。
 	job.Groups = CondorJobGroups(raw)
 	hosts := strings.FieldsFunc(strValue(raw["remotehost"]), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
