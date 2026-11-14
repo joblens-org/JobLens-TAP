@@ -29,6 +29,8 @@ export interface OverviewDataContext {
   groupDimension: GroupDimensionId | null
   /** 是否已选集群（「在作业列表中查看」入口在未选集群时禁用） */
   hasCluster: boolean
+  /** 当前逻辑集群名（R3：作业 ID 跳详情页需要 cluster_name 参数） */
+  clusterName: string
 }
 
 /** 总览注册表覆盖的面板类型（与 panelRegistry 键保持一致） */
@@ -111,6 +113,7 @@ export function resolveOverviewPanelProps(
           ? LEGACY_GROUP_COLUMN_LABEL
           : (groupUnavailable ? GROUP_DIMENSION_UNAVAILABLE_TEXT : null)),
       groupUnavailable,
+      clusterName: context.clusterName,
     }
   }
   return undefined

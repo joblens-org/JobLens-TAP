@@ -219,6 +219,7 @@ const panelContext = computed<OverviewDataContext>(() => ({
   ts: tsPanels.value,
   groupDimension: groupDimension.value,
   hasCluster: clusterName.value !== '',
+  clusterName: clusterName.value,
 }))
 
 /** 时序档位段选选项（值域与 TimeseriesRange 对齐，档位映射在 useClusterOverview） */

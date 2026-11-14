@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { JobLiveRow } from '@/api/joblens'
 import { jobKey } from '@/api/joblens'
 
-import { buildJobsTableRows, formatDurationSince, formatMiB } from '../jobsTableRows'
+import { buildJobsTableRows, formatCpuPercent, formatDurationSince, formatMiB } from '../jobsTableRows'
 
 function liveRow(overrides: Partial<JobLiveRow> = {}): JobLiveRow {
   return {
@@ -128,6 +128,43 @@ describe('buildJobsTableRows 基础列', () => {
   it('开始时间渲染为本地时区 "YYYY-MM-DD HH:mm:ss" 文本', () => {
     const [row] = buildJobsTableRows([liveRow()], NOW)
     expect(row.startTime).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+  })
+})
+
+describe('R2 CPU/内存展示（2026-11：格式化 + 峰值 + 申请内存）', () => {
+  it('formatCpuPercent：1 位小数，全精度噪声被截断', () => {
+    expect(formatCpuPercent(12.5)).toBe('12.5%')
+    expect(formatCpuPercent(0.6000164066986207)).toBe('0.6%')
+    expect(formatCpuPercent(9.9136829478)).toBe('9.9%')
+    expect(formatCpuPercent(0)).toBe('0%')
+    expect(formatCpuPercent(250)).toBe('250%')
+  })
+
+  it('cpuNum/memNum 保留原始数值（着色与占比条用），族缺失时为 0', () => {
+    const [row] = buildJobsTableRows([liveRow()], NOW)
+    expect(row.cpuNum).toBe(12.5)
+    expect(row.memNum).toBe(2048)
+    const [missing] = buildJobsTableRows([liveRow({ cpu_sample_time: '' })], NOW)
+    expect(missing.cpuNum).toBe(0)
+    expect(missing.memNum).toBe(0)
+  })
+
+  it('峰值内存独立于 cpumem 族有效性：>0 即展示，最近样本 — 时仍可有值', () => {
+    const [row] = buildJobsTableRows(
+      [liveRow({ cpu_sample_time: '', mem_peak_mb: 4096.5 })],
+      NOW,
+    )
+    expect(row.mem).toBe(DASH)
+    expect(row.memPeak).toBe('4096.5 MiB')
+    // 缺席/0（查询失败降级或无样本）→ —
+    expect(buildJobsTableRows([liveRow({ mem_peak_mb: undefined })], NOW)[0].memPeak).toBe(DASH)
+    expect(buildJobsTableRows([liveRow({ mem_peak_mb: 0 })], NOW)[0].memPeak).toBe(DASH)
+  })
+
+  it('申请内存：>0 保留原始 MiB 数值（占比条分母），缺失/0 归一为 0（不画条）', () => {
+    expect(buildJobsTableRows([liveRow({ mem_request_mb: 2048 })], NOW)[0].memRequest).toBe(2048)
+    expect(buildJobsTableRows([liveRow()], NOW)[0].memRequest).toBe(0)
+    expect(buildJobsTableRows([liveRow({ mem_request_mb: 0 })], NOW)[0].memRequest).toBe(0)
   })
 })
 

@@ -9,9 +9,10 @@
  * - 时序 null 契约红线：metrics 值序列元素 null = 该桶无样本（断线），
  *   转换只做键选取、原样透传，禁止 ?? 0 之类的补零。
  * - 六个 ts 面板共享四个请求：ts_cpu/ts_mem 共用 cpumem|none、
- *   ts_gpu_util/ts_gpu_mem 共用 gpu|none、ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none
+ *   ts_cpu_by_host 用 cpumem|host、ts_conn 用 net|none
  *   （Task2 接缝：面板键/组合/metric 绑定由 DEFAULT_OVERVIEW_DASHBOARD 经
- *   queryPlanner.planTimeseriesRequests 推导，本文件不再手工维护第二份列表）。
+ *   queryPlanner.planTimeseriesRequests 推导，本文件不再手工维护第二份列表；
+ *   2026-11 R4 移除 GPU 面板后 gpu|none 请求随之消失）。
  * - liveLoaded：首次 running_jobs_live 成功即置 true 且不回退，消解 live 空数组的
  *   "未加载/真无作业"二义，是 jobs 面板骨架判定（isOverviewPanelPending）的依据。
  * - 任一 ts 组合失败：tsError 记「时序加载失败（N/M 组合）」供页面渲染警告条（非致命，

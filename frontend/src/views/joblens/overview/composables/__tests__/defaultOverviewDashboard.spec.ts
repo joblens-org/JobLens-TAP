@@ -4,10 +4,11 @@ import { DEFAULT_OVERVIEW_DASHBOARD } from '../defaultOverviewDashboard'
 
 /**
  * 默认布局契约：面板 id/type/metric 与方案 v4.1 Task 7 brief 一致——
- * jobtype 卡、dist_host、dist_group、六个 ts 面板、jobs_table（type 'jobs'）。
+ * jobtype 卡、dist_host、dist_group、四个 ts 面板、jobs_table（type 'jobs'）。
  * ts 面板的 metric.collector/output 与 useClusterOverview 的数据源对齐：
  *   ts_cpu(cpumem cpu_percent) ts_mem(cpumem mem_mb) ts_conn(net connections)
- *   ts_cpu_by_host(cpumem/host cpu_percent) ts_gpu_util(gpu gpu_util) ts_gpu_mem(gpu mem_mb)
+ *   ts_cpu_by_host(cpumem/host cpu_percent)
+ * 2026-11 R4：GPU 面板（ts_gpu_util/ts_gpu_mem）按决策移除（集群无 GPU）。
  */
 const EXPECTED_PANELS: Array<{
   id: string
@@ -23,8 +24,6 @@ const EXPECTED_PANELS: Array<{
   { id: 'ts_mem', type: 'line', collector: 'cpumem', output: 'mem_mb', groupBy: 'none' },
   { id: 'ts_conn', type: 'line', collector: 'net', output: 'connections', groupBy: 'none' },
   { id: 'ts_cpu_by_host', type: 'line', collector: 'cpumem', output: 'cpu_percent', groupBy: 'host' },
-  { id: 'ts_gpu_util', type: 'line', collector: 'gpu', output: 'gpu_util', groupBy: 'none' },
-  { id: 'ts_gpu_mem', type: 'line', collector: 'gpu', output: 'mem_mb', groupBy: 'none' },
   { id: 'jobs_table', type: 'jobs', collector: 'live', output: 'jobs' },
 ]
 
@@ -89,7 +88,6 @@ describe('DEFAULT_OVERVIEW_DASHBOARD', () => {
       ['dist_host', 'dist_group'],
       ['ts_cpu', 'ts_mem'],
       ['ts_conn', 'ts_cpu_by_host'],
-      ['ts_gpu_util', 'ts_gpu_mem'],
     ]
     for (const [left, right] of pairs) {
       expect(byId(left).grid.w, `${left} 半幅 w=6`).toBe(6)
@@ -103,7 +101,6 @@ describe('DEFAULT_OVERVIEW_DASHBOARD', () => {
       'dist_host', 'dist_group',
       'ts_cpu', 'ts_mem',
       'ts_conn', 'ts_cpu_by_host',
-      'ts_gpu_util', 'ts_gpu_mem',
       'jobs_table',
     ])
   })

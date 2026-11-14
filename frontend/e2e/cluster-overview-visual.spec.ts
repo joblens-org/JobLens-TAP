@@ -68,18 +68,18 @@ test('V1 mobile 390：分布/图表单列全宽（≥300px），面板按序堆�
   // dist_group 紧随 dist_host 之下（下一行），不再是桌面左右半列
   expect(group!.y).toBeGreaterThanOrEqual(host!.y + host!.height - 1)
 
-  // 阅读顺序保持：表格是最后一个面板（时序面板都在其上方）
+  // 阅读顺序保持：表格是最后一个面板（时序面板都在其上方；R4 后最后的时序是 ts_cpu_by_host）
   const table = await page.locator('[gs-id="jobs_table"]').boundingBox()
-  const lastTs = await page.locator('[gs-id="ts_gpu_mem"]').boundingBox()
+  const lastTs = await page.locator('[gs-id="ts_cpu_by_host"]').boundingBox()
   expect(table!.y).toBeGreaterThanOrEqual(lastTs!.y + lastTs!.height - 1)
 
   await page.screenshot({ path: `${SHOTS}/mobile-390.png`, fullPage: true })
 })
 
 // ---------------------------------------------------------------------------
-// V2 语义标题 + GPU 合法空数据的显式空态（不渲染假空坐标）
+// V2 语义标题（GPU 面板已移除：负断言确认不存在）
 // ---------------------------------------------------------------------------
-test('V2 desktop：每个面板有可见语义标题；GPU 空数据显示暂无数据且无 canvas 假图', async ({ page }) => {
+test('V2 desktop：每个面板有可见语义标题；GPU 面板已移除（R4）', async ({ page }) => {
   const hub = baseHub()
   await page.setViewportSize({ width: 1280, height: 800 })
   await openOverview(page, hub)
@@ -97,50 +97,12 @@ test('V2 desktop：每个面板有可见语义标题；GPU 空数据显示暂无
     await expect(page.locator(`[gs-id="${id}"]`).getByText(title, { exact: true })).toBeVisible()
   }
 
-  // GPU 无采集数据（fixture gpu|none 恒空）：显式「暂无数据」空态，不渲染假空坐标
-  for (const id of ['ts_gpu_util', 'ts_gpu_mem']) {
-    await expect(page.locator(`[gs-id="${id}"]`)).toContainText(/无.*数据|暂无|No data/)
-    await expect(page.locator(`[gs-id="${id}"] canvas`)).toHaveCount(0)
-  }
+  // 2026-11 R4：GPU 时序面板已移除（集群无 GPU），原 GPU 空态断言删除；
+  // 面板不存在的负断言由本套件末尾的布局清单承担。
+  await expect(page.locator('[gs-id="ts_gpu_util"]')).toHaveCount(0)
+  await expect(page.locator('[gs-id="ts_gpu_mem"]')).toHaveCount(0)
 })
 
-// ---------------------------------------------------------------------------
-// V3 GPU 非空 fixture 真实绘图（原套件缺失的覆盖）
-// ---------------------------------------------------------------------------
-test('V3 desktop：GPU 非空 fixture 正常绘图（gpu_util 序列 + GPU mem MiB 轴）', async ({ page }) => {
-  const hub = baseHub()
-  hub.tsByCombo['gpu|none'] = {
-    timestamps: ['2026-11-04T00:00:00+08:00', '2026-11-04T00:01:00+08:00', '2026-11-04T00:02:00+08:00'],
-    metrics: {
-      gpu_util: { total: [55, null, 70] },
-      mem_mb: { total: [1024.5, null, 2048] },
-    },
-  }
-  await page.setViewportSize({ width: 1280, height: 800 })
-  await openOverview(page, hub)
-
-  await expect(page.locator('[gs-id="ts_gpu_util"] canvas').first()).toBeVisible()
-  await expect(page.locator('[gs-id="ts_gpu_mem"] canvas').first()).toBeVisible()
-  await expect(page.locator('[gs-id="ts_gpu_util"]')).not.toContainText(/暂无数据|No data/)
-
-  const options = await collectChartOptions(page)
-  const gpuUtil = options.find((option) =>
-    ((option.series ?? []) as Array<Record<string, unknown>>)[0]?.id === 'gpu_util:')
-  expect(gpuUtil, 'gpu_util 图表存在').toBeTruthy()
-  expect(((gpuUtil!.series as Array<{ data: Array<number | null> }>)[0]!).data).toEqual([55, null, 70])
-
-  // 显式 MiB 单位：所有 mem_mb 图（ts_mem + ts_gpu_mem）y 轴均为 MiB，原值无 1024 缩放
-  const memOptions = options.filter((option) =>
-    ((option.series ?? []) as Array<Record<string, unknown>>)[0]?.id === 'mem_mb:')
-  expect(memOptions.length).toBeGreaterThanOrEqual(2)
-  for (const option of memOptions) {
-    expect(axisOf(option.yAxis).name).toBe('MiB')
-  }
-
-  await page.screenshot({ path: `${SHOTS}/desktop-gpu-nonempty.png`, fullPage: true })
-})
-
-// ---------------------------------------------------------------------------
 // V4 mem 轴 MiB + 时间短标签（浏览器本地，≤14 字符，无 'T'）
 // ---------------------------------------------------------------------------
 test('V4 desktop：mem y 轴 MiB（非 count），x 轴标签为短本地时间', async ({ page }) => {
@@ -212,16 +174,10 @@ test('V5 desktop 1280：jobtype ≤160、单行表 ≤360、两列同行、页�
 })
 // ---------------------------------------------------------------------------
 // V6 稀疏孤立样本必须画出真实 symbol graphic 元素（不是只有坐标轴或 getOption 数据）
+// （R4 移除 GPU 面板后，稀疏样本由 baseHub 的 cpumem|none [100,null,0] 承担）
 // ---------------------------------------------------------------------------
-test('V6 sparse：[100,null,0]/[55,null,70] 孤立点与实测 0 画出真实可见 symbol 元素', async ({ page }) => {
+test('V6 sparse：[100,null,0] 孤立点与实测 0 画出真实可见 symbol 元素', async ({ page }) => {
   const hub = baseHub()
-  hub.tsByCombo['gpu|none'] = {
-    timestamps: ['2026-11-04T00:00:00+08:00', '2026-11-04T00:01:00+08:00', '2026-11-04T00:02:00+08:00'],
-    metrics: {
-      gpu_util: { total: [55, null, 70] },
-      mem_mb: { total: [1024.5, null, 2048] },
-    },
-  }
   // ts_conn 走默认合成 fixture（连续高密度 + 周期断桶、无孤立点）作为连续回归对照组
   await page.setViewportSize({ width: 1280, height: 800 })
   await openOverview(page, hub)
@@ -238,7 +194,7 @@ test('V6 sparse：[100,null,0]/[55,null,70] 孤立点与实测 0 画出真实可
       const instance = component?.exposed?.getInstance?.()
       if (instance && !instance.isDisposed()) {
         instance.getModel().eachSeries((series) => {
-          if (!['gpu_util:', 'cpu_percent:', 'mem_mb:', 'connections:'].includes(series.id)) return
+          if (!['cpu_percent:', 'mem_mb:', 'connections:'].includes(series.id)) return
           const data = series.getData()
           const symbols = [0, 2].map((index) => {
             const el = data.getItemGraphicEl(index)
@@ -260,12 +216,11 @@ test('V6 sparse：[100,null,0]/[55,null,70] 孤立点与实测 0 画出真实可
   })
 
   const byId = (id: string) => graphics.filter((entry) => entry.id === id)
-  expect(byId('gpu_util:')).toHaveLength(1)
   expect(byId('cpu_percent:')).toHaveLength(1)
-  expect(byId('mem_mb:')).toHaveLength(2) // ts_mem + ts_gpu_mem
+  expect(byId('mem_mb:')).toHaveLength(1) // ts_mem（R4 后无 GPU mem 图）
 
   // 稀疏序列：孤立点（index 0/2）有真实绘制元素；不桥接缺失
-  for (const id of ['gpu_util:', 'cpu_percent:', 'mem_mb:']) {
+  for (const id of ['cpu_percent:', 'mem_mb:']) {
     for (const series of byId(id)) {
       expect(series.connectNulls, `${id} must not bridge missing data`).toBe(false)
       expect(series.symbols, `${id} isolated samples (incl. measured 0) must be painted`).toEqual([true, true])
@@ -281,6 +236,6 @@ test('V6 sparse：[100,null,0]/[55,null,70] 孤立点与实测 0 画出真实可
   await page.screenshot({ path: `${SHOTS}/sparse-points-desktop.png`, fullPage: true })
   // 移动端同样必须可见（用户实际看到的 390px 交付形态）
   await page.setViewportSize({ width: 390, height: 844 })
-  await expect(page.locator('[gs-id="ts_gpu_util"] canvas').first()).toBeVisible()
+  await expect(page.locator('[gs-id="ts_cpu"] canvas').first()).toBeVisible()
   await page.screenshot({ path: `${SHOTS}/sparse-points-mobile.png`, fullPage: true })
 })

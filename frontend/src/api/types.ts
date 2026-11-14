@@ -390,6 +390,10 @@ export interface JobLiveRow {
   job_start_time?: string
   cpu_percent: number; mem_mb: number; connections: number; pid: string
   cpu_sample_time: string; net_sample_time: string
+  /** 申请内存（MiB，Condor RequestMemory；>0 才出现，缺失=未上报）。2026-11 R2 */
+  mem_request_mb?: number
+  /** 峰值内存（MiB，自作业开始 max(mem_rss_kb)，与最新样本取 max；查询失败/无样本缺席） */
+  mem_peak_mb?: number
   /** Task1 组元数据（展示专用）；旧后端行键缺席（legacy 行），不参与任何回退 */
   scheduler_groups?: SchedulerGroupMetadata
 }

@@ -190,11 +190,8 @@ test('C1 INK总览live：默认集群/真实统计/真实表格/1h-6h-24h切换/
   }
   expect(axisOf(hostOption!.yAxis).name).toBe('%')
 
-  // GPU 真实无样本（task-5 语义纠正）：显式「暂无数据」空态且不渲染假空坐标。
-  // 旧断言期待"GPU 空时也有空 chart"，固化的是 0..1 假空坐标缺陷，按正确语义修正
-  const gpuPanel = page.locator('[data-panel-id="ts_gpu_util"]')
-  await expect(gpuPanel).toContainText(/无.*数据|暂无|No data/)
-  await expect(gpuPanel.locator('canvas')).toHaveCount(0)
+  // 2026-11 R4：GPU 时序面板已按决策移除（集群无 GPU），不再断言其空态；
+  // 「合法空数据 → 显式空态不渲染假坐标」的语义仍由 unit（panelDispatch）覆盖。
 
   // 真实实时表：行数=live 响应、真实资源、start/duration 非全 —
   await expect.poll(() => capture.liveRows.length).toBeGreaterThan(0)
@@ -202,7 +199,9 @@ test('C1 INK总览live：默认集群/真实统计/真实表格/1h-6h-24h切换/
   const firstRow = capture.liveRows[0] as Record<string, unknown>
   const sampledRow = capture.liveRows.find((row) => String((row as Record<string, unknown>).cpu_sample_time ?? '') !== '')
   expect(sampledRow).toBeTruthy()
-  const cpuText = `${(sampledRow as Record<string, unknown>).cpu_percent}%`
+  // R2：CPU 展示固定 1 位小数（原始全精度值会被格式化），期望值走同一舍入
+  const cpuPercent = Number((sampledRow as Record<string, unknown>).cpu_percent)
+  const cpuText = `${Math.round(cpuPercent * 10) / 10}%`
   await expect(page.locator('.cluster-overview .el-table__body')).toContainText(cpuText)
   expect(String(firstRow.job_start_time ?? '').length).toBeGreaterThan(0)
 

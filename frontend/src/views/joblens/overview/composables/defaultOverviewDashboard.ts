@@ -4,9 +4,12 @@
  * 与 useClusterOverview 的数据源对齐：
  * - type 'jobtype'/'distribution'/'jobs' 为总览页专用面板（overview panelRegistry 分发），
  *   metric.collector 标注数据源域：overview=cluster_overview 分布、live=running_jobs_live；
- * - 六个 ts 面板复用 detail 的 'line' 类型，options.groupBy 标注聚合模式
- *   （与 useClusterOverview.ts 的 TS_PANEL_SPECS 一致）；
+ * - 四个 ts 面板复用 detail 的 'line' 类型，options.groupBy 标注聚合模式
+ *   （与 useClusterOverview.ts 的时序规划一致）；
  * - 总览页用只读布局渲染此配置，不做 detail 页的 section 轮询反推。
+ * - 2026-11 R4：按决策移除 GPU 时序面板（集群无 GPU；详情页 GPU tab 与
+ *   管理页 GPU 字段保留）。请求规划由面板定义推导（queryPlanner），
+ *   删面板即删 gpu|none 请求，无需另改取数层。
  *
  * task-5 布局语义（overview 局部只读 CSS 网格消费）：数组顺序 = DOM 顺序 = 阅读顺序；
  * w 驱动 grid-column span（12 通栏 / 6 半幅两列同行）；h 不再决定渲染高度——
@@ -75,22 +78,6 @@ export const DEFAULT_OVERVIEW_DASHBOARD: DashboardConfigV2 = {
           grid: { x: 6, y: 3, w: 6, h: 4 },
           metric: { collector: 'cpumem', output: 'cpu_percent' },
           options: { groupBy: 'host', unit: 'percent' },
-        },
-        {
-          id: 'ts_gpu_util',
-          type: 'line',
-          title: 'GPU 利用率 (%)',
-          grid: { x: 0, y: 4, w: 6, h: 4 },
-          metric: { collector: 'gpu', output: 'gpu_util' },
-          options: { groupBy: 'none', unit: 'percent' },
-        },
-        {
-          id: 'ts_gpu_mem',
-          type: 'line',
-          title: 'GPU 显存占用 (MiB)',
-          grid: { x: 6, y: 4, w: 6, h: 4 },
-          metric: { collector: 'gpu', output: 'mem_mb' },
-          options: { groupBy: 'none', unit: 'MiB' },
         },
         {
           id: 'jobs_table',

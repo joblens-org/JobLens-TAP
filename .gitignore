@@ -51,3 +51,6 @@ resource-raw-lines.png
 
 # 单体二进制构建产物（go build ./cmd/joblens 默认输出到当前目录）
 backend/joblens
+
+# Playwright 运行产物（全局 config 的 json 报告）
+frontend/e2e-report.json

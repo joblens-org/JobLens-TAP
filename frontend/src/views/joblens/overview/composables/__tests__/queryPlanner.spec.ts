@@ -12,15 +12,15 @@ function comboKey(request: { collector: string; groupBy: string }): string {
 }
 
 describe('planTimeseriesRequests（从默认面板定义推导，删除手工第二份 TS 面板列表）', () => {
-  it('默认面板恰好规划 4 个去重请求组合：六 ts 面板共享四请求', () => {
+  it('默认面板恰好规划 3 个去重请求组合：四 ts 面板共享三请求（R4 移除 GPU 后无 gpu|none）', () => {
     const plan = planTimeseriesRequests(panels)
-    expect(plan.requests.map(comboKey).sort()).toEqual(['cpumem|host', 'cpumem|none', 'gpu|none', 'net|none'].sort())
+    expect(plan.requests.map(comboKey).sort()).toEqual(['cpumem|host', 'cpumem|none', 'net|none'].sort())
   })
 
-  it('bindings 覆盖全部六个 ts 面板，键为 panel.id、metric 为 panel.metric.output', () => {
+  it('bindings 覆盖全部四个 ts 面板，键为 panel.id、metric 为 panel.metric.output', () => {
     const plan = planTimeseriesRequests(panels)
     expect(plan.bindings.map(b => b.key).sort()).toEqual(
-      ['ts_conn', 'ts_cpu', 'ts_cpu_by_host', 'ts_gpu_mem', 'ts_gpu_util', 'ts_mem'].sort(),
+      ['ts_conn', 'ts_cpu', 'ts_cpu_by_host', 'ts_mem'].sort(),
     )
     const byKey = new Map(plan.bindings.map(b => [b.key, b]))
     expect(comboKey(byKey.get('ts_cpu')!.request)).toBe('cpumem|none')
@@ -29,20 +29,16 @@ describe('planTimeseriesRequests（从默认面板定义推导，删除手工第
     expect(byKey.get('ts_mem')!.metric).toBe('mem_mb')
     expect(comboKey(byKey.get('ts_conn')!.request)).toBe('net|none')
     expect(comboKey(byKey.get('ts_cpu_by_host')!.request)).toBe('cpumem|host')
-    expect(comboKey(byKey.get('ts_gpu_util')!.request)).toBe('gpu|none')
-    expect(byKey.get('ts_gpu_util')!.metric).toBe('gpu_util')
-    expect(comboKey(byKey.get('ts_gpu_mem')!.request)).toBe('gpu|none')
-    expect(byKey.get('ts_gpu_mem')!.metric).toBe('mem_mb')
   })
 
-  it('合成新增同源指标面板：请求仍 4 个（共享 cpumem|none），新 binding 存在且不改既有绑定', () => {
+  it('合成新增同源指标面板：请求仍 3 个（共享 cpumem|none），新 binding 存在且不改既有绑定', () => {
     const cpuPanel = panels.find(p => p.id === 'ts_cpu')!
     const clonedPanels: PanelConfig[] = [
       ...panels,
       { ...cpuPanel, id: 'extra-cpu', metric: { collector: 'cpumem', output: 'new_metric' } },
     ]
     const plan = planTimeseriesRequests(clonedPanels)
-    expect(plan.requests).toHaveLength(4)
+    expect(plan.requests).toHaveLength(3)
     const extra = plan.bindings.find(b => b.key === 'extra-cpu')
     expect(extra, '新 binding 存在').toBeDefined()
     expect(comboKey(extra!.request)).toBe('cpumem|none')

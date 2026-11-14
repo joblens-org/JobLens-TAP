@@ -100,9 +100,9 @@ test('A01 无query菜单进入：query_clusters真实行契约+默认选首项+U
   expect(hub.counts['cluster_overview']).toBe(before.overview + 1)
   expect(hub.counts['running_jobs_live']).toBe(before.live + 1)
   const firstRoundTs = hub.tsCombosRequests().slice(before.ts)
-  expect(firstRoundTs).toHaveLength(4)
+  expect(firstRoundTs).toHaveLength(3)
   expect(new Set(firstRoundTs.map((request) => `${request.params.collector}|${request.params.group_by}`)))
-    .toEqual(new Set(['cpumem|none', 'cpumem|host', 'net|none', 'gpu|none']))
+    .toEqual(new Set(['cpumem|none', 'cpumem|host', 'net|none']))
   expect(new Set(firstRoundTs.map((request) => request.params.cluster_name))).toEqual(new Set(['cluster-alpha']))
 
   // query_clusters 真实 wire 行契约：{name, display_name, type, tags}
@@ -324,25 +324,29 @@ test('A05 cpumem-only/net-only/both/neither/actual-zero：—与实测0严格区
     const row = rows.filter({ hasText: owner })
     return (await row.locator('td').nth(column).innerText()).trim()
   }
-  // 列序：0 JobID / 1 Owner / 2 Type / 3 Group / 4 Host / 5 开始 / 6 CPU% / 7 Mem / 8 连接 / 9 时长
+  // 列序：0 JobID / 1 Owner / 2 Type / 3 Group / 4 Host / 5 开始 / 6 CPU% / 7 最近内存 /
+  // 8 峰值内存（2026-11 R2 新增）/ 9 连接 / 10 时长
   expect(await cellOf('u-neither', 6)).toBe('—')
   expect(await cellOf('u-neither', 7)).toBe('—')
   expect(await cellOf('u-neither', 8)).toBe('—')
   expect(await cellOf('u-cpumem', 6)).toBe('12.5%')
   // task-5：Mem 列显式 MiB 契约——最多 2 位小数，整数不强补 .00（旧期望为原始全精度串）
+  // fixture 无 mem_request_mb → 无占比条，纯文本
   expect(await cellOf('u-cpumem', 7)).toBe('440.39 MiB')
   expect(await cellOf('u-cpumem', 8)).toBe('—')
   expect(await cellOf('u-net', 6)).toBe('—')
   expect(await cellOf('u-net', 7)).toBe('—')
-  expect(await cellOf('u-net', 8)).toBe('2')
+  expect(await cellOf('u-net', 9)).toBe('2')
   expect(await cellOf('u-both', 6)).toBe('33.5%')
   expect(await cellOf('u-both', 7)).toBe('512 MiB')
-  expect(await cellOf('u-both', 8)).toBe('9')
+  expect(await cellOf('u-both', 9)).toBe('9')
   expect(await cellOf('u-zero', 6)).toBe('0%')
   expect(await cellOf('u-zero', 7)).toBe('0 MiB')
-  expect(await cellOf('u-zero', 8)).toBe('0')
+  expect(await cellOf('u-zero', 9)).toBe('0')
+  // 峰值内存列：fixture 缺 mem_peak_mb → —（缺席语义，非 0）
+  expect(await cellOf('u-both', 8)).toBe('—')
   // 无样本但已运行：时长列仍可读（开始时间在族有效范围外）；固定 now=start+2h → 精确 2h0m0s
-  const neitherDuration = await cellOf('u-neither', 9)
+  const neitherDuration = await cellOf('u-neither', 10)
   expect(neitherDuration).toBe('2h0m0s')
 
   expect(track.pageErrors).toEqual([])

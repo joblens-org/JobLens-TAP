@@ -56,8 +56,8 @@ const liveRowsFixture: JobLiveRow[] = [
   },
 ]
 
-// 时序 fixture 按 (collector, group_by) 组合组织：六个 ts 面板共享四个请求
-// （ts_cpu/ts_mem 共用 cpumem|none，ts_gpu_util/ts_gpu_mem 共用 gpu|none）。
+// 时序 fixture 按 (collector, group_by) 组合组织：四个 ts 面板共享三个请求
+// （ts_cpu/ts_mem 共用 cpumem|none；R4 移除 GPU 面板后无 gpu|none 组合）。
 const tsFixtures: Record<string, ClusterTimeseries> = {
   'cpumem|none': {
     timestamps: ['t0', 't1', 't2'],
@@ -69,13 +69,6 @@ const tsFixtures: Record<string, ClusterTimeseries> = {
   'net|none': {
     timestamps: ['t0', 't1', 't2'],
     metrics: { connections: { total: [3, 5, null] } },
-  },
-  'gpu|none': {
-    timestamps: ['t0', 't1', 't2'],
-    metrics: {
-      gpu_util: { total: [80, null, 20] },
-      mem_mb: { total: [1024, 512, null] },
-    },
   },
   'cpumem|host': {
     timestamps: ['t0', 't1', 't2'],
@@ -185,7 +178,7 @@ describe('useClusterOverview', () => {
     vi.clearAllMocks()
   })
 
-  it('start 后拉全量数据：overview/live 填充、六个 ts 键齐全、形状转换正确', async () => {
+  it('start 后拉全量数据：overview/live 填充、四个 ts 键齐全、形状转换正确', async () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     await flush()
@@ -198,15 +191,15 @@ describe('useClusterOverview', () => {
       .toEqual([...TS_PANEL_KEYS].sort())
   })
 
-  it('六个 ts 面板的数据源与 brief 对齐：none 模式取 total、host 模式取主机名记录', async () => {
+  it('四个 ts 面板的数据源与 brief 对齐：none 模式取 total、host 模式取主机名记录', async () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     await flush()
 
     const calls = tsCalls()
-    expect(calls).toHaveLength(4)
+    expect(calls).toHaveLength(3)
     expect(new Set(calls.map(c => `${c.collector}|${c.groupBy}`)))
-      .toEqual(new Set(['cpumem|none', 'net|none', 'gpu|none', 'cpumem|host']))
+      .toEqual(new Set(['cpumem|none', 'net|none', 'cpumem|host']))
     // 1h 窗：interval 60s、窗长恰好 1h、from/to 带时区偏移（domain/datetime 生成）
     for (const call of calls) {
       expect(call.interval).toBe('60s')
@@ -235,15 +228,6 @@ describe('useClusterOverview', () => {
       timestamp: ['t0', 't1', 't2'],
       value: { node01: [null, 30.5, 60], node02: [10, null, 20] },
     })
-    // GPU 两键存在且来自 gpu 采集器（fixture gpu|none）
-    expect(composable.tsPanels.value.ts_gpu_util).toEqual({
-      timestamp: ['t0', 't1', 't2'],
-      value: [80, null, 20],
-    })
-    expect(composable.tsPanels.value.ts_gpu_mem).toEqual({
-      timestamp: ['t0', 't1', 't2'],
-      value: [1024, 512, null],
-    })
     // null 契约红线：断线点原样保留，不得 ?? 0
     expect(asSeries(composable.tsPanels.value.ts_cpu.value)[1]).toBeNull()
     expect(asRecord(composable.tsPanels.value.ts_cpu_by_host.value).node01[0]).toBeNull()
@@ -256,7 +240,7 @@ describe('useClusterOverview', () => {
     await flush()
 
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
     const firstTo = tsCalls()[0].to
 
     await vi.advanceTimersByTimeAsync(29_999)
@@ -265,12 +249,12 @@ describe('useClusterOverview', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(2)
     expect(fetchRunningJobsLive).toHaveBeenCalledTimes(2)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 时序 60s 拍未到
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3) // 时序 60s 拍未到
 
     await vi.advanceTimersByTimeAsync(30_000)
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(3) // 60s 拍：快照照常
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 时序 60s 拍重拉
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 时序 60s 拍重拉
     // 窗口 to 随真实时间推进（fake clock 前进了 60s）
     expect(tsCalls()[4].to).not.toBe(firstTo)
     expect(new Date(tsCalls()[4].to).getTime()).toBeGreaterThan(new Date(firstTo).getTime())
@@ -306,7 +290,7 @@ describe('useClusterOverview', () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     await flush()
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
 
     const deferred: Array<(value: ClusterTimeseries) => void> = []
     let deferAll = false
@@ -318,17 +302,17 @@ describe('useClusterOverview', () => {
     })
     deferAll = true
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 60s 拍发出 4 个在途请求
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 60s 拍发出 4 个在途请求
 
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 仍在途：下一 60s 拍跳过，不重叠
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 仍在途：下一 60s 拍跳过，不重叠
 
     for (const resolve of deferred.splice(0)) resolve(emptyTs)
     await flush()
     expect(composable.tsError.value).toBeNull() // 迟到时序响应正常落地
 
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(12) // 空闲后 60s 拍恢复
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(9) // 空闲后 60s 拍恢复
   })
 
   it('时序失败后 60s 拍自动重试恢复（不再依赖档位/集群变化）', async () => {
@@ -336,12 +320,12 @@ describe('useClusterOverview', () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     await flush()
-    expect(composable.tsError.value).toBe('时序加载失败（4/4 组合）')
+    expect(composable.tsError.value).toBe('时序加载失败（3/3 组合）')
 
     respondWithTsFixtures()
     await vi.advanceTimersByTimeAsync(60_000)
     await flush()
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 下一拍重试
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 下一拍重试
     expect(composable.tsError.value).toBeNull() // 恢复后清除
   })
 
@@ -351,19 +335,19 @@ describe('useClusterOverview', () => {
     composable.start()
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
 
     doc.visibilityState = 'hidden'
     doc.fire()
     await vi.advanceTimersByTimeAsync(300_000)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1) // 隐藏暂停：无新增快照
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 隐藏暂停：无新增时序
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3) // 隐藏暂停：无新增时序
 
     doc.visibilityState = 'visible'
     doc.fire()
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(2) // 恢复立即拉快照
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 恢复立即补拉时序（全量）
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 恢复立即补拉时序（全量）
     await vi.advanceTimersByTimeAsync(30_000)
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(3) // 节奏恢复
@@ -396,23 +380,23 @@ describe('useClusterOverview', () => {
     const composable = useClusterOverview(ref('c1'))
     composable.start()
     await flush()
-    expect(tsCalls()).toHaveLength(4)
+    expect(tsCalls()).toHaveLength(3)
 
     composable.timeseriesRange.value = '6h'
     await flush()
-    let calls = tsCalls().slice(4)
-    expect(calls).toHaveLength(4)
+    let calls = tsCalls().slice(3)
+    expect(calls).toHaveLength(3)
     for (const call of calls) {
       expect(call.interval).toBe('5m')
       expect(new Date(call.to).getTime() - new Date(call.from).getTime()).toBe(21_600_000)
     }
     expect(new Set(calls.map(c => `${c.collector}|${c.groupBy}`)))
-      .toEqual(new Set(['cpumem|none', 'net|none', 'gpu|none', 'cpumem|host']))
+      .toEqual(new Set(['cpumem|none', 'net|none', 'cpumem|host']))
 
     composable.timeseriesRange.value = '24h'
     await flush()
-    calls = tsCalls().slice(8)
-    expect(calls).toHaveLength(4)
+    calls = tsCalls().slice(6)
+    expect(calls).toHaveLength(3)
     for (const call of calls) {
       expect(call.interval).toBe('15m')
       expect(new Date(call.to).getTime() - new Date(call.from).getTime()).toBe(86_400_000)
@@ -431,8 +415,8 @@ describe('useClusterOverview', () => {
     await flush()
     expect(fetchClusterOverview).toHaveBeenLastCalledWith('c2')
     expect(fetchRunningJobsLive).toHaveBeenLastCalledWith('c2')
-    for (const call of tsCalls().slice(4)) expect(call.clusterName).toBe('c2')
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8)
+    for (const call of tsCalls().slice(3)) expect(call.clusterName).toBe('c2')
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6)
   })
 
   it('stop 后轮询停止；重复 stop 幂等，start 可重启', async () => {
@@ -445,12 +429,12 @@ describe('useClusterOverview', () => {
     composable.stop()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
 
     composable.start()
     await flush()
     expect(fetchClusterOverview).toHaveBeenCalledTimes(2)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6)
   })
 
   it('卸载自清理兜底：宿主 effect scope 销毁即 stop，无需消费方显式调用', async () => {
@@ -538,20 +522,18 @@ describe('useClusterOverview', () => {
     await flush()
     expect(composable.tsError.value).toBeNull()
 
-    // 仅 gpu 组合失败（1/4）：gpu 两面板保留旧数据（不静默清空），成功组合照常覆盖
-    const previousGpuUtil = composable.tsPanels.value.ts_gpu_util
-    const previousGpuMem = composable.tsPanels.value.ts_gpu_mem
+    // 仅 net 组合失败（1/3）：ts_conn 面板保留旧数据（不静默清空），成功组合照常覆盖
+    const previousConn = composable.tsPanels.value.ts_conn
     vi.mocked(fetchClusterTimeseries).mockImplementation(async (params) => {
-      if (params.collector === 'gpu') throw new Error('bucket budget exceeded')
+      if (params.collector === 'net') throw new Error('bucket budget exceeded')
       const ts = tsFixtures[`${params.collector}|${params.groupBy}`]
       if (!ts) throw new Error(`意外时序参数组合: ${params.collector}|${params.groupBy}`)
       return ts
     })
     composable.timeseriesRange.value = '6h'
     await flush()
-    expect(composable.tsError.value).toBe('时序加载失败（1/4 组合）')
-    expect(composable.tsPanels.value.ts_gpu_util).toEqual(previousGpuUtil)
-    expect(composable.tsPanels.value.ts_gpu_mem).toEqual(previousGpuMem)
+    expect(composable.tsError.value).toBe('时序加载失败（1/3 组合）')
+    expect(composable.tsPanels.value.ts_conn).toBe(previousConn)
     expect(composable.tsPanels.value.ts_cpu.timestamp).toEqual(['t0', 't1', 't2']) // 成功组合语义不变
 
     // 全部成功：清 null，面板恢复照常合并
@@ -559,7 +541,7 @@ describe('useClusterOverview', () => {
     composable.timeseriesRange.value = '24h'
     await flush()
     expect(composable.tsError.value).toBeNull()
-    expect(composable.tsPanels.value.ts_gpu_util.timestamp).toEqual(['t0', 't1', 't2'])
+    expect(composable.tsPanels.value.ts_conn.timestamp).toEqual(['t0', 't1', 't2'])
   })
 
   // ---- F4 跨集群隔离与 partial ----
@@ -572,7 +554,7 @@ describe('useClusterOverview', () => {
     // A 成功落地
     expect(composable.overview.value).toEqual(overviewFixture)
     expect(composable.liveJobs.value).toEqual(liveRowsFixture)
-    expect(Object.keys(composable.tsPanels.value)).toHaveLength(6)
+    expect(Object.keys(composable.tsPanels.value)).toHaveLength(4)
 
     vi.mocked(fetchClusterOverview).mockRejectedValueOnce(new Error('B overview down'))
     vi.mocked(fetchRunningJobsLive).mockRejectedValueOnce(new Error('B live down'))
@@ -588,7 +570,7 @@ describe('useClusterOverview', () => {
     expect(composable.tsPanels.value.ts_cpu_by_host).toEqual({ timestamp: [], value: {} })
     expect(composable.snapshotError.value).toContain('B overview down')
     expect(composable.snapshotError.value).toContain('B live down')
-    expect(composable.tsError.value).toContain('4/4')
+    expect(composable.tsError.value).toContain('3/3')
   })
 
   it('迟到 A 响应不覆盖 B：A 慢快照在切簇后落地被作废', async () => {
@@ -676,13 +658,13 @@ describe('useClusterOverview', () => {
     const composable = useClusterOverview(clusterName)
     composable.start()
     await flush()
-    expect(deferred).toHaveLength(4) // A 的四个时序请求在途
+    expect(deferred).toHaveLength(3) // A 的三个时序请求在途
 
     vi.mocked(fetchClusterOverview).mockImplementationOnce(() => new Promise<ClusterOverview>(() => {})) // B 快照恒挂起
     clusterName.value = 'c2' // 切 B：A 时序必须立即失效（不等 B 快照完成）
     await flush()
     expect(composable.tsPanels.value).toEqual({}) // 重置后保持空（B 数据未到）
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // B 快照挂起，B 时序未发出
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3) // B 快照挂起，B 时序未发出
 
     for (const resolve of deferred.splice(0)) {
       resolve({ timestamps: ['A-only'], metrics: { cpu_percent: { total: [987] } } })
@@ -737,13 +719,13 @@ describe('useClusterOverview', () => {
     const composable = useClusterOverview(clusterName)
     composable.start()
     await flush()
-    expect(deferred).toHaveLength(4) // A 时序在途（owner=A）
+    expect(deferred).toHaveLength(3) // A 时序在途（owner=A）
 
     clusterName.value = 'c2' // 切 B：B 快照成功后 B 时序在途（owner=B）
     await flush()
-    expect(deferred).toHaveLength(8) // A4 + B4
+    expect(deferred).toHaveLength(6) // A3 + B3
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       const resolveA = deferred.shift()
       resolveA?.(emptyTs) // A 先落地（旧 finally 晚到）
     }
@@ -752,7 +734,7 @@ describe('useClusterOverview', () => {
 
     // B 仍在途：60s 拍必须跳过（旧 finally 不得误清 B 的 in-flight 造成重叠作废）
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // 不重叠
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // 不重叠
 
     for (const resolve of deferred.splice(0)) resolve(emptyTs) // B 落地
     await flush()
@@ -767,19 +749,19 @@ describe('useClusterOverview', () => {
     composable.start()
     await flush()
     await vi.advanceTimersByTimeAsync(30_000) // 第 1 拍（奇数）：只刷快照
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
 
     composable.stop()
     composable.start() // 重启：loadAll 全量首拉（含时序）
     await flush()
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6)
     const started = vi.mocked(fetchClusterTimeseries).mock.calls.length
 
     await vi.advanceTimersByTimeAsync(30_000) // 重启后第 1 拍（奇数）：不得提前周期重拉时序
     expect(fetchClusterTimeseries).toHaveBeenCalledTimes(started)
 
     await vi.advanceTimersByTimeAsync(30_000) // 满 60s：周期重拉恢复
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(started + 4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(started + 3)
     composable.stop()
   })
 
@@ -800,7 +782,7 @@ describe('useClusterOverview', () => {
     await flush()
     composable.timeseriesRange.value = '1h' // 立即再切回，发出新请求并完成
     await flush()
-    expect(tsCalls()).toHaveLength(12) // 4 + 4 + 4
+    expect(tsCalls()).toHaveLength(9) // 4 + 4 + 4
 
     resolveStale({
       timestamps: ['stale-ts'],
@@ -934,7 +916,7 @@ describe('useClusterOverview', () => {
     composable.start()
     await flush()
     expect(hostCalls()).toHaveLength(0) // 明确支持限制，不发必然被拒的请求
-    expect(noneCalls()).toHaveLength(3)
+    expect(noneCalls()).toHaveLength(2)
     expect(composable.hostPlan.value?.unsupported).toBe(true)
     expect(composable.hostPlan.value?.refEstimate).toBe(1200)
     expect(composable.tsError.value).toBeNull() // unsupported 是规划限制，非请求失败
@@ -1051,7 +1033,7 @@ describe('useClusterOverview', () => {
     const cpuPanel = dashboardPanels.find(p => p.id === 'ts_cpu')!
     const clonedPanels = [...dashboardPanels, { ...cpuPanel, id: 'extra-cpu', metric: { collector: 'cpumem', output: 'new_metric' } }] as typeof dashboardPanels
     const plan = planTimeseriesRequests(clonedPanels)
-    expect(plan.requests).toHaveLength(4)
+    expect(plan.requests).toHaveLength(3)
     const extraBinding = plan.bindings.find(b => b.key === 'extra-cpu')
     expect(extraBinding, '新 binding 存在').toBeDefined()
     expect(`${extraBinding!.request.collector}|${extraBinding!.request.groupBy}`).toBe('cpumem|none')
@@ -1072,15 +1054,15 @@ describe('useClusterOverview', () => {
     const plan = planTimeseriesRequests(DEFAULT_OVERVIEW_DASHBOARD.tabs[0].panels)
     const previous: Record<string, PanelData> = {
       ts_cpu: { timestamp: ['old'], value: [1] },
-      ts_gpu_util: { timestamp: ['old-gpu'], value: [2] },
+      ts_conn: { timestamp: ['old-net'], value: [2] },
     }
     const responses = new Map([
       ['cpumem|none', { timestamps: ['t0'], metrics: { cpu_percent: { total: [5] } } } as ClusterTimeseries],
     ])
-    const retained = new Set(['gpu|none'])
+    const retained = new Set(['net|none'])
     const result = buildTsPanels(plan, responses, previous, retained)
     expect(result['ts_cpu']).toEqual({ timestamp: ['t0'], value: [5] })
-    expect(result['ts_gpu_util']).toEqual(previous['ts_gpu_util']) // 失败组合旧数据保留
-    expect(result['ts_gpu_util']).toBe(previous['ts_gpu_util'])
+    expect(result['ts_conn']).toEqual(previous['ts_conn']) // 失败组合旧数据保留
+    expect(result['ts_conn']).toBe(previous['ts_conn'])
   })
 })

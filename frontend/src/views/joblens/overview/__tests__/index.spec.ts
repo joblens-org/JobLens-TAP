@@ -132,7 +132,7 @@ describe('useOverviewPage', () => {
     // 不与 start() 的 loadAll 重复（重复即每次冷访问 12 请求而非 6）
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
     expect(fetchRunningJobsLive).toHaveBeenCalledTimes(1)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 六面板共享四请求
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3) // 六面板共享四请求
     // 面板数据上下文可直接组装（Task 8 panelDispatch 契约四字段齐全）
     expect(page.overview.value).toEqual(overviewFixture)
     expect(page.liveLoaded.value).toBe(true)
@@ -159,7 +159,7 @@ describe('useOverviewPage', () => {
     const page = useOverviewPage({ initialCluster: 'c1', syncCluster })
     await page.init()
     await flush()
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4) // 六面板共享四请求
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3) // 六面板共享四请求
 
     page.selectCluster('c3')
     await flush()
@@ -168,7 +168,7 @@ describe('useOverviewPage', () => {
     expect(syncCluster).toHaveBeenLastCalledWith('c3')
     expect(fetchClusterOverview).toHaveBeenLastCalledWith('c3')
     expect(fetchRunningJobsLive).toHaveBeenLastCalledWith('c3')
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(8) // cluster 变更重拉时序
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(6) // cluster 变更重拉时序
   })
 
   it('route query 回读（task-5）：同页 query 变化数据跟随当前 query，且不回写 URL', async () => {
@@ -258,7 +258,7 @@ describe('useOverviewPage', () => {
     expect(fetchClusterOverview).toHaveBeenCalledWith('c1')
     // retry 恢复路径同样恰好一轮首拉（默认选择 → start 不与 watcher 重复）
     expect(fetchClusterOverview).toHaveBeenCalledTimes(1)
-    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(4)
+    expect(fetchClusterTimeseries).toHaveBeenCalledTimes(3)
   })
 
   it('首拉失败（loading 结束且 liveLoaded=false 且 error）：firstLoadFailed 置位，retry 恢复', async () => {
@@ -349,7 +349,7 @@ describe('useOverviewPage', () => {
     await page.init()
     await flush()
 
-    expect(page.tsError.value).toBe('时序加载失败（4/4 组合）')
+    expect(page.tsError.value).toBe('时序加载失败（3/3 组合）')
     expect(page.liveLoaded.value).toBe(true)
     expect(page.firstLoadFailed.value).toBe(false) // live 成功：非 fatal，页面层仅渲染警告条
 

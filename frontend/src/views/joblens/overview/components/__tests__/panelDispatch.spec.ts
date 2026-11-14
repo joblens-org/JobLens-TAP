@@ -58,6 +58,7 @@ const baseContext: OverviewDataContext = {
   ts: { ts_cpu: { timestamp: ['t0', 't1'], value: [1, null] } },
   groupDimension: null,
   hasCluster: true,
+  clusterName: 'c1',
 }
 
 /** Task2 组维度 overview fixture（Condor 双维，Task1 wire 同源） */
@@ -139,7 +140,7 @@ describe('resolveOverviewPanelProps 按 type 分发数据域', () => {
 
 describe('isOverviewPanelPending（loading 且数据域未到位 → 骨架）', () => {
   it('loading 为 false 时恒不 pending', () => {
-    const emptyContext: OverviewDataContext = { overview: null, live: [], liveLoaded: false, ts: {}, groupDimension: null, hasCluster: false }
+    const emptyContext: OverviewDataContext = { overview: null, live: [], liveLoaded: false, ts: {}, groupDimension: null, hasCluster: false, clusterName: '' }
     for (const type of ['line', 'distribution', 'jobtype', 'jobs'] as const) {
       expect(isOverviewPanelPending(makePanel(type), emptyContext, false)).toBe(false)
     }
@@ -165,7 +166,7 @@ describe('isOverviewPanelPending（loading 且数据域未到位 → 骨架）',
 
   it('jobs：首拉未完成（liveLoaded=false）时 live=[] 无法区分真无作业 → pending 骨架', () => {
     // 首屏/首拉失败后：loading=true 且从未成功拉过 live，空数组是"未加载"而非"无作业"
-    const unloaded: OverviewDataContext = { overview: null, live: [], liveLoaded: false, ts: {}, groupDimension: null, hasCluster: true }
+    const unloaded: OverviewDataContext = { overview: null, live: [], liveLoaded: false, ts: {}, groupDimension: null, hasCluster: true, clusterName: 'c1' }
     expect(isOverviewPanelPending(makePanel('jobs'), unloaded, true)).toBe(true)
   })
 })
