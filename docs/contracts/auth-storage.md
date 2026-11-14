@@ -29,6 +29,11 @@ config/__init__.py:358-368、同组 401 判定 api/joblens.py:60），故按行�
 | oidc | 标准 OIDC IdP | authorization code + PKCE(S256) public client：存 state/verifier/nonce → 302 到 authorization_endpoint → 回调消费 state → code 换 token → ID token RS256 验签（强制 exp/iss/aud/sub）+ nonce 比对 → admin 由 groups∩`JOBLENS_AUTH_OIDC_ADMIN_GROUPS` 决定（auth/oidc.py:32-187,120-135）| state 无效/过期 400；验签/nonce 失败、缺用户名 401；discovery/JWKS 缓存 300s（oidc.py:29）|
 | passwd | 无 SSO 的独立部署 | `POST /auth/passwd/login`：admin 用 scrypt 哈希校验，否则按 access code（哈希遍历比对）→ 建 session；登录防爆破（auth/passwd.py:425-450,211-297）| 凭证错误 401 并计失败；同 key 连续 5 次失败锁 900s → 429；跨 Origin 提交 403 |
 
+> **TLS 现状（2026-11 已确认）**：`external_ticket` 票据交换与远端用户组查询沿用
+> legacy `verify=False`。交换端点使用 ink 证书并以 IP 访问，当前无法提供匹配的
+> CA/SNI；这是部署约束下的已知接受风险。若端点未来可提供可验证证书，应改为
+> 校验证书（CA/SNI），而不是继续无条件跳过。
+
 **启动校验**（`validate_auth_config`，config/__init__.py:302-369；lifespan 调用 app/main.py:258）：
 - disabled：绑定 HOST 非 localhost → 拒绝启动（config/__init__.py:314-322）。
 - dev：允许任意绑定，仅告警（:324-332）。

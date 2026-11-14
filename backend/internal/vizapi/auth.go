@@ -74,12 +74,14 @@ type authHandler struct {
 func RegisterAuthRoutes(r *gin.RouterGroup, deps AuthDeps) {
 	h := &authHandler{
 		deps: deps,
-		// 对照 legacy routes.py:126-132：exchange_ticket 直连内网 fastink nginx
-		// （IP + HTTPS，证书 hostname 不匹配），verify=False 跳过校验，timeout=10s。
+		// 部署约束（2026-11 已确认）：exchange_ticket 直连内网 fastink nginx
+		// （IP + HTTPS，使用 ink 证书，hostname 不匹配），当前无法提供匹配的
+		// CA/SNI，故沿用 legacy verify=False，timeout=10s。这是已知接受风险；
+		// 若交换端点未来能提供可验证证书，应改为校验证书，禁止无条件跳过。
 		exchangeClient: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
-				//nolint:gosec // 对照 legacy verify=False：内网自签证书场景
+				//nolint:gosec // 部署约束：ink 证书 + IP 访问，暂无可用 CA/SNI
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 			},
 		},

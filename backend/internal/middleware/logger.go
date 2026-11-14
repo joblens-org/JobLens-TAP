@@ -2,10 +2,15 @@ package middleware
 
 import (
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+// authSensitiveLogKeys 在通用敏感词表上补充认证回调专用参数 code/state。
+// 仅对 /auth/ 路径生效，避免把业务查询里的 status_code 等字段一并脱敏。
+var authSensitiveLogKeys = append(append([]string{}, sensitiveLogKeys...), "code", "state")
 
 // Logger 请求日志中间件
 func Logger() gin.HandlerFunc {
@@ -18,8 +23,13 @@ func Logger() gin.HandlerFunc {
 		}
 
 		start := time.Now()
-		path := c.Request.URL.Path
-		raw := c.Request.URL.RawQuery
+		// 与 VizRequestLog 使用同一套脱敏：agent/share token 位于路径首段，
+		// ticket/state/token 等敏感 query 键必须替换后再写日志。
+		path := RedactTokenPath(c.Request.URL.Path)
+		raw := SafeQuery(c.Request.URL.RawQuery)
+		if strings.HasPrefix(c.Request.URL.Path, "/auth/") {
+			raw = safeQuery(c.Request.URL.RawQuery, authSensitiveLogKeys)
+		}
 
 		c.Next()
 

@@ -253,11 +253,15 @@ func EffectiveUserGroups(
 
 // insecureGroupClient 返回远端用户组查询专用客户端：TLS 跳过校验（verify=False），
 // 超时 10s（对齐 requests timeout=10）。独立实例避免污染连接池语义。
+//
+// 部署约束（2026-11 已确认）：该接口与票据交换共用 ink 证书、以 IP 访问，
+// 当前无法提供匹配的 CA/SNI，故沿用 legacy verify=False，属已知接受风险；
+// 端点未来可提供可验证证书后应改为校验证书。
 func insecureGroupClient() *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 对齐 legacy verify=False
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 部署约束：ink 证书 + IP 访问，暂无可用 CA/SNI
 		},
 	}
 }
