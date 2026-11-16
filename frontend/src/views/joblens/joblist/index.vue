@@ -466,7 +466,7 @@ watch(paginatedJobList, (newVal) => {
 /** 普通用户直接使用认证 session 中的用户组；auth 初始化完成后同步到下拉框 */
 watch(authGroups, (newGroups) => {
   if (!isAdmin.value || !targetUsername.value.trim()) {
-    userGroups.value = newGroups.map(group => ({ group }))
+    userGroups.value = sortUserGroups(newGroups.map(group => ({ group })))
     ensureDefaultUserGroup()
   }
 }, { immediate: true })
@@ -584,13 +584,18 @@ watch(() => route.query.cluster, (raw) => {
 // 用户组相关
 // ============================================================
 
+/** 用户组按名称字典序排序：下拉框展示顺序与无选中时的默认首项一致（首字母序） */
+function sortUserGroups(groups: { group: string }[]): { group: string }[] {
+  return [...groups].sort((a, b) => a.group.localeCompare(b.group, 'en', { sensitivity: 'base' }))
+}
+
 /** 获取用户组列表 */
 async function fetchUserGroups() {
   const token = userGroupGuard.begin()
   try {
     if (!isAdmin.value || !targetUsername.value.trim()) {
       if (!userGroupGuard.isValid(token)) return
-      userGroups.value = authGroups.value.map(group => ({ group }))
+      userGroups.value = sortUserGroups(authGroups.value.map(group => ({ group })))
       ensureDefaultUserGroup()
       return
     }
@@ -601,7 +606,7 @@ async function fetchUserGroups() {
     const res: any = await getUserGroups(query)
     if (!userGroupGuard.isValid(token)) return
     // 后端返回格式: { userGroups: [{ group: string }] }
-    userGroups.value = res.userGroups || []
+    userGroups.value = sortUserGroups(res.userGroups || [])
     ensureDefaultUserGroup()
   } catch (error: any) {
     if (!userGroupGuard.isValid(token)) return
