@@ -24,6 +24,7 @@ import (
 
 	"github.com/joblens/tap/internal/collectors"
 	"github.com/joblens/tap/internal/model"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -158,25 +159,47 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 	}
 }
 
+// directCollectRequest 从授权作业行构造直连采集请求（不执行调度器查询脚本）：
+//   - Condor：JobNodeList 为 `slot@host`，取单节点 + 槽位；
+//   - Slurm：JobNodeList 为节点列表（可能是 `accap[004-006]` 压缩形式），
+//     展开为真实主机名后多节点下发；展开失败/为空返回 nil，回退脚本路径。
 func directCollectRequest(clusterType string, p CollectParams, tag, collectors string) *model.DirectTriggerCollectionRequest {
-	if clusterType != "condor" || len(p.AuthorizedJobs) != 1 {
+	if len(p.AuthorizedJobs) != 1 {
 		return nil
 	}
-	host, _ := p.AuthorizedJobs[0]["JobNodeList"].(string)
-	if host == "" {
+	raw, _ := p.AuthorizedJobs[0]["JobNodeList"].(string)
+	if raw == "" {
 		return nil
 	}
-	slot, node, ok := strings.Cut(host, "@")
-	if !ok || slot == "" || node == "" {
+	switch clusterType {
+	case "condor":
+		slot, node, ok := strings.Cut(raw, "@")
+		if !ok || slot == "" || node == "" {
+			return nil
+		}
+		return &model.DirectTriggerCollectionRequest{
+			ClusterName: p.ClusterName,
+			ClusterTag:  tag,
+			JobID:       p.JobID,
+			Collector:   collectors,
+			Node:        node,
+			Slot:        slot,
+		}
+	case "slurm":
+		nodes, err := scheduler.ExpandHostlist(raw)
+		if err != nil || len(nodes) == 0 {
+			return nil
+		}
+		return &model.DirectTriggerCollectionRequest{
+			ClusterName: p.ClusterName,
+			ClusterTag:  tag,
+			JobID:       p.JobID,
+			Collector:   collectors,
+			Node:        nodes[0],
+			Nodes:       nodes,
+		}
+	default:
 		return nil
-	}
-	return &model.DirectTriggerCollectionRequest{
-		ClusterName: p.ClusterName,
-		ClusterTag:  tag,
-		JobID:       p.JobID,
-		Collector:   collectors,
-		Node:        node,
-		Slot:        slot,
 	}
 }
 

@@ -44,6 +44,7 @@ type directTriggerCall struct {
 	jobID       string
 	collector   string
 	node        string
+	nodes       []string
 	slot        string
 }
 
@@ -89,6 +90,7 @@ func TestTriggerCollectUsesAuthorizedCondorHostWithoutScriptLookup(t *testing.T)
 			jobID:       req.JobID,
 			collector:   req.Collector,
 			node:        req.Node,
+			nodes:       append([]string(nil), req.Nodes...),
 			slot:        req.Slot,
 		})
 		return &model.TriggerCollectionResponse{Status: "success", Message: "ok"}, nil
@@ -121,6 +123,142 @@ func TestTriggerCollectUsesAuthorizedCondorHostWithoutScriptLookup(t *testing.T)
 	}
 	if !strings.Contains(call.collector, "new_io_usage_collector") {
 		t.Fatalf("collectors=%q", call.collector)
+	}
+}
+
+// Slurm 运行态作业：JobNodeList 已是真实节点名，直接按节点下发，不执行脚本。
+func TestTriggerCollectUsesAuthorizedSlurmNodesWithoutScriptLookup(t *testing.T) {
+	svc, trigger := newCollectService(t, emptyAgg)
+	var directCalls []directTriggerCall
+	svc.SetDirectCollectTrigger(func(_ context.Context, req *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+		directCalls = append(directCalls, directTriggerCall{
+			clusterName: req.ClusterName,
+			tag:         req.ClusterTag,
+			jobID:       req.JobID,
+			collector:   req.Collector,
+			node:        req.Node,
+			nodes:       append([]string(nil), req.Nodes...),
+			slot:        req.Slot,
+		})
+		return &model.TriggerCollectionResponse{Status: "success", Message: "ok"}, nil
+	})
+
+	result := svc.TriggerCollect(context.Background(), slurmCluster("IHEPSlurm", "slurm_cluster_2"), CollectParams{
+		ClusterName: "IHEPSlurm",
+		JobID:       "711508",
+		RawJobID:    "711508",
+		AuthorizedJobs: []map[string]any{{
+			"jobId":       "711508",
+			"JobNodeList": "gpu034",
+		}},
+	})
+
+	if result.Status != collectSuccessStatus {
+		t.Fatalf("status=%s msg=%s", result.Status, result.Msg)
+	}
+	if calls, _ := trigger.snapshot(); len(calls) != 0 {
+		t.Fatalf("script trigger calls=%v", calls)
+	}
+	if len(directCalls) != 1 {
+		t.Fatalf("direct calls=%v", directCalls)
+	}
+	call := directCalls[0]
+	if call.clusterName != "IHEPSlurm" || call.tag != "slurm_cluster_2" || call.jobID != "711508" {
+		t.Fatalf("direct call=%+v", call)
+	}
+	if call.node != "gpu034" || call.slot != "" {
+		t.Fatalf("direct node/slot=%+v", call)
+	}
+	if len(call.nodes) != 1 || call.nodes[0] != "gpu034" {
+		t.Fatalf("direct nodes=%v", call.nodes)
+	}
+}
+
+// Slurm 压缩 hostlist（accap[004-006]）必须展开为真实主机名后再逐个下发。
+func TestTriggerCollectExpandsSlurmCompressedHostlist(t *testing.T) {
+	svc, trigger := newCollectService(t, emptyAgg)
+	var got []string
+	svc.SetDirectCollectTrigger(func(_ context.Context, req *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+		got = append([]string(nil), req.Nodes...)
+		return &model.TriggerCollectionResponse{Status: "success", Message: "ok"}, nil
+	})
+
+	result := svc.TriggerCollect(context.Background(), slurmCluster("IHEPSlurm", "slurm_cluster_2"), CollectParams{
+		ClusterName: "IHEPSlurm",
+		JobID:       "716670",
+		RawJobID:    "716670",
+		AuthorizedJobs: []map[string]any{{
+			"jobId":       "716670",
+			"JobNodeList": "accap[004-006]",
+		}},
+	})
+
+	if result.Status != collectSuccessStatus {
+		t.Fatalf("status=%s msg=%s", result.Status, result.Msg)
+	}
+	if calls, _ := trigger.snapshot(); len(calls) != 0 {
+		t.Fatalf("script trigger calls=%v", calls)
+	}
+	want := []string{"accap004", "accap005", "accap006"}
+	if len(got) != len(want) {
+		t.Fatalf("nodes=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("nodes=%v want=%v", got, want)
+		}
+	}
+}
+
+// Slurm 未分配节点（PENDING）：没有直连目标，回退脚本路径。
+func TestTriggerCollectSlurmPendingFallsBackToScript(t *testing.T) {
+	svc, trigger := newCollectService(t, emptyAgg)
+	svc.SetDirectCollectTrigger(func(context.Context, *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+		t.Fatal("direct trigger must not run without nodes")
+		return nil, nil
+	})
+
+	result := svc.TriggerCollect(context.Background(), slurmCluster("IHEPSlurm", "slurm_cluster_2"), CollectParams{
+		ClusterName: "IHEPSlurm",
+		JobID:       "716460",
+		RawJobID:    "716460",
+		AuthorizedJobs: []map[string]any{{
+			"jobId":       "716460",
+			"JobNodeList": "",
+		}},
+	})
+
+	if result.Status != collectSuccessStatus {
+		t.Fatalf("status=%s msg=%s", result.Status, result.Msg)
+	}
+	if calls, _ := trigger.snapshot(); len(calls) != 1 {
+		t.Fatalf("script trigger calls=%v", calls)
+	}
+}
+
+// Slurm 非法 hostlist：直连目标不可信，回退脚本路径而不是猜一个节点。
+func TestTriggerCollectSlurmInvalidHostlistFallsBackToScript(t *testing.T) {
+	svc, trigger := newCollectService(t, emptyAgg)
+	svc.SetDirectCollectTrigger(func(context.Context, *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+		t.Fatal("direct trigger must not run with invalid hostlist")
+		return nil, nil
+	})
+
+	result := svc.TriggerCollect(context.Background(), slurmCluster("IHEPSlurm", "slurm_cluster_2"), CollectParams{
+		ClusterName: "IHEPSlurm",
+		JobID:       "716460",
+		RawJobID:    "716460",
+		AuthorizedJobs: []map[string]any{{
+			"jobId":       "716460",
+			"JobNodeList": "gpu[abc]",
+		}},
+	})
+
+	if result.Status != collectSuccessStatus {
+		t.Fatalf("status=%s msg=%s", result.Status, result.Msg)
+	}
+	if calls, _ := trigger.snapshot(); len(calls) != 1 {
+		t.Fatalf("script trigger calls=%v", calls)
 	}
 }
 

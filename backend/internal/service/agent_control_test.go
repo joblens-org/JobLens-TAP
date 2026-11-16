@@ -597,6 +597,65 @@ func TestTriggerDirectCollectionPreservesAliasesAndNativeIdentity(t *testing.T) 
 	assertNoFabricatedInternalID(t, sent)
 }
 
+// Slurm 多节点直连：每个节点各下发一次，JobInfo 携带完整 NodeList，
+// 与单节点 Condor 共用同一入口但按节点数聚合响应。
+func TestTriggerDirectCollectionSlurmMultiNode(t *testing.T) {
+	agent := newMockAgent(t)
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]map[string]any{
+			{"service_id": "node1", "host": "node1", "base_url": agent.server.URL, "status": "healthy"},
+			{"service_id": "node2", "host": "node2", "base_url": agent.server.URL, "status": "healthy"},
+		})
+	}))
+	defer registry.Close()
+	management := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"clusters": []any{map[string]any{"cluster_name": "IHEPSlurm", "cluster_type": "slurm", "tags": []string{"slurm_cluster_2"}, "enabled": true, "extra": map[string]any{"es_url": "http://es.invalid"}}}, "total": 1})
+	}))
+	defer management.Close()
+	path := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"collectors":[{"name":"cpumem","agent_name":"cpumem_collector"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	collectors, err := model.LoadRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Registry: collectors, ServiceRegistryURL: registry.URL, ServiceRegistryTimeout: time.Second}
+	manager := cluster.NewManager(management.URL, time.Minute)
+	if err := manager.InitialFetch(context.Background()); err != nil {
+		t.Fatalf("cluster metadata fetch failed: %v", err)
+	}
+	svc := NewCollectionService(cfg, manager)
+
+	response, err := svc.TriggerDirectCollection(context.Background(), &model.DirectTriggerCollectionRequest{
+		ClusterName: "IHEPSlurm", ClusterTag: "slurm_cluster_2", JobID: "711508", Collector: "cpumem",
+		Node: "node1", Nodes: []string{"node1", "node2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "success" || response.NodeName != "node1" {
+		t.Fatalf("response=%+v", response)
+	}
+	info, ok := response.JobInfo.(*model.SlurmJobInfo)
+	if !ok {
+		t.Fatalf("job info type=%T", response.JobInfo)
+	}
+	if info.NodeName != "node1" || info.NodeList != "node1,node2" {
+		t.Fatalf("job info=%+v", info)
+	}
+	bodies := agent.requireCollectionBodies(t, 2)
+	for _, sent := range bodies {
+		selector, _ := sent["selector"].(map[string]any)
+		if selector["scheduler_type"] != "slurm" || selector["native_job_id"] != "711508" {
+			t.Fatalf("native selector lost: %+v", sent)
+		}
+		if want := []any{"cpumem_collector"}; !reflect.DeepEqual(sent["collectors"], want) {
+			t.Fatalf("collector alias mapping lost: %v", sent["collectors"])
+		}
+	}
+}
+
 func assertNoFabricatedInternalID(t *testing.T, body map[string]any) {
 	t.Helper()
 	for key := range collectFieldNames(body) {

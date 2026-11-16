@@ -53,6 +53,12 @@ func expandAdminHostlist(value string) ([]string, error) {
 	return adminUniqueStrings(nodes), nil
 }
 
+// ExpandHostlist 展开调度器 hostlist（Slurm 压缩节点列表，如 "gpu[035,042],node01"），
+// 供采集直连路径按真实节点逐个下发；空值返回空切片，展开预算与 Admin 快照一致。
+func ExpandHostlist(value string) ([]string, error) {
+	return expandAdminHostlist(value)
+}
+
 func expandAdminHostGroup(value string) ([]string, error) {
 	open := strings.IndexByte(value, '[')
 	if open < 0 {

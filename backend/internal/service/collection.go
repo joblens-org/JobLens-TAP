@@ -232,14 +232,29 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 	return response, nil
 }
 
-// TriggerDirectCollection 直接触发采集（跳过脚本查询，用户提供节点信息）
+// TriggerDirectCollection 直接触发采集（跳过脚本查询，调用方提供节点信息）。
+// 单节点（Condor、单节点 Slurm）与多节点（Slurm hostlist 展开）共用同一入口：
+// 按节点逐个下发，响应按节点成功数聚合（success / partial_success / failed）。
 func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *model.DirectTriggerCollectionRequest) (*model.TriggerCollectionResponse, error) {
+	nodes := directTargetNodes(req)
+	if len(nodes) == 0 {
+		return &model.TriggerCollectionResponse{
+			Status:      "failed",
+			ClusterName: req.ClusterName,
+			JobID:       req.JobID,
+			ClusterTag:  req.ClusterTag,
+			Message:     "no nodes provided",
+		}, nil
+	}
+	primaryNode := nodes[0]
+
 	slog.Debug("[TriggerDirectCollection] entry",
 		"cluster_name", req.ClusterName,
 		"cluster_tag", req.ClusterTag,
 		"job_id", req.JobID,
 		"collector", req.Collector,
-		"node", req.Node,
+		"node", primaryNode,
+		"node_count", len(nodes),
 		"slot", req.Slot,
 	)
 
@@ -261,39 +276,21 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 		return nil, fmt.Errorf("slot is required for condor cluster")
 	}
 
-	nodeBaseURL, err := s.registrySvc.GetNodeURLWithFallback(req.Node, cluster.DefaultNodePort)
-	if err != nil {
-		slog.Warn("[TriggerDirectCollection] resolve node URL failed",
-			"node", req.Node,
-			"error", err,
-		)
-		return &model.TriggerCollectionResponse{
-			Status:      "failed",
-			ClusterName: req.ClusterName,
-			JobID:       req.JobID,
-			ClusterTag:  req.ClusterTag,
-			NodeType:    cluster.Type,
-			NodeName:    req.Node,
-			Slot:        req.Slot,
-			Message:     fmt.Sprintf("resolve node URL failed: %s", err.Error()),
-		}, nil
-	}
-
 	var jobInfo any
 	switch cluster.Type {
 	case "condor":
 		jobInfo = &model.HTCondorJobInfo{
 			ClusterID: req.ClusterName,
 			JobID:     req.JobID,
-			NodeName:  req.Node,
+			NodeName:  primaryNode,
 			Slot:      req.Slot,
 		}
 	case "slurm":
 		jobInfo = &model.SlurmJobInfo{
 			ClusterID: req.ClusterName,
 			JobID:     req.JobID,
-			NodeName:  req.Node,
-			NodeList:  req.Node,
+			NodeName:  primaryNode,
+			NodeList:  strings.Join(nodes, ","),
 		}
 	}
 
@@ -314,58 +311,119 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 		collectors = append(collectors, agentName)
 	}
 
-	agentResp, err := s.agentClient.TriggerAgentCollection(
-		ctx,
-		nodeBaseURL,
-		req.ClusterName,
-		cluster.Type,
-		req.ClusterTag,
-		req.JobID,
-		req.Slot,
-		collectors,
+	var (
+		agentResponses []map[string]any
+		failures       []string
+		successes      int
 	)
-	if err != nil {
-		slog.Warn("[TriggerDirectCollection] agent request failed",
-			"node", req.Node,
-			"job_id", req.JobID,
-			"error", err,
+	for _, node := range nodes {
+		nodeBaseURL, err := s.registrySvc.GetNodeURLWithFallback(node, cluster.DefaultNodePort)
+		if err != nil {
+			slog.Warn("[TriggerDirectCollection] resolve node URL failed",
+				"node", node,
+				"error", err,
+			)
+			failures = append(failures, fmt.Sprintf("node %s: %s", node, err.Error()))
+			continue
+		}
+
+		agentResp, err := s.agentClient.TriggerAgentCollection(
+			ctx,
+			nodeBaseURL,
+			req.ClusterName,
+			cluster.Type,
+			req.ClusterTag,
+			req.JobID,
+			req.Slot,
+			collectors,
 		)
-		return &model.TriggerCollectionResponse{
-			Status:      "failed",
-			ClusterName: req.ClusterName,
-			JobID:       req.JobID,
-			ClusterTag:  req.ClusterTag,
-			NodeType:    cluster.Type,
-			NodeName:    req.Node,
-			Slot:        req.Slot,
-			JobInfo:     jobInfo,
-			Message:     fmt.Sprintf("agent request failed: %s", err.Error()),
-		}, nil
+		if err != nil {
+			slog.Warn("[TriggerDirectCollection] agent request failed",
+				"node", node,
+				"job_id", req.JobID,
+				"error", err,
+			)
+			failures = append(failures, fmt.Sprintf("node %s: %s", node, err.Error()))
+			continue
+		}
+		successes++
+		if agentResp != nil {
+			agentResp["node_name"] = node
+			agentResponses = append(agentResponses, agentResp)
+		}
 	}
 
-	if agentResp != nil {
-		agentResp["node_name"] = req.Node
+	response := &model.TriggerCollectionResponse{
+		ClusterName: req.ClusterName,
+		JobID:       req.JobID,
+		ClusterTag:  req.ClusterTag,
+		NodeType:    cluster.Type,
+		NodeName:    primaryNode,
+		Slot:        req.Slot,
+		JobInfo:     jobInfo,
+	}
+	switch {
+	case successes == len(nodes):
+		response.Status = "success"
+		if len(nodes) == 1 {
+			if len(agentResponses) > 0 {
+				response.AgentResp = agentResponses[0]
+			}
+			response.Message = "collection triggered successfully"
+		} else {
+			response.AgentResp = agentResponses
+			response.Message = fmt.Sprintf("collection triggered successfully on %d node(s)", len(nodes))
+		}
+	case successes > 0:
+		response.Status = "partial_success"
+		response.AgentResp = agentResponses
+		response.Message = fmt.Sprintf("collection triggered on %d/%d node(s)", successes, len(nodes))
+		if len(failures) > 0 {
+			response.Message += ": " + strings.Join(failures, "; ")
+		}
+	default:
+		response.Status = "failed"
+		response.Message = fmt.Sprintf("collection failed on all %d node(s): %s", len(nodes), strings.Join(failures, "; "))
 	}
 
 	slog.Info("[TriggerDirectCollection] completed",
 		"cluster_name", req.ClusterName,
 		"cluster_tag", req.ClusterTag,
 		"job_id", req.JobID,
-		"node", req.Node,
+		"node", primaryNode,
+		"node_count", len(nodes),
+		"status", response.Status,
+		"success_count", successes,
 	)
 
-	response := &model.TriggerCollectionResponse{
-		Status:      "success",
-		ClusterName: req.ClusterName,
-		JobID:       req.JobID,
-		ClusterTag:  req.ClusterTag,
-		NodeType:    cluster.Type,
-		NodeName:    req.Node,
-		Slot:        req.Slot,
-		JobInfo:     jobInfo,
-		AgentResp:   agentResp,
-		Message:     "collection triggered successfully",
-	}
-
 	return response, nil
+}
+
+// directTargetNodes 归一直接采集的节点列表：优先使用显式 Nodes（多节点），
+// 否则回退 Node；去空白、按首次出现去重，保持顺序。
+func directTargetNodes(req *model.DirectTriggerCollectionRequest) []string {
+	if req == nil {
+		return nil
+	}
+	raw := req.Nodes
+	if len(raw) == 0 {
+		if strings.TrimSpace(req.Node) == "" {
+			return nil
+		}
+		raw = []string{req.Node}
+	}
+	seen := make(map[string]struct{}, len(raw))
+	nodes := make([]string, 0, len(raw))
+	for _, item := range raw {
+		node := strings.TrimSpace(item)
+		if node == "" {
+			continue
+		}
+		if _, ok := seen[node]; ok {
+			continue
+		}
+		seen[node] = struct{}{}
+		nodes = append(nodes, node)
+	}
+	return nodes
 }

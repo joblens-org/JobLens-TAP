@@ -813,7 +813,8 @@ POST /collect/direct
 | `cluster_tag` | string | Yes | Cluster tag |
 | `job_id` | string | Yes | Native JobID string (e.g. `"172.0"`) |
 | `collector` | string | Yes | Collector name(s), comma-separated (e.g. `cpumem,io,net`). Each value gets `_collector` suffix appended |
-| `node` | string | Yes | Node hostname |
+| `node` | string | Yes | Node hostname. For multi-node collection this is the first node |
+| `nodes` | string[] | No | Multi-node targets (e.g. `["gpu034","gpu035"]`); falls back to `node` when empty. JobLens fills it with the expanded Slurm hostlist |
 | `slot` | string | Conditional | HTCondor slot (e.g. `slot1@node01`). Required for `htcondor` clusters; ignored for `slurm` |
 
 **Example (HTCondor, single collector)**:

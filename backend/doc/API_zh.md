@@ -796,7 +796,8 @@ POST /collect/direct
 | `cluster_tag` | string | 是 | 集群标签 |
 | `job_id` | string | 是 | 原生 JobID 字符串（如 `"172.0"`） |
 | `collector` | string | 是 | 采集器名称，支持逗号分隔多值（如 `cpumem,io,net`）。每个值会自动追加 `_collector` 后缀后传给 Agent |
-| `node` | string | 是 | 节点主机名 |
+| `node` | string | 是 | 节点主机名；多节点时为第一个节点 |
+| `nodes` | string[] | 否 | 多节点采集目标（如 `["gpu034","gpu035"]`）；为空回退 `node`。JobLens 内部 Slurm 直连会填入 hostlist 展开结果 |
 | `slot` | string | 条件必填 | HTCondor 槽位（如 `slot1@node01`），`htcondor` 集群必填，`slurm` 集群忽略 |
 
 **请求示例（HTCondor，单采集器）**:

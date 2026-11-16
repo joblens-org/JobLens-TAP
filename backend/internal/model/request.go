@@ -65,10 +65,11 @@ type CheckJobRequest struct {
 
 // DirectTriggerCollectionRequest 直接触发采集请求（跳过脚本查询，用户直接提供节点信息）
 type DirectTriggerCollectionRequest struct {
-	ClusterName string `json:"cluster_name" binding:"required"` // 集群名称
-	ClusterTag  string `json:"cluster_tag" binding:"required"`  // 集群标签
-	JobID       string `json:"job_id" binding:"required"`       // 原生 JobID 字符串（如 "172.0"）
-	Collector   string `json:"collector" binding:"required"`    // 采集器名称，支持逗号分隔多值（如 "cpumem,io,net"）
-	Node        string `json:"node" binding:"required"`         // 节点主机名
-	Slot        string `json:"slot"`                            // HTCondor 槽位（HTCondor 集群必填）
+	ClusterName string   `json:"cluster_name" binding:"required"` // 集群名称
+	ClusterTag  string   `json:"cluster_tag" binding:"required"`  // 集群标签
+	JobID       string   `json:"job_id" binding:"required"`       // 原生 JobID 字符串（如 "172.0"）
+	Collector   string   `json:"collector" binding:"required"`    // 采集器名称，支持逗号分隔多值（如 "cpumem,io,net"）
+	Node        string   `json:"node" binding:"required"`         // 节点主机名；多节点时为第一个节点
+	Nodes       []string `json:"nodes,omitempty"`                 // 多节点采集目标（Slurm hostlist 展开结果）；为空回退 Node
+	Slot        string   `json:"slot"`                            // HTCondor 槽位（HTCondor 集群必填）
 }
