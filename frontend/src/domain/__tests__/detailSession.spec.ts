@@ -574,3 +574,73 @@ it('first load without done surfaces an error state and displays no partial data
   expect(values(session)).toEqual([7])
 })
 
+
+// GPU raw 载荷的时间轴是"本轮请求窗口的 target_points/2 等分网格"；每次增量刷新
+// 都会带来一批与已提交轴不重合的时间戳。若原样并集，轴会单调增长（每轮 +target/2），
+// 触达 detailMerge 的 10001 点上限后该图永久失败、只能整页刷新恢复。提交轮必须
+// 按图表 target_points 收敛时间轴（只保留有观测的点）。
+it('raw 密集网格刷新按 target_points 收敛时间轴，不触发 point_budget', async () => {
+  const chartId = 'job_gpu:gpu'
+  const gpuQuery = {
+    jobId: '123', cluster_name: 'test',
+    start_time: '2026-09-12T00:00:00Z', end_time: '2026-09-12T00:10:00Z',
+    charts: [{ chart_id: chartId, outputs: { job_gpu: 'gpu' }, from: '2026-09-12T00:00:00Z', to: '2026-09-12T00:10:00Z', mode: 'auto' as const, bucket_width_ms: 30000, target_points: 60 }],
+  }
+  const gpuMeta = (from: string, to: string): Frame => ({ type: 'meta', data: { protocol_version: 2, from, to } })
+  const gpuDone = (coveredUntil: string): Frame => ({ type: 'done', data: { complete: true, truncated: false, stop_reason: 'exhausted', returned: 3, covered_until: coveredUntil, resolution: { representation: 'raw', bucket_width_ms: null, target_points: 60 } } })
+  const at = (ms: number) => new Date(ms).toISOString()
+  /** 一轮 raw 帧：min/max 实体（gauge 包络）+ raw 稀疏树（devices），网格 100 点/5 个观测。 */
+  const gpuFrames = (from: number, to: number): Frame[] => {
+    const count = 100
+    const times = Array.from({ length: count }, (_, index) => at(from + ((to - from) * index) / count))
+    const series = (base: number) => times.map((_, index) => (index % 20 === 0 ? base + index : null))
+    const frame = (aggregation: string, payload: unknown): Frame => ({
+      type: 'section',
+      data: {
+        chart_id: chartId, output: 'job_gpu', section: 'gpu', mode: 'merge', representation: 'raw',
+        entity: { collector: 'gpu', cluster: 'c', host: 'gpu036' }, aggregation, payload,
+      },
+    })
+    return [
+      frame('min', { timestamp: times, value: { avg_gpu_util: series(10), avg_sm_util: series(10) } }),
+      frame('max', { timestamp: times, value: { avg_gpu_util: series(12), avg_sm_util: series(12) } }),
+      frame('raw', {
+        timestamp: times,
+        summary: { timestamp: times, gpu_count: 2 },
+        devices: { GPU0: { timestamp: times, gpu_name: 'H100', gpu_util: series(90) } },
+      }),
+    ]
+  }
+  const session = scope.run(() => useDetailStream())
+  if (!session) throw new Error('scope stopped')
+  const start = Date.parse(gpuQuery.start_time)
+  let end = Date.parse(gpuQuery.end_time)
+  const first = session.load(gpuQuery)
+  await vi.waitFor(() => expect(streams).toHaveLength(1))
+  send(0, [gpuMeta(at(start), at(end)), ...gpuFrames(start, end), gpuDone(at(end))])
+  await first
+  const axisOf = (): { axis: string[]; entities: number } => {
+    const entities = Object.values(session.chartData.job_gpu?.entities ?? {})
+    return { axis: entities[0]?.payload.timestamp ?? [], entities: entities.length }
+  }
+  expect(axisOf().entities).toBe(3)
+  for (let round = 1; round <= 20; round++) {
+    end += 10_000
+    const load = session.load({ ...gpuQuery, end_time: at(end), charts: [{ ...gpuQuery.charts[0], to: at(end) }] }, true)
+    await vi.waitFor(() => expect(streams).toHaveLength(round + 1))
+    const chart = (queries[round] as { charts: { from: string; to: string }[] }).charts[0]
+    send(round, [gpuMeta(at(start), at(end)), ...gpuFrames(Date.parse(chart.from), Date.parse(chart.to)), gpuDone(at(end))])
+    await load
+    const { axis } = axisOf()
+    // 提交后的轴必须落在图表预算内（修复前每轮并进 100 个空桶网格点，会持续增长）
+    expect(axis.length).toBeLessThanOrEqual(60)
+    const payloads = Object.values(session.chartData.job_gpu?.entities ?? {}).map(entry => entry.payload)
+    for (const payload of payloads) expect(payload.timestamp).toEqual(axis)
+    const bands = (payloads[0]?.value as Record<string, unknown> | undefined)?.avg_gpu_util as (number | null)[] | undefined
+    expect(bands?.some(entry => entry !== null)).toBe(true)
+  }
+  expect(axisOf().axis.length).toBeGreaterThan(5)
+  expect(session.status.value).toContain('Complete')
+  expect(session.status.value).not.toContain('Too many points')
+  expect(session.chartErrors.job_gpu).toBeUndefined()
+})

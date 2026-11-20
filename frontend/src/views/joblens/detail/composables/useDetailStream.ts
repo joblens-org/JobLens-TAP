@@ -4,6 +4,7 @@ import { DetailStreamError, type SectionPatch } from '@/domain/detailStream'
 import { emptyOutput, hasTimestamp, type DetailOutput, type EntitySeries } from '@/domain/detailEntities'
 import { mergeInWorker } from '@/domain/detailWorker'
 import { mergeDetailFragments } from '@/domain/detailMerge'
+import { trimOutputToBudget } from '@/domain/detailBudget'
 import { commitInterval, evict, intersect, planQuery, requeryFloor, type Interval } from '@/domain/coverage'
 import { cropPayloadToWindow, jsonEquals, spliceOutsidePayload } from '@/domain/detailSplice'
 
@@ -236,10 +237,17 @@ export function useDetailStream() {
       declared.representation !== session.mode.representation
       || (declared.representation === 'bucket' && declared.bucketWidthMs !== session.mode.bucketWidthMs)
     )
+    // 提交前按图表 target_points 收敛时间轴：raw 载荷轴是"请求窗口的等分网格"，
+    // 不做这一步时每次增量刷新都会把整张网格并进 committed（轴单调增长 → 10001
+    // 点上限 → 该图永久失败）。预算来自图级请求，legacy 退化为 max_points。
+    const budgeted = (candidate: DetailOutput): DetailOutput => {
+      const budget = plan.targetPoints ?? 0
+      return budget >= 2 ? trimOutputToBudget(candidate, budget) : candidate
+    }
     if (fullRebuild || modeChanged) {
       for (const output of plan.outputs) {
         const staged = staging[output]
-        const candidate = staged ? { ...staged, complete: true } : emptyOutput()
+        const candidate = budgeted(staged ? { ...staged, complete: true } : emptyOutput())
         if (!jsonEquals(candidate, chartData[output])) chartData[output] = candidate
       }
       session.covered = commitInterval([], commit, true)
@@ -252,7 +260,10 @@ export function useDetailStream() {
         if (staged && committed) candidate = mergeCommitted(committed, staged, commit, plan.window)
         else if (staged) candidate = { ...staged, complete: true }
         else if (committed) candidate = spliceOutput(committed, commit)
-        if (candidate && !jsonEquals(candidate, chartData[output])) chartData[output] = candidate
+        if (candidate) {
+          const trimmed = budgeted(candidate)
+          if (!jsonEquals(trimmed, chartData[output])) chartData[output] = trimmed
+        }
       }
       session.covered = commitInterval(session.covered, commit, true)
       if (declared.representation !== null) session.mode = declared
