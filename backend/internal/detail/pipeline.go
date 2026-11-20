@@ -14,16 +14,24 @@ const (
 )
 
 // raw 路径的 gauge 叶子（None = 匿名单值，如 cpu/mem）。
+// job_gpu 的标量放在 summary 下（见 gaugeSource），与 cpu/net 一样按桶保留 min/max，
+// 前端据此画包络带；gpu_count/total_gpu_mem_bytes 是静态量、devices 是明细快照，
+// 仍走稀疏树。
 var gaugeLeaves = map[string][]string{
 	"job_cpu":    nil,
 	"job_mem":    nil,
 	"job_net":    {"send_rate", "recv_rate"},
 	"job_io":     {"read_speed", "write_speed", "read_iops", "write_iops"},
 	"job_fsmeta": {"ops_rate"},
+	"job_gpu": {
+		"avg_gpu_util", "avg_sm_util", "avg_mem_bw_util", "avg_gpu_mem_bw_util",
+		"total_mem_used_bytes",
+	},
 }
 
 var hasGaugeLeaves = map[string]bool{
 	"job_cpu": true, "job_mem": true, "job_net": true, "job_io": true, "job_fsmeta": true,
+	"job_gpu": true,
 }
 
 // bucket 路径的每 output 指标表（对齐 _SCALAR_METRICS/_COUNTER_METRICS/_HISTOGRAM_METRICS/_DETAIL_METRICS）。
@@ -1023,6 +1031,17 @@ func bucketLeaf(raw any, kind string) any {
 	return raw
 }
 
+// gaugeSource 返回 gauge 叶子的容器：job_gpu 的标量在 summary 下（devices/静态量
+// 留在稀疏树），其余 output 在 value 下。与 stripGauges 共用同一判定，避免两边漂移。
+func gaugeSource(output string, payload map[string]any) (map[string]any, bool) {
+	field := "value"
+	if output == "job_gpu" {
+		field = "summary"
+	}
+	source, ok := payload[field].(map[string]any)
+	return source, ok
+}
+
 func (p *ChartPipeline) gaugeValues(output string, payload map[string]any) map[string]float64 {
 	if output == "job_cpu" || output == "job_mem" {
 		if list, ok := payload["value"].([]any); ok && len(list) > 0 {
@@ -1036,13 +1055,13 @@ func (p *ChartPipeline) gaugeValues(output string, payload map[string]any) map[s
 	if !ok || leaves == nil {
 		return map[string]float64{}
 	}
-	value, ok := payload["value"].(map[string]any)
+	source, ok := gaugeSource(output, payload)
 	if !ok {
 		return map[string]float64{}
 	}
 	result := map[string]float64{}
 	for _, leaf := range leaves {
-		if series, ok := value[leaf].([]any); ok && len(series) > 0 {
+		if series, ok := source[leaf].([]any); ok && len(series) > 0 {
 			if number, ok := pythonNumberStrict(series[0]); ok {
 				result[leaf] = number
 			}
@@ -1059,24 +1078,33 @@ func (p *ChartPipeline) stripGauges(output string, payload map[string]any) map[s
 	if !ok || leaves == nil {
 		return payload
 	}
-	value, ok := payload["value"].(map[string]any)
+	source, ok := gaugeSource(output, payload)
 	if !ok {
 		return payload
 	}
 	remaining := map[string]any{}
-	for key, item := range value {
+	for key, item := range source {
 		if !containsStr(leaves, key) {
 			remaining[key] = item
 		}
 	}
-	if len(remaining) == 0 {
-		return nil
+	field := "value"
+	if output == "job_gpu" {
+		field = "summary"
 	}
 	out := map[string]any{}
 	for k, v := range payload {
 		out[k] = v
 	}
-	out["value"] = remaining
+	if len(remaining) == 0 {
+		delete(out, field)
+	} else {
+		out[field] = remaining
+	}
+	// 只剩 timestamp 时没有可入树的叶子（devices/summary 静态量都不存在），跳过。
+	if len(out) <= 1 {
+		return nil
+	}
 	return out
 }
 

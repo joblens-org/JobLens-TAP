@@ -61,18 +61,22 @@ const props = defineProps<{
 
 // ---- GPU 数据段类型(后端 gpu_summary transform 输出)----
 // v2 bucket 表示：summary 标量为成对 band；devices 为桶内最后样本快照（数组容忍 null 缺桶）。
+// v2 raw 表示（2026-11 起）：标量走 raw 车道的 min/max 实体，经 EntityPanel 投影成
+// payload.value 的成对 band 叶子；payload.summary 只剩静态量，payload.devices 仍是
+// 稀疏树明细。两种形态都从下面的统一入口读取。
+interface GpuMetricLeaves {
+  avg_gpu_util: number[] | PairedBand
+  avg_sm_util: number[] | PairedBand
+  avg_mem_bw_util: number[] | PairedBand
+  avg_gpu_mem_bw_util: number[] | PairedBand
+  total_mem_used_bytes: number[] | PairedBand
+}
+
 interface GpuSectionData {
-  timestamp: number[]
-  summary: {
-    gpu_count: number
-    total_gpu_mem_bytes: number
-    avg_gpu_util: number[] | PairedBand
-    avg_sm_util: number[] | PairedBand
-    avg_mem_bw_util: number[] | PairedBand
-    avg_gpu_mem_bw_util: number[] | PairedBand
-    total_mem_used_bytes: number[] | PairedBand
-  }
-  devices: Record<string, {
+  timestamp: (string | number)[]
+  summary?: Partial<GpuMetricLeaves>
+  value?: Partial<GpuMetricLeaves>
+  devices?: Record<string, {
     gpu_name: string | null
     gpu_mem_total_bytes: number | null
     process_type: string | null
@@ -84,18 +88,27 @@ interface GpuSectionData {
   }>
 }
 
+/** 容器里是否已有非空序列（排除 timestamp 轴本身），用于在 value / summary 间择源。 */
+function hasSeries(source: unknown): boolean {
+  return !!source && typeof source === 'object' && Object.entries(source).some(
+    ([key, value]) => key !== 'timestamp' && Array.isArray(value) && value.length > 0,
+  )
+}
+
 // ---- 数据提取 ----
 
 /** 时间戳数组 */
-const timestamp = computed<number[]>(() => {
+const timestamp = computed<(string | number)[]>(() => {
   const section = props.sectionData as GpuSectionData | undefined
   return section?.timestamp ?? []
 })
 
-/** summary 数据 */
-const summaryData = computed(() => {
+/** 指标序列：raw 的 band 叶子在 value 下（min/max 实体投影），bucket/旧形态在 summary 下。 */
+const summaryData = computed<Partial<GpuMetricLeaves> | undefined>(() => {
   const section = props.sectionData as GpuSectionData | undefined
-  return section?.summary
+  if (!section) return undefined
+  if (hasSeries(section.value)) return section.value
+  return section.summary
 })
 
 // ---- 工具函数(复用自 GpuMonitor.vue)----

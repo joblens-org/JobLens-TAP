@@ -64,15 +64,14 @@ const isEmpty = computed<boolean>(() => {
   const section = sectionData.value
   if (!section) return true
 
-  // GPU 面板:按 summary 形态判断空态
-  // 严格按 panel.type 分支,避免 timeseries 数据误判 gpu 空态导致渲染空图
+  // GPU 面板：raw 的标量在 value（min/max 实体投影的 band 叶子）、summary 只剩
+  // 静态量；bucket 的标量在 summary。两个容器里任一有非空序列即非空态。
   if (props.panel.type === 'gpu') {
-    const summary = section.summary
-    if (!summary || typeof summary !== 'object') return true
-    const arrays = Object.values(summary).filter((v): v is number[] => Array.isArray(v))
-    // 无任何数组字段,或所有数组均为空 → 空态
-    if (arrays.length === 0) return true
-    return arrays.every((arr) => arr.length === 0)
+    const sources = [section.value, section.summary]
+    const hasSeries = sources.some(source => !!source && typeof source === 'object' && Object.entries(source).some(
+      ([key, value]) => key !== 'timestamp' && Array.isArray(value) && value.length > 0,
+    ))
+    return !hasSeries
   }
 
   // File IO 树面板:优先按新契约 value.fileIO 判断,兼容旧 paths/fileIO 形态

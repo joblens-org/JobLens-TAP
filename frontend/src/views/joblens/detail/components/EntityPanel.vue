@@ -51,6 +51,24 @@ function isBandPayload(value: unknown): boolean {
   return isPairedBand(value) || (isObjectArray(value) && Object.values(value).some(isPairedBand))
 }
 
+/** min/max 实体的 value 叶子表（非对象形态视为无叶子）。 */
+function leafMap(value: unknown): Record<string, unknown> {
+  return isObjectArray(value) ? value : {}
+}
+
+/** min/max 两条实体序列逐桶 zip 成成对 band 叶子（同桶配对，不按平行下标隐式对齐）。 */
+function buildBandLeaves(minLeaves: Record<string, unknown>, maxLeaves: Record<string, unknown>): Record<string, unknown> {
+  const value: Record<string, unknown> = {}
+  for (const leaf of new Set([...Object.keys(minLeaves), ...Object.keys(maxLeaves)])) {
+    const low = minLeaves[leaf]
+    const high = maxLeaves[leaf]
+    value[leaf] = Array.isArray(low) || Array.isArray(high)
+      ? zipPairedBand(Array.isArray(low) ? low : [], Array.isArray(high) ? high : [])
+      : { min: null, max: null }
+  }
+  return value
+}
+
 /**
  * 合并同一节点的 entity（保持第一分组现状，不做多节点合并/实体选择器）：
  * - v2 bucket：单一实体载荷的 value[metric] 已是同桶成对 {min,max} 字段 → 原样透传；
@@ -66,8 +84,21 @@ const projected = computed<Record<string, unknown>>(() => {
   const base = raw ?? max ?? min
   if (!base) return {}
   const rep = representationProps(base)
+  const minLeaves = leafMap(min?.payload.value)
+  const maxLeaves = leafMap(max?.payload.value)
+  const hasBandLeaves = Object.keys(minLeaves).length > 0 || Object.keys(maxLeaves).length > 0
+  const bandLeaves = hasBandLeaves ? buildBandLeaves(minLeaves, maxLeaves) : undefined
   if (!('value' in base.payload)) {
-    return { [props.panel.metric.output]: { ...base.payload, ...rep } }
+    // raw 实体是稀疏树（job_gpu 的 devices + 静态 summary、io 的 fileIO 等），
+    // 同组的 min/max 实体承载 gauge 包络。把包络挂到 value 上，面板即可按 band
+    // 渲染；树字段（devices 等）原样保留。
+    return {
+      [props.panel.metric.output]: {
+        ...base.payload,
+        ...(bandLeaves ? { value: bandLeaves } : {}),
+        ...rep,
+      },
+    }
   }
   const timestamp = base.payload.timestamp
   const baseValue: unknown = base.payload.value
@@ -77,17 +108,7 @@ const projected = computed<Record<string, unknown>>(() => {
   } else if (Array.isArray(min?.payload.value) && Array.isArray(max?.payload.value)) {
     value = zipPairedBand(min.payload.value, max.payload.value)
   } else {
-    const baseLeaves = raw && isObjectArray(raw.payload.value) ? { ...raw.payload.value } : {}
-    const minLeaves = min && isObjectArray(min.payload.value) ? min.payload.value : {}
-    const maxLeaves = max && isObjectArray(max.payload.value) ? max.payload.value : {}
-    for (const leaf of new Set([...Object.keys(minLeaves), ...Object.keys(maxLeaves)])) {
-      const low = minLeaves[leaf]
-      const high = maxLeaves[leaf]
-      baseLeaves[leaf] = Array.isArray(low) || Array.isArray(high)
-        ? zipPairedBand(Array.isArray(low) ? low : [], Array.isArray(high) ? high : [])
-        : { min: null, max: null }
-    }
-    value = baseLeaves
+    value = { ...leafMap(baseValue), ...buildBandLeaves(minLeaves, maxLeaves) }
   }
   return { [props.panel.metric.output]: { timestamp, value, ...rep } }
 })

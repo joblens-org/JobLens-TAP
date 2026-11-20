@@ -96,10 +96,10 @@
     }
   ],
   "input_records_total": 60,
-  "frame_count": 32,
+  "frame_count": 154,
   "frame_type_counts": {
     "meta": 1,
-    "section": 30,
+    "section": 152,
     "done": 1
   },
   "expected_done": {

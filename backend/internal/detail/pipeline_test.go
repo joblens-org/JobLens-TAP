@@ -521,3 +521,97 @@ func TestPipelineCoveredUntilNonTailEchoesWindow(t *testing.T) {
 		t.Fatalf("covered_until=%q, want 窗口原文 %q", got, chart.To)
 	}
 }
+
+// gpuPoint GPU 采样点（raw 适配形态：summary 下每个标量都是单元素列表）。
+func gpuPoint(ts string, util, memUsed float64) *RawPoint {
+	return &RawPoint{
+		Collector: "gpu",
+		Time:      ts,
+		Host:      "gpu036",
+		Cluster:   "c1",
+		Data: map[string]any{"summary": map[string]any{
+			"gpu_count":            2.0,
+			"total_gpu_mem_bytes":  171798691840.0,
+			"avg_gpu_util":         util,
+			"avg_sm_util":          util - 5,
+			"avg_mem_bw_util":      util - 20,
+			"avg_gpu_mem_bw_util":  util - 30,
+			"total_mem_used_bytes": memUsed,
+			"devices": []any{map[string]any{
+				"gpu_index": 0.0, "gpu_name": "H100", "gpu_mem_total_bytes": 85899345920.0,
+				"process_type": "C", "gpu_util": util, "sm_util": util - 5,
+				"mem_bw_util": util - 20, "mem_used_bytes": memUsed,
+				"gpu_mem_bw_util": util - 30,
+			}},
+		}},
+	}
+}
+
+// TestPipelineGpuRawGaugeEnvelopeAndDevices：GPU 标量必须走 raw 车道的 min/max
+// 包络（与 cpu/net 一致），devices 明细仍进稀疏树；summary 不再重复承载标量。
+func TestPipelineGpuRawGaugeEnvelopeAndDevices(t *testing.T) {
+	cfg := DefaultPipelineConfig()
+	chart := rawModeChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:08Z", 8) // count=4
+	chart.Outputs = map[string]string{"job_gpu": "gpu"}
+	chart.OutputOrder = []string{"job_gpu"}
+	p, err := NewChartPipeline(chart, cfg)
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	// 同一桶两个样本 → 该桶 min/max 不同，用于确认包络确实保留。
+	// TAP 契约：记录按时间降序到达（管线对 raw_order 严格校验）。
+	for _, sample := range []struct {
+		offset float64
+		util   float64
+	}{{5.0, 90}, {0.9, 95}, {0.5, 60}} {
+		if err := p.Push(gpuPoint(isoFormatUTC(sample.offset), sample.util, 12e9), nil, 0); err != nil {
+			t.Fatalf("push: %v", err)
+		}
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	frames := parseFrames(t, chunks)
+	byAgg := map[string]map[string]any{}
+	var tree map[string]any
+	for _, frame := range frames {
+		data, _ := frame["data"].(map[string]any)
+		if data["output"] != "job_gpu" {
+			continue
+		}
+		agg, _ := data["aggregation"].(string)
+		if agg == "raw" {
+			tree = data
+			continue
+		}
+		byAgg[agg] = data
+	}
+	if len(byAgg) != 2 {
+		t.Fatalf("gpu raw frames must carry min+max entities, got %v", frames)
+	}
+	leaf := func(agg string, index int) any {
+		payload, _ := byAgg[agg]["payload"].(map[string]any)
+		value, _ := payload["value"].(map[string]any)
+		series, _ := value["avg_gpu_util"].([]any)
+		if index >= len(series) {
+			t.Fatalf("%s avg_gpu_util series=%v", agg, series)
+		}
+		return series[index]
+	}
+	if low, high := leaf("min", 0), leaf("max", 0); low != 60.0 || high != 95.0 {
+		t.Fatalf("bucket0 envelope = %v/%v, want 60/95", low, high)
+	}
+	if tree == nil {
+		t.Fatal("gpu devices must still be emitted through the sparse tree")
+	}
+	treePayload, _ := tree["payload"].(map[string]any)
+	if _, ok := treePayload["devices"]; !ok {
+		t.Fatalf("tree payload lost devices: %v", treePayload)
+	}
+	if summary, ok := treePayload["summary"].(map[string]any); ok {
+		if _, duplicated := summary["avg_gpu_util"]; duplicated {
+			t.Fatalf("gpu gauge leaf duplicated into tree summary: %v", summary)
+		}
+	}
+}

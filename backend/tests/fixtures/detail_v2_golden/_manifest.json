@@ -132,15 +132,15 @@
         "structure:single-chart"
       ],
       "input_records": 60,
-      "frames": 32,
+      "frames": 154,
       "files": {
         "gpu_raw_single.input.ndjson": {
           "bytes": 40020,
           "sha256": "73e3aeec83e353a09c93bf707ab2a9270ef11ff7332b594d5923a913bc5f7541"
         },
         "gpu_raw_single.frames.ndjson": {
-          "bytes": 184780,
-          "sha256": "7fc99324f3bbc5b63fcd178fa13c6d008849600c57f5737eb2cc51ed5417c184"
+          "bytes": 185049,
+          "sha256": "6d62bdd00f8e28cc557f91b9ced9ea05b4b3f6ed9eb1aa4e5c31fa99dcb27fef"
         },
         "gpu_raw_single.case.json": {
           "bytes": 3025,
