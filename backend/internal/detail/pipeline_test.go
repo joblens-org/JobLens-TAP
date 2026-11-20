@@ -615,3 +615,56 @@ func TestPipelineGpuRawGaugeEnvelopeAndDevices(t *testing.T) {
 		}
 	}
 }
+
+// TestPipelineGpuBucketKeepsSummaryMetrics：bucket 表示下 GPU 标量也必须入桶。
+// adapt 后 avg_* 是单元素列表（[v]），只认标量的旧实现会把 5 个指标全丢掉，
+// 长窗口（>target_points 采样）的 GPU 图因此没有序列。
+func TestPipelineGpuBucketKeepsSummaryMetrics(t *testing.T) {
+	chart := bucketChart("1970-01-01T00:00:00Z", "1970-01-01T00:00:08Z", 2000, 8)
+	chart.Outputs = map[string]string{"job_gpu": "gpu"}
+	chart.OutputOrder = []string{"job_gpu"}
+	chart.Mode = RepresentationBucket
+	p, err := NewChartPipeline(chart, DefaultPipelineConfig())
+	if err != nil {
+		t.Fatalf("pipeline: %v", err)
+	}
+	for _, sample := range []struct {
+		offset float64
+		util   float64
+	}{{5.0, 90}, {0.9, 95}} {
+		if err := p.Push(gpuPoint(isoFormatUTC(sample.offset), sample.util, 12e9), nil, 0); err != nil {
+			t.Fatalf("push: %v", err)
+		}
+	}
+	chunks, err := p.Finish()
+	if err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	for _, frame := range parseFrames(t, chunks) {
+		data, _ := frame["data"].(map[string]any)
+		if data["output"] != "job_gpu" {
+			continue
+		}
+		payload, _ := data["payload"].(map[string]any)
+		value, ok := payload["value"].(map[string]any)
+		if !ok {
+			continue
+		}
+		util, ok := value["avg_gpu_util"].([]any)
+		if !ok || len(util) == 0 {
+			continue
+		}
+		first, ok := util[0].(map[string]any)
+		if !ok {
+			t.Fatalf("avg_gpu_util leaf must be {min,max}, got %v", util[0])
+		}
+		if first["min"] != 95.0 || first["max"] != 95.0 {
+			t.Fatalf("bucket0 avg_gpu_util = %v, want min=max=95", first)
+		}
+		if _, ok := value["devices"]; !ok {
+			t.Fatalf("bucket payload lost devices: %v", value)
+		}
+		return
+	}
+	t.Fatalf("no bucket frame carries avg_gpu_util: %s", chunks)
+}

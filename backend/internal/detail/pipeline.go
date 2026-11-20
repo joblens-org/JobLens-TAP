@@ -737,8 +737,9 @@ func (p *ChartPipeline) feedStage(payloads map[string]map[string]any, stamp floa
 		if output == "job_gpu" {
 			if summary, ok := payload["summary"].(map[string]any); ok {
 				for _, metric := range gpuScalars {
-					item := summary[metric]
-					if number, ok := pythonNumberStrict(item); ok {
+					// adapt 后 avg_* 是单元素列表（[v]），gpu_count/total_gpu_mem_bytes
+					// 仍是标量；两种形态都要入桶，否则 bucket 轮的 GPU 面板没有序列。
+					if number, ok := pythonScalarLeaf(summary[metric]); ok {
 						if err := p.stageEntry(&entries, tsMS, "value", metric, "", "", number, nil, nil); err != nil {
 							return err
 						}
@@ -813,6 +814,18 @@ func pythonNumberStrict(v any) (float64, bool) {
 		return float64(n), true
 	case int64:
 		return float64(n), true
+	}
+	return 0, false
+}
+
+// pythonScalarLeaf 取 adapt 后的标量叶子：原始标量与单元素列表（[v]）都接受。
+// GPU summary 的 avg_* 经 appendOr 变成 [v]，静态量 gpu_count 等仍是标量。
+func pythonScalarLeaf(v any) (float64, bool) {
+	if number, ok := pythonNumberStrict(v); ok {
+		return number, true
+	}
+	if list, ok := v.([]any); ok && len(list) == 1 {
+		return pythonNumberStrict(list[0])
 	}
 	return 0, false
 }

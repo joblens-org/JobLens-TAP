@@ -163,8 +163,8 @@
           "sha256": "73e3aeec83e353a09c93bf707ab2a9270ef11ff7332b594d5923a913bc5f7541"
         },
         "gpu_bucket_explicit.frames.ndjson": {
-          "bytes": 6728,
-          "sha256": "d32ed788dcd799f9764e975e3521ef58279934d62f76e59b86fa6b0cba10aad2"
+          "bytes": 8150,
+          "sha256": "e367807c28f41ebfb9e12832d46307dbd1236e237d112d03f9b8e1e3b6930934"
         },
         "gpu_bucket_explicit.case.json": {
           "bytes": 3066,
@@ -638,8 +638,8 @@
           "sha256": "073ddd1a894504bb19322091a1f34ada888701b66054cf24f786ecf92299af9d"
         },
         "all_collectors_multi_chart.frames.ndjson": {
-          "bytes": 138201,
-          "sha256": "3ce0c2952e61928a83c3a150771e66a28f95e063ee41c8558dc0a48352c4fd4d"
+          "bytes": 141103,
+          "sha256": "5ae43b37770b614b612ccee9af592719f2b822ced257323585b7e3884f559a8e"
         },
         "all_collectors_multi_chart.case.json": {
           "bytes": 8602,
