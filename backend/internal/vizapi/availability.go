@@ -213,12 +213,13 @@ func (c *esAvailabilityCounter) CountWindow(ctx context.Context, window availabi
 	return parseCollectorAggregation(result.Aggregations, collectorsList, c.registry), nil
 }
 
-// clusterNameFilter 匹配作业所属集群。写入端把集群名放在 job_info.cluster_name，
-// TAP 查询层（service.BuildRawQuery 等）统一按该路径过滤；历史上曾有顶层
-// cluster_name 文档，故两者取或，避免只匹配其一导致计数为 0 的漏计。
+// clusterNameFilter 匹配作业所属集群。写入端键位现为 job_info.clusterName，
+// 升级过渡期新旧键位并存（job_info.cluster_name 为升级前文档）；历史上还
+// 曾有顶层 cluster_name 文档，故三者取或，避免只匹配其一导致计数为 0 的漏计。
 func clusterNameFilter(clusterName string) map[string]any {
 	return map[string]any{"bool": map[string]any{
 		"should": []any{
+			map[string]any{"term": map[string]any{"job_info.clusterName.keyword": clusterName}},
 			map[string]any{"term": map[string]any{"job_info.cluster_name.keyword": clusterName}},
 			map[string]any{"term": map[string]any{"cluster_name.keyword": clusterName}},
 		},

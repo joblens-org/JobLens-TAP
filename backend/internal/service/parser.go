@@ -179,14 +179,15 @@ func (s *ParserService) ParseFields(input string) []string {
 	return fields
 }
 
-// BuildJobFilter 根据原生 JobID 字符串构建 ES term filter
-// 统一使用 job_info.NativeJobID.keyword 做精确匹配
+// BuildJobFilter 根据原生 JobID 字符串构建 ES 过滤子句。
+// 过渡期（es_identity_transition.go）对新旧两种写入键位
+// job_info.JobNativeID.keyword / job_info.NativeJobID.keyword 取或。
 func (s *ParserService) BuildJobFilter(jobRaw string) ([]map[string]any, error) {
 	if jobRaw == "" {
 		return nil, fmt.Errorf("job id is empty")
 	}
 	return []map[string]any{
-		{"term": map[string]any{"job_info.NativeJobID.keyword": jobRaw}},
+		NativeJobIDFilterClause(jobRaw),
 	}, nil
 }
 

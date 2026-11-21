@@ -12,6 +12,7 @@ import (
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -59,7 +60,7 @@ func NewSampleReader(cfg *config.Config, clients *repository.ClientManager, clus
 				return out, fmt.Errorf("管理员采样作业身份重复")
 			}
 			scoped[key] = sampleIdentity{job: job, from: from}
-			filters := []any{sampleTerm("job_info.clusterTag.keyword", job.Tag), sampleTerm("job_info.NativeJobID.keyword", job.JobID), sampleRange(from, now)}
+			filters := []any{sampleTerm("job_info.clusterTag.keyword", job.Tag), service.NativeJobIDFilterClause(job.JobID), sampleRange(from, now)}
 			if job.Owner != "" {
 				field := "job_info.sub_attr.owner"
 				if strings.EqualFold(job.ClusterType, "slurm") {
@@ -133,14 +134,14 @@ func sampleRange(from, to time.Time) map[string]any {
 
 func sampleQuery(clusterName, collector string, alternatives []any, after map[string]any) map[string]any {
 	sources := []any{}
-	for _, field := range [][2]string{{"tag", "job_info.clusterTag.keyword"}, {"job", "job_info.NativeJobID.keyword"}, {"host", "hostname.keyword"}, {"step", "job_info.sub_attr.step_id"}} {
+	for _, field := range [][2]string{{"tag", "job_info.clusterTag.keyword"}, {"job", "job_info.JobNativeID.keyword"}, {"host", "hostname.keyword"}, {"step", "job_info.sub_attr.step_id"}} {
 		sources = append(sources, map[string]any{field[0]: map[string]any{"terms": map[string]any{"field": field[1], "missing_bucket": true}}})
 	}
 	composite := map[string]any{"size": samplePageSize, "sources": sources}
 	if len(after) > 0 {
 		composite["after"] = after
 	}
-	fields := []string{"@timestamp", "hostname", "job_info.cluster_name", "job_info.clusterTag", "job_info.NativeJobID", "job_info.sub_attr.owner", "job_info.sub_attr.user", "job_info.sub_attr.step_id", "data.collect_period"}
+	fields := []string{"@timestamp", "hostname", "job_info.cluster_name", "job_info.clusterName", "job_info.clusterTag", "job_info.NativeJobID", "job_info.JobNativeID", "job_info.sub_attr.owner", "job_info.sub_attr.user", "job_info.sub_attr.step_id", "data.collect_period"}
 	switch collector {
 	case "cpumem":
 		fields = append(fields, "data.summary.cpuPercent", "data.summary.mem_rss_kb", "data.process_data.cpuPercent", "data.process_data.mem_rss_kb", "data.processes.cpuPercent", "data.processes.mem_rss_kb")
@@ -149,7 +150,7 @@ func sampleQuery(clusterName, collector string, alternatives []any, after map[st
 	}
 	return map[string]any{
 		"size": 0, "timeout": "5s", "track_total_hits": false,
-		"query": map[string]any{"bool": map[string]any{"filter": []any{sampleTerm("job_info.cluster_name.keyword", clusterName), map[string]any{"bool": map[string]any{"should": alternatives, "minimum_should_match": 1}}}}},
+		"query": map[string]any{"bool": map[string]any{"filter": []any{service.ClusterNameFilterClause(clusterName), map[string]any{"bool": map[string]any{"should": alternatives, "minimum_should_match": 1}}}}},
 		"aggs":  map[string]any{"instances": map[string]any{"composite": composite, "aggs": map[string]any{"latest": map[string]any{"top_hits": map[string]any{"size": 1, "sort": []any{map[string]any{"@timestamp": "desc"}}, "_source": map[string]any{"includes": fields}}}}}},
 	}
 }

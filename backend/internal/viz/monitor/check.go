@@ -280,7 +280,7 @@ func (s *Service) checkTag(ctx context.Context, rc *jobs.ResolvedCluster, jobID 
 // buildCheckQuery 构造单 tag 的检查聚合查询。
 func buildCheckQuery(realName string, jobFilters []map[string]any, q checkTagQuery) map[string]any {
 	filters := []map[string]any{
-		{"term": map[string]any{"job_info.cluster_name.keyword": realName}},
+		service.ClusterNameFilterClause(realName),
 	}
 	filters = append(filters, jobFilters...)
 	if q.from != "" && q.to != "" {

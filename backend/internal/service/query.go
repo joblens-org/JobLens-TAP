@@ -70,11 +70,7 @@ type RawQueryResult struct {
 func (s *QueryService) BuildRawQuery(req *model.RawQueryRequest, from, to time.Time, searchAfter []any, fields []string, clusterName, clusterTag string, jobFilters []map[string]any) map[string]any {
 	// 构建 filter 条件
 	filters := []map[string]any{
-		{
-			"term": map[string]any{
-				"job_info.cluster_name.keyword": clusterName,
-			},
-		},
+		ClusterNameFilterClause(clusterName),
 		{
 			"range": map[string]any{
 				"@timestamp": map[string]any{
@@ -167,7 +163,7 @@ func (s *QueryService) DiscoverJobTimeRange(ctx context.Context, clusterName str
 
 	// 构建 filter：cluster_name + job
 	filters := []map[string]any{
-		{"term": map[string]any{"job_info.cluster_name.keyword": realName}},
+		ClusterNameFilterClause(realName),
 	}
 	filters = append(filters, jobFilters...)
 
@@ -580,11 +576,7 @@ func (s *QueryService) BuildMultiMetricTimeSeriesQuery(req *model.TimeSeriesRequ
 
 	// 构建 filter 条件
 	filters := []map[string]any{
-		{
-			"term": map[string]any{
-				"job_info.cluster_name.keyword": clusterName,
-			},
-		},
+		ClusterNameFilterClause(clusterName),
 		{
 			"range": map[string]any{
 				"@timestamp": map[string]any{
@@ -686,11 +678,7 @@ func (s *QueryService) BuildTimeSeriesQuery(req *model.TimeSeriesRequest, from, 
 
 	// 构建 filter 条件
 	filters := []map[string]any{
-		{
-			"term": map[string]any{
-				"job_info.cluster_name.keyword": clusterName,
-			},
-		},
+		ClusterNameFilterClause(clusterName),
 		{
 			"range": map[string]any{
 				"@timestamp": map[string]any{
@@ -1178,11 +1166,7 @@ func (s *QueryService) BuildSummaryQuery(jobRaw string, collectors []string, clu
 
 	// 构建 filter 条件
 	filters := []map[string]any{
-		{
-			"term": map[string]any{
-				"job_info.cluster_name.keyword": clusterName,
-			},
-		},
+		ClusterNameFilterClause(clusterName),
 	}
 	if clusterTag != "" {
 		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。
@@ -1435,8 +1419,8 @@ func (s *QueryService) CheckJobExists(ctx context.Context, clusterName, clusterT
 
 	// 构建过滤条件
 	filters := []map[string]any{
-		{"term": map[string]any{"job_info.cluster_name.keyword": realName}},
-		{"term": map[string]any{"job_info.NativeJobID.keyword": jobID}},
+		ClusterNameFilterClause(realName),
+		NativeJobIDFilterClause(jobID),
 	}
 	if clusterTag != "" {
 		// 精确 tag 或空 tag（采集端未回填）：见 cluster_tag.go。

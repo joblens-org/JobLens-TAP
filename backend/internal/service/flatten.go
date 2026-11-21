@@ -50,7 +50,9 @@ func flattenHit(hit repository.SearchHit, clusterID string, flatten bool, regist
 	}
 
 	if jobInfo, ok := source["job_info"].(map[string]any); ok {
-		if nativeID, ok := jobInfo["NativeJobID"].(string); ok {
+		if nativeID, ok := jobInfo["JobNativeID"].(string); ok {
+			record.Job = nativeID
+		} else if nativeID, ok := jobInfo["NativeJobID"].(string); ok {
 			record.Job = nativeID
 		} else if jobID, ok := jobInfo["JobID"]; ok {
 			switch id := jobID.(type) {

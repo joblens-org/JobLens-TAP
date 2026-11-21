@@ -183,10 +183,17 @@ func latestLookupPath(source map[string]any, field string) (any, bool) {
 }
 
 // latestPair 复刻实现侧的单 ref 配对子句形状（固化线上契约）。
+// 过渡期 jobid 侧对新旧两种写入键位取或（es_identity_transition.go）。
 func latestPair(tag, jobID string) map[string]any {
 	return map[string]any{"bool": map[string]any{"filter": []map[string]any{
 		{"term": map[string]any{"job_info.clusterTag.keyword": tag}},
-		{"term": map[string]any{"job_info.NativeJobID.keyword": jobID}},
+		{"bool": map[string]any{
+			"minimum_should_match": 1,
+			"should": []any{
+				map[string]any{"term": map[string]any{"job_info.JobNativeID.keyword": jobID}},
+				map[string]any{"term": map[string]any{"job_info.NativeJobID.keyword": jobID}},
+			},
+		}},
 	}}}
 }
 

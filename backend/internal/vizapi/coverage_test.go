@@ -199,7 +199,8 @@ func TestCoverageUnknownToken404(t *testing.T) {
 }
 
 // TestClusterNameFilterMatchesBothPaths：集群过滤必须覆盖写入端路径
-// job_info.cluster_name.keyword，并兼容历史顶层 cluster_name.keyword。
+// job_info.clusterName.keyword（过渡期含旧键 job_info.cluster_name.keyword），
+// 并兼容历史顶层 cluster_name.keyword。
 func TestClusterNameFilterMatchesBothPaths(t *testing.T) {
 	raw, err := json.Marshal(clusterNameFilter("IHEPCondor"))
 	if err != nil {
@@ -207,6 +208,7 @@ func TestClusterNameFilterMatchesBothPaths(t *testing.T) {
 	}
 	got := string(raw)
 	for _, want := range []string{
+		"job_info.clusterName.keyword",
 		"job_info.cluster_name.keyword",
 		"cluster_name.keyword",
 		"minimum_should_match",

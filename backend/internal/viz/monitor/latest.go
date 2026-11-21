@@ -22,6 +22,7 @@ import (
 
 	"github.com/joblens/tap/internal/model"
 	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
 
@@ -138,7 +139,7 @@ func latestByJobsQuery(refs []JobRef) map[string]any {
 func refPairFilter(ref JobRef) map[string]any {
 	return map[string]any{"bool": map[string]any{"filter": []map[string]any{
 		{"term": map[string]any{"job_info.clusterTag.keyword": ref.Tag}},
-		{"term": map[string]any{"job_info.NativeJobID.keyword": ref.JobID}},
+		service.NativeJobIDFilterClause(ref.JobID),
 	}}}
 }
 

@@ -23,7 +23,7 @@ type DualAggPoint struct {
 // 同时挂 min 与 max 两个子聚合（替代两次单 agg 查询）。
 func (s *QueryService) BuildDualAggTimeSeriesQuery(req *model.TimeSeriesRequest, from, to time.Time, metrics []string, collector, clusterName, clusterTag string, jobFilters []map[string]any) map[string]any {
 	filters := []map[string]any{
-		{"term": map[string]any{"job_info.cluster_name.keyword": clusterName}},
+		ClusterNameFilterClause(clusterName),
 		{"range": map[string]any{"@timestamp": map[string]any{
 			"gte": from.Format(time.RFC3339),
 			"lte": to.Format(time.RFC3339),

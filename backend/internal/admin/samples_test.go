@@ -72,7 +72,7 @@ func TestSampleReaderQueriesCurrentIdentitiesAndPages(t *testing.T) {
 		totalCalls++
 		raw, _ := json.Marshal(q)
 		body := string(raw)
-		for _, required := range []string{"job_info.cluster_name.keyword", "cluster-a", "job_info.NativeJobID.keyword", "job_info.clusterTag.keyword", "tag-a", "tag-b", "job_info.sub_attr.user.keyword", "alice", "2026-09-23T02:50:00Z", "2026-09-23T02:45:00Z", "2026-09-23T03:00:00Z", "top_hits", "composite", "job_info.sub_attr.step_id", "missing_bucket"} {
+		for _, required := range []string{"job_info.clusterName.keyword", "job_info.cluster_name.keyword", "cluster-a", "job_info.JobNativeID.keyword", "job_info.NativeJobID.keyword", "job_info.clusterTag.keyword", "tag-a", "tag-b", "job_info.sub_attr.user.keyword", "alice", "2026-09-23T02:50:00Z", "2026-09-23T02:45:00Z", "2026-09-23T03:00:00Z", "top_hits", "composite", "job_info.sub_attr.step_id", "missing_bucket"} {
 			if !strings.Contains(body, required) {
 				t.Errorf("query missing %q: %s", required, body)
 			}
