@@ -128,7 +128,7 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewDecoder(r.Body).Decode(&body)
 		h.lastBody = body
 		selector, _ := body["selector"].(map[string]any)
-		native, _ := selector["native_job_id"].(string)
+		native, _ := selector["JobNativeID"].(string)
 		lens, _ := body["collectors"].([]any)
 		collectors := make([]string, 0, len(lens))
 		for _, c := range lens {

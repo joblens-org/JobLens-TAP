@@ -168,11 +168,11 @@ func TestTriggerAgentCollectionSendsNativeSelector(t *testing.T) {
 				t.Fatalf("capable agent received legacy payload: %+v", m.legacies()[0])
 			}
 			selector, _ := sent["selector"].(map[string]any)
-			if selector["scheduler_type"] != tt.clusterType || selector["cluster_name"] != "htcondor01" || selector["cluster_tag"] != "schedd-a" {
+			if selector["scheduler_type"] != tt.clusterType || selector["clusterName"] != "htcondor01" || selector["clusterTag"] != "schedd-a" {
 				t.Fatalf("namespace lost: %+v", selector)
 			}
-			if selector["native_job_id"] != tt.wantNative {
-				t.Fatalf("native_job_id = %v, want %q", selector["native_job_id"], tt.wantNative)
+			if selector["JobNativeID"] != tt.wantNative {
+				t.Fatalf("JobNativeID = %v, want %q", selector["JobNativeID"], tt.wantNative)
 			}
 			if tt.wantStep == "" {
 				if _, ok := selector["step_id"]; ok {
@@ -214,7 +214,7 @@ func TestNativeControlPayloadHasNoFabricatedInternalID(t *testing.T) {
 		t.Fatalf("digit concatenation reappeared: %s", encoded)
 	}
 	selector := sent["selector"].(map[string]any)
-	if selector["native_job_id"] != "172.0" {
+	if selector["JobNativeID"] != "172.0" {
 		t.Fatalf("native identity rewritten: %s", encoded)
 	}
 }
@@ -588,7 +588,7 @@ func TestTriggerDirectCollectionPreservesAliasesAndNativeIdentity(t *testing.T) 
 	}
 	sent := agent.requireCollectionBodies(t, 1)[0]
 	selector, _ := sent["selector"].(map[string]any)
-	if selector["native_job_id"] != "12.34" || selector["cluster_name"] != "c" || selector["cluster_tag"] != "t" || selector["scheduler_type"] != "condor" {
+	if selector["JobNativeID"] != "12.34" || selector["clusterName"] != "c" || selector["clusterTag"] != "t" || selector["scheduler_type"] != "condor" {
 		t.Fatalf("native selector lost: %+v", sent)
 	}
 	if want := []any{"cpumem_collector"}; !reflect.DeepEqual(sent["collectors"], want) {
@@ -647,7 +647,7 @@ func TestTriggerDirectCollectionSlurmMultiNode(t *testing.T) {
 	bodies := agent.requireCollectionBodies(t, 2)
 	for _, sent := range bodies {
 		selector, _ := sent["selector"].(map[string]any)
-		if selector["scheduler_type"] != "slurm" || selector["native_job_id"] != "711508" {
+		if selector["scheduler_type"] != "slurm" || selector["JobNativeID"] != "711508" {
 			t.Fatalf("native selector lost: %+v", sent)
 		}
 		if want := []any{"cpumem_collector"}; !reflect.DeepEqual(sent["collectors"], want) {

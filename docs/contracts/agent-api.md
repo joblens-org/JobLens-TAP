@@ -188,13 +188,13 @@ Spectra 读取的字段（`parseAgentCapabilities`）：
 
 | 形态 | 字段 |
 |------|------|
-| 原生身份 | `scheduler_type`、`cluster_name`、`native_job_id` 必填；`cluster_tag`、`step_id` 可选 |
-| 实例句柄 | `instance_id` |
+| 原生身份 | `scheduler_type`、`clusterName`、`JobNativeID` 必填；`clusterTag`、`step_id` 可选 |
+| 实例句柄 | `JobID`（内部记录 ID 十进制字符串） |
 
-Spectra 只使用原生身份形态：`buildCollectionPayloads` 只填 `selector` 的原生字段，从不发送 `instance_id`
+Spectra 只使用原生身份形态：`buildCollectionPayloads` 只填 `selector` 的原生字段，从不发送实例句柄（JobID）
 （Spectra 不持有 Agent 实例句柄，也不为 Agent 分配内部 ID）。Trigger 侧边界校验：两种形态同时出现 →
-400 `invalid_request`；原生形态缺必填字段 → 400 并列出缺失项；`instance_id` 配 `scope=job` → 400；
-`expected_revision` 配 `scope!=instance` → 400。显式空串、布尔或对象等非字符串值被拒绝（`native_job_id`/`step_id`
+400 `invalid_request`；原生形态缺必填字段 → 400 并列出缺失项；`JobID` 配 `scope=job` → 400；
+`expected_revision` 配 `scope!=instance` → 400。显式空串、布尔或对象等非字符串值被拒绝（`JobNativeID`/`step_id`
 的整数形式会被无损转成字符串，其余字段的整数形式拒绝）。
 
 原生身份归一化（`NativeJobIdentity`）：
@@ -205,8 +205,8 @@ Spectra 只使用原生身份形态：`buildCollectionPayloads` 只填 `selector
 | `slurm` | 十进制逻辑作业号，可带 `.step` 后缀（`67890`、`67890.3`） | 非十进制、step 非十进制、`step_id` 与后缀冲突 |
 | 其它 | - | `unsupported cluster type` |
 
-发送时 `native_job_id` 不带 step 后缀（Slurm 也只发逻辑作业号），step 单独放 `step_id`；
-`cluster_tag`/`step_id` 为空时字段省略（`omitempty`）。不拼接数字、不哈希、不转换成内部 JobID。
+发送时 `JobNativeID` 不带 step 后缀（Slurm 也只发逻辑作业号），step 单独放 `step_id`；
+`clusterTag`/`step_id` 为空时字段省略（`omitempty`）。不拼接数字、不哈希、不转换成内部 JobID。
 
 `scope` 语义与推导（`CollectionScopeInstance`/`CollectionScopeJob`）：
 
@@ -233,22 +233,23 @@ Spectra 只使用原生身份形态：`buildCollectionPayloads` 只填 `selector
 {
   "status": "accepted",
   "targets": [{
-    "instance_id": "opaque-handle",
-    "internal_job_id": "42",
-    "native_job_id": "172.0",
-    "binding_revision": 3,
+    "JobID": "42",
+    "JobNativeID": "172.0",
+    "revision": 3,
     "mode": "manual",
     "desired_collectors": ["cpumem_collector"],
     "applied_collectors": [],
-    "applied_revision": 2,
+    "applied_attach_token": 2,
+    "draining": false,
     "errors": []
   }]
 }
 ```
 
-`targets` 是「被精确解析到的实例」清单，字段含义：`internal_job_id` 为十进制字符串（防 JS uint64 精度丢失）；
-`native_job_id` 为调度器原生字符串，Slurm 不含 step；`binding_revision`/`applied_revision` 是期望/已生效的绑定修订号；
+`targets` 是「被精确解析到的实例」清单，字段含义：`JobID` 为内部记录 ID 的十进制字符串（防 JS uint64 精度丢失）；
+`JobNativeID` 为调度器原生字符串，Slurm 不含 step；`revision` 是已受理（accepted）的记录修订号；
 `mode` 是绑定模式（`manual`/`auto`）；`desired_collectors`/`applied_collectors` 是期望/已生效采集器；
+`applied_attach_token` 是实际生效的调度器附着令牌；`draining` 表示该实例的停止是否仍在排空；
 `errors` 是逐实例应用错误（如 `collector_init_failed`），可以非空而整体仍是 200。响应必须满足上述模型，
 否则 Trigger 回 502 `core_response_invalid`。
 
@@ -297,7 +298,7 @@ Spectra **不解析** `code`/`message`：非 2xx 一律按 HTTP 状态作为失�
 - Slurm：`JobID` 为逻辑作业号 uint64；`sub_attr` 为 `{"job_id":<uint64>,"step_id":<uint64>}`，step 缺省 `0`，
   `user` 有值才带；`job_id` 为 0 拒绝。
 - **`JobID` 只作旧 Agent 作业注册键**：身份仍由 typed `sub_attr` 提供；`JobID` 按冻结 TAP 基线取值
-  （拼接/逻辑作业号），Spectra 不分配哈希，也不发 `instance_id`。
+  （拼接/逻辑作业号），Spectra 不分配哈希，也不发实例句柄（`JobID`）。
 - 旧协议只有 `opt=add`：`reset_auto` 直接报错，不会改写成 `opt=add` + 空 `Lens` 假装成功。
 
 > 代际差异修正（2026-11-06）：本仓 Trigger 的旧路由要求 `JobID`（`SlurmJobRequest.JobID` 必填；

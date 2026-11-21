@@ -78,7 +78,7 @@ func TestAdminBatchEndToEndMultiNodeWithElasticsearch(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&body)
 			selector, _ := body["selector"].(map[string]any)
 			// 端到端链路只允许原生选择器，命名空间与原生 ID 必须原样到达 Agent。
-			if selector["native_job_id"] != "1.0" || selector["cluster_name"] != "c" || selector["cluster_tag"] != "t" {
+			if selector["JobNativeID"] != "1.0" || selector["clusterName"] != "c" || selector["clusterTag"] != "t" {
 				t.Errorf("native selector lost: %+v", body)
 			}
 			if _, ok := body["JobID"]; ok {

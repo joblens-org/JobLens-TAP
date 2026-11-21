@@ -52,13 +52,13 @@ const (
 )
 
 // NativeSelector 是 Agent 侧的原生身份选择器。
-// native_job_id 始终是调度器原生字符串（Condor "ClusterId.ProcId"、Slurm 逻辑作业号），
+// JobNativeID 始终是调度器原生字符串（Condor "ClusterId.ProcId"、Slurm 逻辑作业号），
 // 原样透传：不拼接数字、不哈希、不转换为内部 JobID。
 type NativeSelector struct {
 	SchedulerType string `json:"scheduler_type"`
-	ClusterName   string `json:"cluster_name"`
-	ClusterTag    string `json:"cluster_tag,omitempty"`
-	NativeJobID   string `json:"native_job_id"`
+	ClusterName   string `json:"clusterName"`
+	ClusterTag    string `json:"clusterTag,omitempty"`
+	NativeJobID   string `json:"JobNativeID"`
 	StepID        string `json:"step_id,omitempty"`
 }
 
