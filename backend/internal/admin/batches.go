@@ -632,6 +632,7 @@ func (s *Service) dispatchItem(ctx context.Context, cluster string, item BatchIt
 		Slot:          j.Slot,
 		Collectors:    s.agentNames(item.Collectors),
 		Operation:     service.CollectionOperationSet,
+		TriggerToken:  s.clusterToken(cluster),
 	})
 	if e != nil || !result.Accepted() {
 		// 超时和重复添加竞态都必须重新读登记；不重试 add。

@@ -27,6 +27,9 @@ const (
 	// AgentCollectionPath 原生身份采集控制路径
 	AgentCollectionPath = "/joblens/collection"
 
+	// AgentTokenHeader Trigger 统一鉴权请求头
+	AgentTokenHeader = "X-JobLens-Token"
+
 	// minCollectionControlVersion Spectra 支持的原生身份控制契约最低版本
 	minCollectionControlVersion = 1
 
@@ -101,6 +104,7 @@ type ControlTarget struct {
 	Scope            string   // 可选，缺省按身份唯一性推导
 	Operation        string   // 可选，缺省 set
 	ExpectedRevision *uint64  // 绑定版本；nil 表示无条件（最后写入者生效）
+	TriggerToken     string   // 集群 scheme extra.trigger_token；空表示不注入（无鉴权节点）
 }
 
 // ControlResult 是一次采集控制下发的结果。
@@ -476,7 +480,7 @@ func NewControlDispatcher(opts ControlOptions) *ControlDispatcher {
 // Capabilities 返回 Agent 能力：命中缓存直接复用，否则做一次发现并缓存结果。
 // 只有“显式不支持”（路由不存在或未声明能力）才缓存为不支持；网络错误、
 // 鉴权失败与服务端错误一律返回错误，交给调用方，绝不据此降级。
-func (d *ControlDispatcher) Capabilities(ctx context.Context, endpoint string) (AgentCapabilities, error) {
+func (d *ControlDispatcher) Capabilities(ctx context.Context, endpoint, token string) (AgentCapabilities, error) {
 	base, err := agentBaseURL(endpoint)
 	if err != nil {
 		return AgentCapabilities{}, err
@@ -484,7 +488,7 @@ func (d *ControlDispatcher) Capabilities(ctx context.Context, endpoint string) (
 	if caps, ok := d.caps.Get(base); ok {
 		return caps, nil
 	}
-	caps, err := d.discoverCapabilities(ctx, base)
+	caps, err := d.discoverCapabilities(ctx, base, token)
 	if err != nil {
 		return AgentCapabilities{}, err
 	}
@@ -502,7 +506,7 @@ func (d *ControlDispatcher) Dispatch(ctx context.Context, target ControlTarget) 
 	if err != nil {
 		return ControlResult{}, err
 	}
-	caps, err := d.Capabilities(ctx, base)
+	caps, err := d.Capabilities(ctx, base, target.TriggerToken)
 	if err != nil {
 		return ControlResult{}, err
 	}
@@ -512,9 +516,9 @@ func (d *ControlDispatcher) Dispatch(ctx context.Context, target ControlTarget) 
 			"collection_control_version", caps.CollectionControlVersion,
 			"native_identity_selectors", caps.NativeIdentitySelectors,
 		)
-		return d.dispatchLegacy(ctx, base, payloads)
+		return d.dispatchLegacy(ctx, base, payloads, target.TriggerToken)
 	}
-	result, err := d.dispatchNative(ctx, base, payloads.native)
+	result, err := d.dispatchNative(ctx, base, payloads.native, target.TriggerToken)
 	if err == nil {
 		return result, nil
 	}
@@ -526,25 +530,25 @@ func (d *ControlDispatcher) Dispatch(ctx context.Context, target ControlTarget) 
 			"agent", base,
 			"status", responseErr.StatusCode,
 		)
-		return d.dispatchLegacy(ctx, base, payloads)
+		return d.dispatchLegacy(ctx, base, payloads, target.TriggerToken)
 	}
 	// 409/503/超时/鉴权失败都保持新契约：不降级、不猜测身份。
 	return ControlResult{}, err
 }
 
-func (d *ControlDispatcher) dispatchNative(ctx context.Context, base string, request CollectionControlRequest) (ControlResult, error) {
+func (d *ControlDispatcher) dispatchNative(ctx context.Context, base string, request CollectionControlRequest, token string) (ControlResult, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return ControlResult{}, fmt.Errorf("marshal collection control request failed: %w", err)
 	}
-	response, err := d.do(ctx, http.MethodPost, base+AgentCollectionPath, body)
+	response, err := d.do(ctx, http.MethodPost, base+AgentCollectionPath, body, token)
 	if err != nil {
 		return ControlResult{}, err
 	}
 	return ControlResult{Contract: ControlContractNative, Status: stringValue(response["status"]), Body: response}, nil
 }
 
-func (d *ControlDispatcher) dispatchLegacy(ctx context.Context, base string, payloads collectionPayloads) (ControlResult, error) {
+func (d *ControlDispatcher) dispatchLegacy(ctx context.Context, base string, payloads collectionPayloads, token string) (ControlResult, error) {
 	if payloads.legacy.Operation == "" {
 		return ControlResult{}, fmt.Errorf("旧 Agent 无法表达该采集控制操作：%s", payloads.native.Operation)
 	}
@@ -552,17 +556,20 @@ func (d *ControlDispatcher) dispatchLegacy(ctx context.Context, base string, pay
 	if err != nil {
 		return ControlResult{}, fmt.Errorf("marshal legacy collection request failed: %w", err)
 	}
-	response, err := d.do(ctx, http.MethodPost, base+payloads.legacyPath, body)
+	response, err := d.do(ctx, http.MethodPost, base+payloads.legacyPath, body, token)
 	if err != nil {
 		return ControlResult{}, err
 	}
 	return ControlResult{Contract: ControlContractLegacy, Status: stringValue(response["status"]), Body: response}, nil
 }
 
-func (d *ControlDispatcher) discoverCapabilities(ctx context.Context, base string) (AgentCapabilities, error) {
+func (d *ControlDispatcher) discoverCapabilities(ctx context.Context, base, token string) (AgentCapabilities, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+AgentCapabilitiesPath, nil)
 	if err != nil {
 		return AgentCapabilities{}, fmt.Errorf("build capabilities request failed: %w", err)
+	}
+	if token != "" {
+		req.Header.Set(AgentTokenHeader, token)
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
@@ -615,7 +622,7 @@ func parseAgentCapabilities(document map[string]any) AgentCapabilities {
 	return caps
 }
 
-func (d *ControlDispatcher) do(ctx context.Context, method, endpoint string, body []byte) (map[string]any, error) {
+func (d *ControlDispatcher) do(ctx context.Context, method, endpoint string, body []byte, token string) (map[string]any, error) {
 	var lastError error
 	for attempt := 0; attempt < d.attempts; attempt++ {
 		if attempt > 0 {
@@ -628,7 +635,7 @@ func (d *ControlDispatcher) do(ctx context.Context, method, endpoint string, bod
 				}
 			}
 		}
-		response, err := d.doOnce(ctx, method, endpoint, body)
+		response, err := d.doOnce(ctx, method, endpoint, body, token)
 		if err == nil {
 			return response, nil
 		}
@@ -641,7 +648,7 @@ func (d *ControlDispatcher) do(ctx context.Context, method, endpoint string, bod
 	return nil, lastError
 }
 
-func (d *ControlDispatcher) doOnce(ctx context.Context, method, endpoint string, body []byte) (map[string]any, error) {
+func (d *ControlDispatcher) doOnce(ctx context.Context, method, endpoint string, body []byte, token string) (map[string]any, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -652,6 +659,9 @@ func (d *ControlDispatcher) doOnce(ctx context.Context, method, endpoint string,
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set(AgentTokenHeader, token)
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {

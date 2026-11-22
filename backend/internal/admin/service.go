@@ -72,6 +72,14 @@ func (s *Service) clusters() []jobs.ClusterInfo {
 	}
 	return s.deps.Clusters()
 }
+
+// clusterToken 读取集群 scheme 的 trigger_token；未注入 ClusterTokens 时返回空串（不注入）。
+func (s *Service) clusterToken(cluster string) string {
+	if s.deps.ClusterTokens == nil {
+		return ""
+	}
+	return s.deps.ClusterTokens(cluster)
+}
 func (s *Service) ensureWorkers() {
 	s.start.Do(func() {
 		for i := 0; i < 4; i++ {

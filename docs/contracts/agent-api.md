@@ -14,6 +14,8 @@
 > **采集控制迁移**（2026-10-25，§5）：Spectra 下发给节点 Agent 的采集控制改为「能力协商 + 原生身份选择器」，
 > 只有 Agent 明确不具备该能力时才退回旧 `opt=add` 载荷；旧载荷不再携带 Spectra 拼接/哈希出来的内部 ID。
 > 权威来源：`backend/internal/service/agent_control.go`、`backend/internal/admin/batches.go`。
+>
+> **Trigger 统一鉴权（2026-11-21）**：节点 Trigger 自 0.3.8 起鉴权默认开启（fail-closed），能力发现与采集控制请求统一携带 `X-JobLens-Token: <token>` 头；token 来自集群 scheme `extra.trigger_token`（puppet 统一部署到各节点 `/etc/JobLens/secrets.env`）。该集群字段为空时 Spectra 不注入头，兼容未启用鉴权的节点；401/403 按 AgentResponseError 处理，不降级。
 
 ## 1. 端点清单（v2 全量）
 

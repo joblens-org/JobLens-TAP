@@ -36,6 +36,8 @@ type batchHarness struct {
 	svc           *Service
 	beforeAdd     func()
 	lastBody      map[string]any
+	lastToken     string
+	lastLegacyToken string
 }
 
 func newBatchHarness(t *testing.T) *batchHarness {
@@ -55,7 +57,8 @@ func newBatchHarness(t *testing.T) *batchHarness {
 
 func (h *batchHarness) dependencies() Dependencies {
 	return Dependencies{RegistryURL: h.server.URL, Store: h.db,
-		Now: func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now },
+		ClusterTokens: func(string) string { return "tok-admin" },
+		Now:           func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now },
 		Clusters: func() []jobs.ClusterInfo {
 			return []jobs.ClusterInfo{{Name: "c", Type: h.clusterType, Tags: []string{"t"}}}
 		},
@@ -127,6 +130,7 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		h.lastBody = body
+		h.lastToken = r.Header.Get("X-JobLens-Token")
 		selector, _ := body["selector"].(map[string]any)
 		native, _ := selector["JobNativeID"].(string)
 		lens, _ := body["collectors"].([]any)
@@ -153,6 +157,7 @@ func (h *batchHarness) serve(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		h.lastBody = body
+		h.lastLegacyToken = r.Header.Get("X-JobLens-Token")
 		w.Write([]byte(`{"status":"ok"}`))
 	default:
 		w.Write([]byte(`{"status":"ok"}`))

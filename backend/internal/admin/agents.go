@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"io"
 	"net/http"
@@ -40,7 +41,7 @@ type hardwareObservation struct {
 	hardware Hardware
 }
 
-func (s *Service) request(ctx context.Context, method, endpoint string, body any, out any) (int, error) {
+func (s *Service) request(ctx context.Context, method, endpoint string, body any, out any, token string) (int, error) {
 	u, e := url.Parse(endpoint)
 	if e != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return 0, fmt.Errorf("invalid service endpoint")
@@ -59,6 +60,9 @@ func (s *Service) request(ctx context.Context, method, endpoint string, body any
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set(service.AgentTokenHeader, token)
 	}
 	resp, e := s.client.Do(req)
 	if e != nil {
@@ -85,7 +89,7 @@ func (s *Service) listServices(ctx context.Context) ([]registryService, error) {
 		return nil, fmt.Errorf("service registry is not configured")
 	}
 	var result []registryService
-	_, e := s.request(ctx, http.MethodGet, strings.TrimRight(s.deps.RegistryURL, "/")+"/services", nil, &result)
+	_, e := s.request(ctx, http.MethodGet, strings.TrimRight(s.deps.RegistryURL, "/")+"/services", nil, &result, "")
 	return result, e
 }
 
@@ -120,7 +124,7 @@ func serviceURL(n Node, path string) string {
 }
 func (s *Service) diagnostic(ctx context.Context, n Node, path string) Diagnostic {
 	var data map[string]any
-	status, e := s.request(ctx, http.MethodGet, serviceURL(n, path), nil, &data)
+	status, e := s.request(ctx, http.MethodGet, serviceURL(n, path), nil, &data, s.clusterToken(nodeCluster(n)))
 	if e != nil {
 		state := "unavailable"
 		if status == 404 || status == 501 {
@@ -164,7 +168,7 @@ func (s *Service) observeNodeLocked(ctx context.Context, n *Node, force bool) {
 		Status string           `json:"status"`
 		Jobs   []map[string]any `json:"jobs"`
 	}
-	_, err := s.request(ctx, http.MethodGet, serviceURL(*n, "/joblens/jobs"), nil, &result)
+	_, err := s.request(ctx, http.MethodGet, serviceURL(*n, "/joblens/jobs"), nil, &result, s.clusterToken(nodeCluster(*n)))
 	state := "ok"
 	if err != nil || result.Status == "error" || result.Jobs == nil {
 		state = "unknown"
@@ -191,7 +195,7 @@ func (s *Service) agentHardware(ctx context.Context, n Node) Hardware {
 		return c.hardware
 	}
 	var raw map[string]any
-	_, err := s.request(ctx, http.MethodGet, serviceURL(n, "/utils/hardware_info"), nil, &raw)
+	_, err := s.request(ctx, http.MethodGet, serviceURL(n, "/utils/hardware_info"), nil, &raw, s.clusterToken(nodeCluster(n)))
 	h := Hardware{Source: "unknown"}
 	if err == nil {
 		h = HardwareFromAgent(raw)
@@ -240,6 +244,14 @@ func mergeHardware(base, fallback Hardware) Hardware {
 	}
 	return base
 }
+// nodeCluster 取节点首个集群名（registry 元数据缺失时返回空串，等价不注入）。
+func nodeCluster(n Node) string {
+	if len(n.ClusterNames) == 0 {
+		return ""
+	}
+	return n.ClusterNames[0]
+}
+
 func (s *Service) registryNodes(services []registryService) []Node {
 	byHost := map[string]*Node{}
 	clusters := s.clusters()

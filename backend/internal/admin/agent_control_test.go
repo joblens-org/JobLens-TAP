@@ -73,6 +73,9 @@ func TestAdminDispatchSendsNativeSelectorWithoutFabricatedID(t *testing.T) {
 				t.Fatalf("wrong contract used: native=%v legacy=%v", h.adds, h.legacyAdds)
 			}
 			body := h.lastBody
+			if h.lastToken != "tok-admin" {
+				t.Fatalf("collection request X-JobLens-Token = %q, want tok-admin", h.lastToken)
+			}
 			selector, _ := body["selector"].(map[string]any)
 			for key, want := range tt.wantSelector {
 				if selector[key] != want {
@@ -118,6 +121,9 @@ func TestAdminDispatchFallsBackToLegacyOnlyForOldAgent(t *testing.T) {
 		t.Fatalf("legacy fallback count wrong: native=%v legacy=%v", h.adds, h.legacyAdds)
 	}
 	body := h.lastBody
+	if h.lastLegacyToken != "tok-admin" {
+		t.Fatalf("legacy request X-JobLens-Token = %q, want tok-admin", h.lastLegacyToken)
+	}
 	if body["JobID"] != float64(1234) {
 		t.Fatalf("legacy baseline JobID (frozen TAP digit concat) lost: %+v", body)
 	}
@@ -158,6 +164,10 @@ func TestAdminDispatchNeverDowngradesOnServiceError(t *testing.T) {
 	if h.adds["node1"] != 1 || h.legacyAdds["node1"] != 0 {
 		h.mu.Unlock()
 		t.Fatalf("503 downgraded to legacy: native=%v legacy=%v", h.adds, h.legacyAdds)
+	}
+	if h.lastToken != "tok-admin" {
+		h.mu.Unlock()
+		t.Fatalf("dispatch request X-JobLens-Token = %q, want tok-admin", h.lastToken)
 	}
 	h.response = "ok"
 	delete(h.registrations, "node1")

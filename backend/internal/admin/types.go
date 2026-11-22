@@ -113,9 +113,12 @@ type Dependencies struct {
 	Store         *store.Store
 	HTTPClient    *http.Client
 	// Control 采集控制下发器；缺省时按 HTTPClient/Now 构造。
-	Control     *service.ControlDispatcher
-	Clusters    func() []jobs.ClusterInfo
-	Scheduler   func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error)
+	Control *service.ControlDispatcher
+	Clusters func() []jobs.ClusterInfo
+	// ClusterTokens 动态读取集群 scheme 的 trigger_token；nil 或返回空串=不注入。
+	// 禁止改为缓存值——集群配置动态刷新。
+	ClusterTokens func(clusterName string) string
+	Scheduler     func(context.Context, string, jobs.AdminJobFilter) (jobs.AdminClusterSnapshot, error)
 	Lookup      func(context.Context, string, string, string) (jobs.AdminJob, error)
 	ReadSamples func(context.Context, string, []jobs.AdminJob, time.Time) ([]Sample, error)
 	Now         func() time.Time

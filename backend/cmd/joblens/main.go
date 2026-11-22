@@ -305,6 +305,14 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 		RegistryURL: cfg.ServiceRegistryURL, InventoryPath: os.Getenv("JOBLENS_ADMIN_INVENTORY_PATH"),
 		Config: cfg, Store: st, Clusters: jobsSvc.ListClusters, Scheduler: jobsSvc.QueryAdminCluster,
 		Lookup: jobsSvc.LookupAdminJob, ReadSamples: admin.NewSampleReader(cfg, esMgr, clusterMgr),
+		// Trigger 统一鉴权：动态读集群 scheme 的 trigger_token（etcd 刷新后生效，禁止缓存）。
+		ClusterTokens: func(name string) string {
+			m, ok := clusterMgr.Get(name)
+			if !ok {
+				return ""
+			}
+			return m.TriggerToken
+		},
 	})
 	if len(adminClosers) > 0 && adminClosers[0] != nil {
 		*adminClosers[0] = adminSvc.Close

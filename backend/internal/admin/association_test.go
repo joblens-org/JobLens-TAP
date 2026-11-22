@@ -152,9 +152,13 @@ func associationResponse(raw string) *http.Response {
 
 func TestNamespaceRouteAndObservationCacheUseSelectedEndpoint(t *testing.T) {
 	calls := map[string]int{}
+	var missingToken []string
 	svc := New(Dependencies{Clusters: func() []jobs.ClusterInfo {
 		return []jobs.ClusterInfo{{Name: "condor", Type: "condor", Tags: []string{"shared"}}, {Name: "slurm", Type: "slurm", Tags: []string{"shared"}}}
-	}, HTTPClient: &http.Client{Transport: associationTransport(func(r *http.Request) (*http.Response, error) {
+	}, ClusterTokens: func(string) string { return "tok-admin" }, HTTPClient: &http.Client{Transport: associationTransport(func(r *http.Request) (*http.Response, error) {
+		if got := r.Header.Get("X-JobLens-Token"); got != "tok-admin" {
+			missingToken = append(missingToken, r.URL.Host+r.URL.Path)
+		}
 		if r.URL.Path == "/joblens/jobs" {
 			calls[r.URL.Host]++
 			return associationResponse(`{"status":"ok","jobs":[{"NativeJobID":"` + r.URL.Host + `"}]}`), nil
@@ -185,6 +189,9 @@ func TestNamespaceRouteAndObservationCacheUseSelectedEndpoint(t *testing.T) {
 	svc.observeNode(context.Background(), &slurm, false)
 	if len(slurm.registrations) != 1 || slurm.registrations[0]["NativeJobID"] != "slurm-agent" || calls["slurm-agent"] != 1 || calls["condor-agent"] != 1 {
 		t.Fatalf("cross-endpoint cache leakage: %+v calls=%v", slurm.registrations, calls)
+	}
+	if len(missingToken) != 0 {
+		t.Fatalf("diagnostic/registry requests missing X-JobLens-Token: %v", missingToken)
 	}
 	if _, ok := nodeForJob(nodes[0], jobs.AdminJob{ClusterName: "other", ClusterType: "slurm", Tag: "shared"}); ok {
 		t.Fatal("foreign managed namespace routed")

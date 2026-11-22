@@ -32,10 +32,14 @@ type mockAgent struct {
 	collectionBody   string
 	collectionDelay  time.Duration
 	collectionBodies []map[string]any
+	collectionTokenHeaders []string
 
 	legacyStatus int
 	legacyBody   string
 	legacyBodies []map[string]any
+	legacyTokenHeaders []string
+
+	capsTokenHeaders []string
 }
 
 func newMockAgent(t *testing.T) *mockAgent {
@@ -59,12 +63,14 @@ func (m *mockAgent) serve(w http.ResponseWriter, r *http.Request) {
 	case AgentCapabilitiesPath:
 		m.mu.Lock()
 		m.capsProbes++
+		m.capsTokenHeaders = append(m.capsTokenHeaders, r.Header.Get(AgentTokenHeader))
 		status, body := m.capsStatus, m.capsBody
 		m.mu.Unlock()
 		writeAgentResponse(w, status, body)
 	case AgentCollectionPath:
 		m.mu.Lock()
 		m.collectionBodies = append(m.collectionBodies, readAgentBody(r))
+		m.collectionTokenHeaders = append(m.collectionTokenHeaders, r.Header.Get(AgentTokenHeader))
 		status, body, delay := m.collectionStatus, m.collectionBody, m.collectionDelay
 		m.mu.Unlock()
 		if delay > 0 {
@@ -74,6 +80,7 @@ func (m *mockAgent) serve(w http.ResponseWriter, r *http.Request) {
 	case "/joblens/condor_job", "/joblens/slurm_job":
 		m.mu.Lock()
 		m.legacyBodies = append(m.legacyBodies, readAgentBody(r))
+		m.legacyTokenHeaders = append(m.legacyTokenHeaders, r.Header.Get(AgentTokenHeader))
 		status, body := m.legacyStatus, m.legacyBody
 		m.mu.Unlock()
 		writeAgentResponse(w, status, body)
@@ -107,6 +114,24 @@ func (m *mockAgent) legacies() []map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]map[string]any(nil), m.legacyBodies...)
+}
+
+func (m *mockAgent) capabilityTokens() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.capsTokenHeaders...)
+}
+
+func (m *mockAgent) collectionTokens() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.collectionTokenHeaders...)
+}
+
+func (m *mockAgent) legacyTokens() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.legacyTokenHeaders...)
 }
 
 func (m *mockAgent) probes() int {
@@ -156,7 +181,7 @@ func TestTriggerAgentCollectionSendsNativeSelector(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newMockAgent(t)
 			client := NewAgentClient(0, 1, 1)
-			body, err := client.TriggerAgentCollection(context.Background(), m.server.URL, "htcondor01", tt.clusterType, "schedd-a", tt.jobID, "slot1_2", []string{"cpumem_collector"})
+			body, err := client.TriggerAgentCollection(context.Background(), m.server.URL, "htcondor01", tt.clusterType, "schedd-a", tt.jobID, "slot1_2", []string{"cpumem_collector"}, "tok-test")
 			if err != nil {
 				t.Fatalf("dispatch failed: %v", err)
 			}
@@ -164,6 +189,12 @@ func TestTriggerAgentCollectionSendsNativeSelector(t *testing.T) {
 				t.Fatalf("agent response not surfaced: %+v", body)
 			}
 			sent := m.requireCollectionBodies(t, 1)[0]
+			if got := m.capabilityTokens(); len(got) != 1 || got[0] != "tok-test" {
+				t.Fatalf("capabilities X-JobLens-Token = %v, want [tok-test]", got)
+			}
+			if got := m.collectionTokens(); len(got) != 1 || got[0] != "tok-test" {
+				t.Fatalf("collection X-JobLens-Token = %v, want [tok-test]", got)
+			}
 			if len(m.legacies()) != 0 {
 				t.Fatalf("capable agent received legacy payload: %+v", m.legacies()[0])
 			}
@@ -196,10 +227,16 @@ func TestTriggerAgentCollectionSendsNativeSelector(t *testing.T) {
 func TestNativeControlPayloadHasNoFabricatedInternalID(t *testing.T) {
 	m := newMockAgent(t)
 	client := NewAgentClient(0, 1, 1)
-	if _, err := client.TriggerAgentCollection(context.Background(), m.server.URL, "c", "condor", "t", "172.0", "slot1_2", []string{"cpumem_collector"}); err != nil {
+	if _, err := client.TriggerAgentCollection(context.Background(), m.server.URL, "c", "condor", "t", "172.0", "slot1_2", []string{"cpumem_collector"}, "tok-test"); err != nil {
 		t.Fatalf("dispatch failed: %v", err)
 	}
 	sent := m.requireCollectionBodies(t, 1)[0]
+	if got := m.capabilityTokens(); len(got) != 1 || got[0] != "tok-test" {
+		t.Fatalf("capabilities X-JobLens-Token = %v, want [tok-test]", got)
+	}
+	if got := m.collectionTokens(); len(got) != 1 || got[0] != "tok-test" {
+		t.Fatalf("collection X-JobLens-Token = %v, want [tok-test]", got)
+	}
 	assertNoFabricatedInternalID(t, sent)
 	for _, banned := range []string{"opt", "Lens", "sub_attr", "slot"} {
 		if _, ok := sent[banned]; ok {
@@ -216,6 +253,26 @@ func TestNativeControlPayloadHasNoFabricatedInternalID(t *testing.T) {
 	selector := sent["selector"].(map[string]any)
 	if selector["JobNativeID"] != "172.0" {
 		t.Fatalf("native identity rewritten: %s", encoded)
+	}
+}
+
+// Trigger 统一鉴权：token 为空串时不注入 X-JobLens-Token 头，请求仍正常受理。
+func TestTriggerAgentCollectionOmitsTokenWhenEmpty(t *testing.T) {
+	m := newMockAgent(t)
+	client := NewAgentClient(0, 1, 1)
+	body, err := client.TriggerAgentCollection(context.Background(), m.server.URL, "c", "condor", "t", "12.34", "slot1_2", []string{"cpumem_collector"}, "")
+	if err != nil {
+		t.Fatalf("dispatch failed: %v", err)
+	}
+	if body["status"] != "accepted" {
+		t.Fatalf("agent response not surfaced: %+v", body)
+	}
+	m.requireCollectionBodies(t, 1)
+	if got := m.capabilityTokens(); len(got) != 1 || got[0] != "" {
+		t.Fatalf("empty token injected into capabilities request: %q", got)
+	}
+	if got := m.collectionTokens(); len(got) != 1 || got[0] != "" {
+		t.Fatalf("empty token injected into collection request: %q", got)
 	}
 }
 

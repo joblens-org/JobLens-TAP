@@ -24,7 +24,8 @@ func NewAgentClient(initialDelay time.Duration, maxAttempts int, retryMultiplier
 
 // TriggerAgentCollection 向节点 Agent 下发采集控制（按能力协商选择契约）。
 // 采集器名称必须是已映射后的节点侧实例名。
-func (c *AgentClient) TriggerAgentCollection(ctx context.Context, nodeBaseURL, clusterName, clusterType, clusterTag, jobID, slot string, collectors []string) (map[string]any, error) {
+// triggerToken 为集群 scheme 的 extra.trigger_token，空串不注入。
+func (c *AgentClient) TriggerAgentCollection(ctx context.Context, nodeBaseURL, clusterName, clusterType, clusterTag, jobID, slot string, collectors []string, triggerToken string) (map[string]any, error) {
 	slog.Debug("[TriggerAgentCollection] entry",
 		"node_base_url", nodeBaseURL,
 		"cluster_name", clusterName,
@@ -43,6 +44,7 @@ func (c *AgentClient) TriggerAgentCollection(ctx context.Context, nodeBaseURL, c
 		Slot:          slot,
 		Collectors:    collectors,
 		Operation:     CollectionOperationSet,
+		TriggerToken:  triggerToken,
 	})
 	if err != nil {
 		slog.Warn("[TriggerAgentCollection] dispatch failed",

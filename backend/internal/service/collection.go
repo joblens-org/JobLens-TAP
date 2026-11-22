@@ -175,6 +175,7 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 			jobID,
 			scriptOutput.Slot,
 			collectors,
+			cluster.TriggerToken,
 		)
 		if err != nil {
 			slog.Warn("[TriggerCollection] agent request failed",
@@ -336,6 +337,7 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 			req.JobID,
 			req.Slot,
 			collectors,
+			cluster.TriggerToken,
 		)
 		if err != nil {
 			slog.Warn("[TriggerDirectCollection] agent request failed",

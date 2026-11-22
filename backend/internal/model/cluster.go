@@ -15,6 +15,8 @@ type ClusterMeta struct {
 	ESPassword      string
 	ScriptPath      string
 	DefaultNodePort int
+	// Trigger 统一鉴权令牌（extra.trigger_token；puppet 统一部署到各节点，空表示该集群未启用鉴权）
+	TriggerToken string
 }
 
 // ManagementAPIResponse GET /api/clusters/scheme 接口响应
@@ -36,6 +38,9 @@ func (c *ClusterMeta) NormalizeExtra() {
 	}
 	if v, ok := c.Extra["es_password"].(string); ok {
 		c.ESPassword = v
+	}
+	if v, ok := c.Extra["trigger_token"].(string); ok {
+		c.TriggerToken = v
 	}
 	if v, ok := c.Extra["script_path"].(string); ok {
 		c.ScriptPath = v
