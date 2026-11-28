@@ -28,15 +28,15 @@ type mockAgent struct {
 	capsBody   string
 	capsProbes int
 
-	collectionStatus int
-	collectionBody   string
-	collectionDelay  time.Duration
-	collectionBodies []map[string]any
+	collectionStatus       int
+	collectionBody         string
+	collectionDelay        time.Duration
+	collectionBodies       []map[string]any
 	collectionTokenHeaders []string
 
-	legacyStatus int
-	legacyBody   string
-	legacyBodies []map[string]any
+	legacyStatus       int
+	legacyBody         string
+	legacyBodies       []map[string]any
 	legacyTokenHeaders []string
 
 	capsTokenHeaders []string
@@ -447,6 +447,55 @@ func TestCapabilityCacheInvalidatesAfterUnsupportedRoute(t *testing.T) {
 	}
 	if got := len(m.legacies()); got != 3 {
 		t.Fatalf("legacy payloads = %d, want 3", got)
+	}
+}
+
+// 业务 not_found（Core 没有该实例，Trigger 归一化为 404）不是“路由缺失”：
+// 请求带 ensure_registered 时补发一次旧载荷，且不得失效能力缓存——Agent 仍
+// 支持原生契约，只是这条作业还没登记。
+func TestNativeBusinessNotFoundFallsBackWithoutInvalidatingCapabilities(t *testing.T) {
+	m := newMockAgent(t)
+	m.collectionStatus = http.StatusNotFound
+	m.collectionBody = `{"code":"not_found","message":"no active instance for native job"}`
+	dispatcher := newTestDispatcher(t, m, 0)
+	target := ControlTarget{Endpoint: m.server.URL, SchedulerType: "condor", ClusterName: "c", ClusterTag: "t", NativeJobID: "12.34", Slot: "slot1_2", Collectors: []string{"cpumem_collector"}}
+	for call := 1; call <= 2; call++ {
+		result, err := dispatcher.Dispatch(context.Background(), target)
+		if err != nil {
+			t.Fatalf("call %d failed: %v", call, err)
+		}
+		if result.Contract != ControlContractLegacy {
+			t.Fatalf("call %d contract = %s, want legacy", call, result.Contract)
+		}
+	}
+	if got := len(m.collections()); got != 2 {
+		t.Fatalf("native attempts = %d, want 2", got)
+	}
+	if got := len(m.legacies()); got != 2 {
+		t.Fatalf("legacy payloads = %d, want 2", got)
+	}
+	if got := m.probes(); got != 1 {
+		t.Fatalf("business not_found must not invalidate capabilities: probes = %d, want 1", got)
+	}
+}
+
+// 若原生路由返回 200 + 结构化业务错误（不同 Trigger/代理形态），同样按
+// not_found + ensure_registered 规则补发一次旧载荷。
+func TestNativeNotFoundBodyFallsBackToLegacy(t *testing.T) {
+	m := newMockAgent(t)
+	m.collectionStatus = http.StatusOK
+	m.collectionBody = `{"status":"error","code":"not_found","message":"no active instance"}`
+	dispatcher := newTestDispatcher(t, m, 0)
+	target := ControlTarget{Endpoint: m.server.URL, SchedulerType: "condor", ClusterName: "c", ClusterTag: "t", NativeJobID: "12.34", Slot: "slot1_2", Collectors: []string{"cpumem_collector"}}
+	result, err := dispatcher.Dispatch(context.Background(), target)
+	if err != nil {
+		t.Fatalf("dispatch failed: %v", err)
+	}
+	if result.Contract != ControlContractLegacy {
+		t.Fatalf("contract = %s, want legacy after not_found body", result.Contract)
+	}
+	if got := len(m.legacies()); got != 1 {
+		t.Fatalf("legacy payloads = %d, want 1", got)
 	}
 }
 

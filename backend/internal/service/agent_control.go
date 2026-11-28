@@ -434,6 +434,53 @@ func (e *AgentResponseError) UnsupportedRoute() bool {
 	}
 }
 
+// nativeNotFoundCodes 是 Core 业务 not_found 的 code 集合；Trigger 把它们
+// 归一化为 HTTP 404（见 _COLLECTION_ERROR_STATUS），与真正的路由缺失同码。
+var nativeNotFoundCodes = map[string]struct{}{
+	"not_found":            {},
+	"no_verified_instance": {},
+	"instance_not_found":   {},
+	"job_not_found":        {},
+}
+
+func isNativeNotFoundCode(code string) bool {
+	_, ok := nativeNotFoundCodes[strings.TrimSpace(code)]
+	return ok
+}
+
+// structuredErrorCode 从 Trigger/Core 的错误体里取 code。
+// Trigger 归一化后的 404 体是 {"code":...,"message":...}（无 status）；
+// 200 业务错误体是 {"status":"error","code":...,"message":...}。
+// 必须同时有 message/msg，避免把代理返回的普通 JSON（如 {"code":...}）当成业务错误。
+func structuredErrorCode(body string) string {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		return ""
+	}
+	if status := stringValue(doc["status"]); status != "" && status != "error" {
+		return ""
+	}
+	code := stringValue(doc["code"])
+	if code == "" {
+		return ""
+	}
+	if _, ok := doc["message"]; !ok {
+		if _, ok := doc["msg"]; !ok {
+			return ""
+		}
+	}
+	return code
+}
+
+// nativeNotFoundBody 判断 200 响应是否是结构化业务 not_found（不同 Trigger/代理
+// 形态可能把 Core 错误原样透传，而不是映射成 404）。
+func nativeNotFoundBody(response map[string]any) bool {
+	if stringValue(response["status"]) != "error" {
+		return false
+	}
+	return isNativeNotFoundCode(stringValue(response["code"]))
+}
+
 // ControlOptions 创建 ControlDispatcher 的可选参数。
 type ControlOptions struct {
 	Client       *http.Client
@@ -518,12 +565,34 @@ func (d *ControlDispatcher) Dispatch(ctx context.Context, target ControlTarget) 
 		)
 		return d.dispatchLegacy(ctx, base, payloads, target.TriggerToken)
 	}
+	// 业务 not_found 与路由缺失同码（Trigger 都映射为 404）：前者是“作业尚未
+	// 登记”，后者是“Agent 不支持新契约”。只有前者且请求了按需登记时才回退一次
+	// 旧载荷，并且不失效能力缓存——Agent 的原生能力仍然成立。
+	legacyFallback := func(reason string) (ControlResult, error) {
+		slog.Warn("[collection] native target not found, falling back to legacy payload",
+			"agent", base,
+			"reason", reason,
+			"native_job_id", payloads.native.Selector.NativeJobID,
+		)
+		return d.dispatchLegacy(ctx, base, payloads, target.TriggerToken)
+	}
+
 	result, err := d.dispatchNative(ctx, base, payloads.native, target.TriggerToken)
 	if err == nil {
+		if payloads.native.EnsureRegistered && nativeNotFoundBody(result.Body) {
+			return legacyFallback("native business not_found with ensure_registered")
+		}
 		return result, nil
 	}
 	var responseErr *AgentResponseError
 	if errors.As(err, &responseErr) && responseErr.UnsupportedRoute() {
+		if code := structuredErrorCode(responseErr.Body); isNativeNotFoundCode(code) {
+			if payloads.native.EnsureRegistered {
+				return legacyFallback("native business not_found with ensure_registered")
+			}
+			// 业务 404 不是路由缺失：保留其含义，不降级。
+			return ControlResult{}, err
+		}
 		// 路由缺失是显式“不支持”：失效缓存，本次按旧协议补一次。
 		d.caps.Invalidate(base)
 		slog.Warn("[collection] native control route missing, falling back to legacy payload",

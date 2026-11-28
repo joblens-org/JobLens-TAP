@@ -172,8 +172,9 @@ Spectra 读取的字段（`parseAgentCapabilities`）：
 - 只有**探测成功**才写入缓存（支持与明确不支持都写）；传输错误、鉴权失败与 5xx 一律不写，也绝不据此降级。
 - 读取时超过 TTL 的条目立即删除并重新探测；写入时先清过期条目，再按时间淘汰最旧条目，保证条目数不超上限
   （淘汰最旧 = 最近写入时间最早，不是 LRU）。
-- 失效：`POST /joblens/collection` 返回 404/405/501 时立即 `Invalidate` 该 Agent 并让**本次**请求改发旧载荷；
-  该路径不把「不支持」回写缓存，下一次请求会重新探测（升级后的 Agent 不必等待 TTL）。
+- 失效：`POST /joblens/collection` 返回 404/405/501 **且响应体不是结构化业务错误**（路由缺失）时立即
+  `Invalidate` 该 Agent 并让**本次**请求改发旧载荷；该路径不把「不支持」回写缓存，下一次请求会重新探测
+  （升级后的 Agent 不必等待 TTL）。业务 `not_found`（作业尚未登记）不失效缓存，Agent 的原生能力仍成立。
 
 ### 5.2 `POST /joblens/collection` 请求
 
@@ -273,9 +274,10 @@ code 与 HTTP 状态的对应（`_COLLECTION_ERROR_STATUS`）：
 | 502 | `core_response_invalid`（Trigger 自产：Core 响应不合契约） |
 | 503 | `unavailable`、`identity_unavailable`、`persistence_unavailable`、`store_unavailable`、`control_unavailable`、`service_unavailable`、`not_ready`、`rpc_unavailable`（Trigger 自产） |
 
-Spectra **不解析** `code`/`message`：非 2xx 一律按 HTTP 状态作为失败返回（`AgentResponseError`），
-批次项记 `unknown` 并重读登记，不做「按错误码猜测身份」的重试。因此 409（歧义/过期修订）必须由调用方
-重新预检，而不是由 Spectra 自动改写选择器。
+Spectra 只在 `/joblens/collection` 的 404 响应体上读取 `code`，用于区分业务 `not_found` 与路由缺失
+（见 §5.4）；其余非 2xx 一律按 HTTP 状态作为失败返回（`AgentResponseError`），批次项记 `unknown` 并
+重读登记，不做「按错误码猜测身份」的重试。因此 409（歧义/过期修订）必须由调用方重新预检，而不是由
+Spectra 自动改写选择器。
 
 ### 5.4 旧协议回退（仅限明确不支持）
 
@@ -286,10 +288,14 @@ Spectra **不解析** `code`/`message`：非 2xx 一律按 HTTP 状态作为失�
 | 能力路由 404/405/501 | 路由不存在或未实现 |
 | 能力路由 200 但缺必需声明 | `collection_control_version < 1` 或 `native_identity_selectors != true` |
 | 能力路由 200 但正文不是 JSON 对象 | 视为未声明能力 |
-| `/joblens/collection` 返回 404/405/501 | 声明了能力但路由缺失，先失效缓存再补发一次旧载荷 |
+| `/joblens/collection` 返回 404/405/501 且响应体不是结构化业务错误 | 声明了能力但路由缺失：先失效缓存，再补发一次旧载荷 |
+| `/joblens/collection` 返回 404 且 body `code` 属于 `not_found` 家族，请求 `ensure_registered=true` | 业务上「作业尚未登记」：**不失效缓存**，补发一次旧载荷；旧载荷失败则返回其错误 |
+| `/joblens/collection` 返回 404 且 body `code` 属于 `not_found` 家族，请求未要求按需登记 | 业务错误原样返回，不降级 |
+| `/joblens/collection` 返回 200 且 body 是 `status=error` + `not_found` 家族 | 与 404 业务 `not_found` 同等处理（按 `ensure_registered` 决定是否补发一次旧载荷） |
 
-**绝不降级**的情形：409、503、其它 5xx、401/403、传输错误与超时（含能力探测阶段的 5xx），以及
-`reset_auto` 等旧协议无法表达的操作。降级只针对单次请求，不改写后续请求的契约选择。
+**绝不降级**的情形：409、503、其它 5xx、401/403、传输错误与超时（含能力探测阶段的 5xx）、
+业务 `not_found` 但未要求按需登记，以及 `reset_auto` 等旧协议无法表达的操作。降级只针对单次请求，
+不改写后续请求的契约选择。
 
 旧载荷（`LegacyCollectionRequest`）：`POST /joblens/{condor|slurm}_job`，body 为
 `{"opt":"add","JobID":<uint64>,"slot":...,"Lens":[节点侧实例名],"sub_attr":{...}}`：
