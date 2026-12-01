@@ -216,12 +216,12 @@ func TestJobOptPassesAuthorizedSchedulerEvidenceToCollector(t *testing.T) {
 	}
 }
 
-// TestJobOptAlreadyMonitoring：短路响应透传 already_monitoring 数据。
+// TestJobOptAlreadyMonitoring：Agent 确认已监控时透传 already_monitoring 数据。
 func TestJobOptAlreadyMonitoring(t *testing.T) {
 	collector := &fakeCollectorSvc{result: monitor.CollectResult{
 		Status: "200",
 		Msg:    "already monitoring, collection not re-triggered",
-		Data:   map[string]any{"already_monitoring": true, "job_id": "1.0", "time_diff": 42.0},
+		Data:   map[string]any{"already_monitoring": true, "job_id": "1.0", "agent_response": map[string]any{"changed": false}},
 	}}
 	r := newMonitorRouter(t, nil, func(h *jobHandler) {
 		h.collector = collector

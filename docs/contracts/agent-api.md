@@ -332,4 +332,4 @@ Spectra 自动改写选择器。
 
 IHEP HTCondor：`cluster_name=IHEPCondor`、`job_id=9848641.0`（`<Cluster>.<Proc>` 字符串）。Condor 裸数字 ID 返回 400 且提示 Proc 格式，不要自动补 `.0`；其他不规范 ID 的校验取决于调度器/授权路径，客户端仍应提供完整原生作业号。`hepjob -slurm` 需依据实际集群注册信息选择对应 Slurm `cluster_name`，不可沿用 IHEPCondor，仓库示例 `slurm_cluster_2` 不是生产映射保证。
 
-成功 collect 登记持续监控；仅确认**新样本**时每次检查间隔至少 10 秒、单次等待最多 5 分钟。长作业按调度器状态运行到确认终态或用户截止时间，不周期性重 POST。预检发现 new_io_usage 已就绪时可能返回 `already monitoring`；best-effort 幂等不承诺每次重复请求都有此结果。下载资源须按需使用、保存在私密目录，不能将带令牌 URL 写入公开仓库或日志。
+collect 是幂等 ensure 命令：每次调用都会下发给 Agent，由 Agent 的 durable binding 判断是否需要变更；成功即登记持续监控。仅确认**新样本**时每次检查间隔至少 10 秒、单次等待最多 5 分钟。长作业按调度器状态运行到确认终态或用户截止时间，不周期性重 POST；若 RUNNING 作业的 coverage.to 停止推进，可重发一次 collect。绑定已一致时返回 `already monitoring`，节点重启/升级丢失绑定后会重新登记；Agent 的失败/未收敛原因原样透传。下载资源须按需使用、保存在私密目录，不能将带令牌 URL 写入公开仓库或日志。

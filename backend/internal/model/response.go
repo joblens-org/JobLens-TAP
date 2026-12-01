@@ -137,6 +137,14 @@ type TriggerCollectionResponse struct {
 	JobInfo     any    `json:"job_info"`                 // 根据集群类型动态类型
 	AgentResp   any    `json:"agent_response,omitempty"` // agent 返回的响应
 	Message     string `json:"message"`
+	// AlreadyMonitoring 表示 agent 的 durable binding 已经与请求一致，
+	// 本次命令没有改变采集选择；不是“ES 里有历史样本”。
+	AlreadyMonitoring bool `json:"already_monitoring,omitempty"`
+	// Changed 表示本次命令至少有一个节点改变了采集选择。
+	Changed bool `json:"changed,omitempty"`
+	// Warnings 是 Agent 接受命令但未完全收敛/部分节点失败的原因，
+	// 用于向上透传，不改变命令本身的 accepted 语义。
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // HTCondorJobInfo HTCondor 特定的作业信息

@@ -762,6 +762,113 @@ func TestTriggerDirectCollectionSlurmMultiNode(t *testing.T) {
 	}
 }
 
+// TestTriggerDirectCollectionClassifiesAgentReply 验证 Spectra 不再把
+// Agent 的 accepted 一律当成“已触发”：durable binding 未变化时返回
+// already_monitoring，Agent 的失败原因原样进入 message。
+func TestTriggerDirectCollectionClassifiesAgentReply(t *testing.T) {
+	t.Run("native unchanged", func(t *testing.T) {
+		agent := newMockAgent(t)
+		agent.collectionBody = `{"status":"accepted","targets":[{"changed":false,"errors":[]}]}`
+		svc := newDirectCollectionService(t, agent, "c", "condor", "t", "node1")
+		response, err := svc.TriggerDirectCollection(context.Background(), &model.DirectTriggerCollectionRequest{
+			ClusterName: "c", ClusterTag: "t", JobID: "12.34", Collector: "cpumem", Node: "node1", Slot: "slot1_2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !response.AlreadyMonitoring || response.Changed || response.Status != "success" {
+			t.Fatalf("response=%+v", response)
+		}
+		if !strings.Contains(response.Message, "already monitoring") {
+			t.Fatalf("message=%q", response.Message)
+		}
+	})
+
+	t.Run("legacy duplicate", func(t *testing.T) {
+		agent := newMockAgent(t)
+		agent.capsBody = `{"inventory_version":1}`
+		agent.legacyBody = `{"status":"success","duplicate_observation":true}`
+		svc := newDirectCollectionService(t, agent, "c", "condor", "t", "node1")
+		response, err := svc.TriggerDirectCollection(context.Background(), &model.DirectTriggerCollectionRequest{
+			ClusterName: "c", ClusterTag: "t", JobID: "12.34", Collector: "cpumem", Node: "node1", Slot: "slot1_2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !response.AlreadyMonitoring || response.Changed || response.Status != "success" {
+			t.Fatalf("response=%+v", response)
+		}
+	})
+
+	t.Run("native not converged warning", func(t *testing.T) {
+		agent := newMockAgent(t)
+		agent.collectionBody = `{"status":"accepted","targets":[{"changed":false,"errors":[{"code":"not_converged","message":"runtime has not applied the desired set yet"}]}]}`
+		svc := newDirectCollectionService(t, agent, "c", "condor", "t", "node1")
+		response, err := svc.TriggerDirectCollection(context.Background(), &model.DirectTriggerCollectionRequest{
+			ClusterName: "c", ClusterTag: "t", JobID: "12.34", Collector: "cpumem", Node: "node1", Slot: "slot1_2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.AlreadyMonitoring || response.Status != "success" {
+			t.Fatalf("response=%+v", response)
+		}
+		if len(response.Warnings) != 1 || !strings.Contains(response.Warnings[0], "not_converged") {
+			t.Fatalf("warnings=%v", response.Warnings)
+		}
+	})
+
+	t.Run("native error reason", func(t *testing.T) {
+		agent := newMockAgent(t)
+		agent.collectionBody = `{"status":"error","code":"invalid_request","message":"collectors must not be empty"}`
+		svc := newDirectCollectionService(t, agent, "c", "condor", "t", "node1")
+		response, err := svc.TriggerDirectCollection(context.Background(), &model.DirectTriggerCollectionRequest{
+			ClusterName: "c", ClusterTag: "t", JobID: "12.34", Collector: "cpumem", Node: "node1", Slot: "slot1_2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.Status != "failed" || !strings.Contains(response.Message, "collectors must not be empty") {
+			t.Fatalf("response=%+v", response)
+		}
+	})
+}
+
+func newDirectCollectionService(t *testing.T, agent *mockAgent, clusterName, clusterType, tag, node string) *CollectionService {
+	t.Helper()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode([]map[string]any{{
+			"service_id": node, "host": node, "base_url": agent.server.URL, "status": "healthy",
+		}})
+	}))
+	t.Cleanup(registry.Close)
+	management := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"clusters": []any{map[string]any{
+				"cluster_name": clusterName, "cluster_type": clusterType,
+				"tags": []string{tag}, "enabled": true,
+				"extra": map[string]any{"es_url": "http://es.invalid"},
+			}},
+			"total": 1,
+		})
+	}))
+	t.Cleanup(management.Close)
+	path := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"collectors":[{"name":"cpumem","agent_name":"cpumem_collector"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	collectors, err := model.LoadRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Registry: collectors, ServiceRegistryURL: registry.URL, ServiceRegistryTimeout: time.Second}
+	manager := cluster.NewManager(management.URL, time.Minute)
+	if err := manager.InitialFetch(context.Background()); err != nil {
+		t.Fatalf("cluster metadata fetch failed: %v", err)
+	}
+	return NewCollectionService(cfg, manager)
+}
+
 func assertNoFabricatedInternalID(t *testing.T, body map[string]any) {
 	t.Helper()
 	for key := range collectFieldNames(body) {

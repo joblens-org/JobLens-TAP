@@ -8,9 +8,10 @@ package monitor
 //
 // # 路径合并与语义
 //
-//   - 预检复用同一聚合版 CheckJob（等价于 Python 的 tap_check_job_by_cluster）：
-//     已监控（new_io_ready）→ 短路返回 already_monitoring，不重复触发；
-//     预检异常/失败 best-effort 回退到触发（对齐 Python 的 try/except 兜底）。
+//   - 采集命令的权威状态在 Agent：每次触发都下发幂等命令，不再用 ES 里的
+//     历史 new_io_usage 样本推断 Agent 是否仍在采集。Agent 返回 already
+//     binding（changed=false / duplicate_observation=true）时才短路为
+//     already_monitoring，并原样透传 Agent 的失败/未收敛原因。
 //   - 触发按 tag **串行**迭代（Python 注释的并发约束：约束 agent 侧并发），
 //     collectors 参数一次覆盖全部可触发采集器，不做 per-collector 循环。
 //   - 全失败 → 状态 J02（collection failed）；部分/全部成功 → 200，
@@ -37,6 +38,8 @@ const (
 
 // CollectParams 是 TriggerCollect 的输入（对齐 trigger_collect 的位置参数）。
 type CollectParams struct {
+	// From/To/Groups 保留在调用方契约中；采集命令的幂等判断已移到 Agent，
+	// TriggerCollect 不再用它们查询 ES。
 	From string
 	To   string
 	// ClusterName 为请求原始集群名（对齐 collect_service 的 cluster_name，未替换 alias）。
@@ -73,28 +76,11 @@ func (s *Service) SetDirectCollectTrigger(fn DirectCollectTriggerFunc) {
 	s.directCollectTrigger = fn
 }
 
-// TriggerCollect 对齐 collect_service.trigger_collect：预检幂等 + 串行逐 tag 触发。
+// TriggerCollect 串行逐 tag 下发幂等采集命令。
 //
-// 预检失败不阻断采集（best-effort 幂等，非严格幂等）；预检成功且新 IO 已就绪时短路。
+// 是否 already monitoring 由 Agent 的 durable binding 回答；ES 历史样本不再
+// 参与短路。命令被 Agent 接受但运行时未收敛时，Agent 的原因会进入 message。
 func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, p CollectParams) CollectResult {
-	// 预检：复用聚合版 CheckJob；失败/异常一律回退到触发（对齐 Python except 分支）。
-	check := s.CheckJob(ctx, rc, CheckParams{JobID: p.JobID, Groups: p.Groups, From: p.From, To: p.To})
-	if check.Code == 0 && check.Data != nil && check.Data.NewIOReady {
-		var timeDiff any
-		if check.Data.Time != nil {
-			timeDiff = check.Data.Time.DurationSec
-		}
-		return CollectResult{
-			Status: collectSuccessStatus,
-			Msg:    "already monitoring, collection not re-triggered",
-			Data: map[string]any{
-				"already_monitoring": true,
-				"job_id":             p.RawJobID,
-				"time_diff":          timeDiff,
-			},
-		}
-	}
-
 	tags := s.effectiveTags(rc, p.Groups)
 	collectorsStr := s.triggerCollectors()
 
@@ -103,6 +89,10 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 		lastEnvelope any
 		lastError    = "None" // 对齐 Python last_error=None 的字符串化
 		successCount int
+		alreadyCount int
+		changed      bool
+		warnings     []string
+		failures     []string
 	)
 	// 串行逐 tag 触发（有界并发，避免无界 gather）。
 	for _, tag := range tags {
@@ -110,24 +100,45 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 			resp, err := s.directCollectTrigger(ctx, req)
 			if err != nil {
 				lastError = err.Error()
+				failures = append(failures, tag+": "+err.Error())
+				continue
+			}
+			if resp == nil {
+				lastError = "empty collection response"
+				failures = append(failures, tag+": empty collection response")
 				continue
 			}
 			lastResponse = resp
 			lastEnvelope = map[string]any{"code": 0, "message": resp.Message, "data": resp}
 			if resp.Status == "failed" {
 				lastError = resp.Message
+				failures = append(failures, tag+": "+resp.Message)
 				continue
 			}
 			successCount++
+			if resp.AlreadyMonitoring {
+				alreadyCount++
+			}
+			if resp.Changed {
+				changed = true
+			}
+			warnings = append(warnings, resp.Warnings...)
 			continue
 		}
 		if s.collectTrigger == nil {
 			lastError = "collect trigger unavailable"
+			failures = append(failures, tag+": collect trigger unavailable")
 			continue
 		}
 		resp, err := s.collectTrigger(ctx, p.ClusterName, tag, p.JobID, collectorsStr)
 		if err != nil {
 			lastError = err.Error()
+			failures = append(failures, tag+": "+err.Error())
+			continue
+		}
+		if resp == nil {
+			lastError = "empty collection response"
+			failures = append(failures, tag+": empty collection response")
 			continue
 		}
 		lastResponse = resp
@@ -135,9 +146,17 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 		lastEnvelope = map[string]any{"code": 0, "message": resp.Message, "data": resp}
 		if resp.Status == "failed" {
 			lastError = resp.Message
+			failures = append(failures, tag+": "+resp.Message)
 			continue
 		}
 		successCount++
+		if resp.AlreadyMonitoring {
+			alreadyCount++
+		}
+		if resp.Changed {
+			changed = true
+		}
+		warnings = append(warnings, resp.Warnings...)
 	}
 
 	if successCount == 0 {
@@ -147,14 +166,36 @@ func (s *Service) TriggerCollect(ctx context.Context, rc *jobs.ResolvedCluster, 
 			Data:   lastEnvelope,
 		}
 	}
+	// 所有 tag 都由 Agent 确认 binding 已一致，且没有任何节点改变选择。
+	if alreadyCount == len(tags) && !changed {
+		data := map[string]any{
+			"already_monitoring": true,
+			"job_id":             p.RawJobID,
+		}
+		if lastResponse != nil && lastResponse.AgentResp != nil {
+			data["agent_response"] = lastResponse.AgentResp
+		}
+		return CollectResult{
+			Status: collectSuccessStatus,
+			Msg:    "already monitoring, collection not re-triggered",
+			Data:   data,
+		}
+	}
 	// 成功分支回传最后一次响应，若无响应则 nil（对齐 last_response.get("data") if last_response）。
 	var data any
 	if lastResponse != nil {
 		data = lastResponse
 	}
+	msg := fmt.Sprintf("collection triggered (%d/%d)", successCount, len(tags))
+	if len(failures) > 0 {
+		msg += "; " + strings.Join(failures, "; ")
+	}
+	if len(warnings) > 0 {
+		msg += "; " + strings.Join(warnings, "; ")
+	}
 	return CollectResult{
 		Status: collectSuccessStatus,
-		Msg:    fmt.Sprintf("collection triggered (%d/%d)", successCount, len(tags)),
+		Msg:    msg,
 		Data:   data,
 	}
 }

@@ -152,8 +152,14 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 		collectors = append(collectors, agentName)
 	}
 
-	var agentResponses []map[string]any
-	var errors []string
+	var (
+		agentResponses []map[string]any
+		failures       []string
+		notes          []string
+		successes      int
+		alreadyCount   int
+		changed        bool
+	)
 
 	for _, nodeName := range nodeList {
 		nodeBaseURL, err := s.registrySvc.GetNodeURLWithFallback(nodeName, cluster.DefaultNodePort)
@@ -162,7 +168,7 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 				"node", nodeName,
 				"error", err,
 			)
-			errors = append(errors, fmt.Sprintf("node %s: %s", nodeName, err.Error()))
+			failures = append(failures, fmt.Sprintf("node %s: %s", nodeName, err.Error()))
 			continue
 		}
 
@@ -183,52 +189,87 @@ func (s *CollectionService) TriggerCollection(ctx context.Context, clusterName s
 				"job_id", jobID,
 				"error", err,
 			)
-			errors = append(errors, fmt.Sprintf("node %s: %s", nodeName, err.Error()))
+			failures = append(failures, fmt.Sprintf("node %s: %s", nodeName, agentFailureReason(err)))
 			continue
 		}
-
+		outcome := classifyAgentCollectionReply(agentResp)
+		if !outcome.Accepted {
+			reason := strings.Join(outcome.Reasons, "; ")
+			if reason == "" {
+				reason = "agent did not accept the collection command"
+			}
+			slog.Warn("[TriggerCollection] agent rejected command",
+				"node", nodeName,
+				"job_id", jobID,
+				"reason", reason,
+			)
+			failures = append(failures, fmt.Sprintf("node %s: %s", nodeName, reason))
+			continue
+		}
+		successes++
 		if agentResp != nil {
 			agentResp["node_name"] = nodeName
 			agentResponses = append(agentResponses, agentResp)
 		}
+		if outcome.Already {
+			alreadyCount++
+		}
+		if outcome.Changed {
+			changed = true
+		}
+		if len(outcome.Reasons) > 0 {
+			notes = append(notes, fmt.Sprintf("node %s: %s", nodeName, strings.Join(outcome.Reasons, "; ")))
+		}
 	}
 
-	var status string
-	var message string
-
-	totalCalls := len(nodeList) * len(collectors)
-	if len(agentResponses) == totalCalls && totalCalls > 0 {
-		status = "success"
-		message = fmt.Sprintf("collection triggered successfully on %d node(s)", len(nodeList))
-	} else if len(agentResponses) > 0 {
-		status = "partial_success"
-		message = fmt.Sprintf("collection triggered on %d/%d task(s)", len(agentResponses), totalCalls)
+	response := &model.TriggerCollectionResponse{
+		ClusterName:       clusterName,
+		JobID:             jobID,
+		ClusterTag:        clusterTag,
+		NodeType:          cluster.Type,
+		NodeName:          primaryNode,
+		Slot:              scriptOutput.Slot,
+		JobInfo:           jobInfo,
+		AlreadyMonitoring: successes == len(nodeList) && alreadyCount == len(nodeList) && !changed && len(notes) == 0,
+		Changed:           changed,
+		Warnings:          append(append([]string(nil), failures...), notes...),
+	}
+	switch {
+	case successes == len(nodeList):
+		response.Status = "success"
+		if response.AlreadyMonitoring {
+			response.Message = "already monitoring, collection not re-triggered"
+		} else {
+			response.Message = fmt.Sprintf("collection triggered successfully on %d node(s)", len(nodeList))
+		}
+	case successes > 0:
+		response.Status = "partial_success"
+		response.Message = fmt.Sprintf("collection triggered on %d/%d node(s)", successes, len(nodeList))
+	default:
+		response.Status = "failed"
+		response.Message = fmt.Sprintf("collection failed on all %d node(s): %s", len(nodeList), strings.Join(failures, "; "))
+	}
+	if len(failures) > 0 && response.Status != "failed" {
+		response.Message += "; " + strings.Join(failures, "; ")
+	}
+	if len(notes) > 0 {
+		response.Message += "; " + strings.Join(notes, "; ")
+	}
+	if len(nodeList) == 1 && len(agentResponses) == 1 {
+		response.AgentResp = agentResponses[0]
 	} else {
-		status = "failed"
-		message = fmt.Sprintf("collection failed on all %d task(s): %s", totalCalls, strings.Join(errors, "; "))
+		response.AgentResp = agentResponses
 	}
 
 	slog.Info("[TriggerCollection] completed",
 		"cluster_name", clusterName,
 		"cluster_tag", clusterTag,
 		"job_id", jobID,
-		"status", status,
-		"success_count", len(agentResponses),
+		"status", response.Status,
+		"success_count", successes,
+		"already_count", alreadyCount,
 		"total_nodes", len(nodeList),
 	)
-
-	response := &model.TriggerCollectionResponse{
-		Status:      status,
-		ClusterName: clusterName,
-		JobID:       jobID,
-		ClusterTag:  clusterTag,
-		NodeType:    cluster.Type,
-		NodeName:    primaryNode,
-		Slot:        scriptOutput.Slot,
-		JobInfo:     jobInfo,
-		AgentResp:   agentResponses,
-		Message:     message,
-	}
 
 	return response, nil
 }
@@ -315,7 +356,10 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 	var (
 		agentResponses []map[string]any
 		failures       []string
+		notes          []string
 		successes      int
+		alreadyCount   int
+		changed        bool
 	)
 	for _, node := range nodes {
 		nodeBaseURL, err := s.registrySvc.GetNodeURLWithFallback(node, cluster.DefaultNodePort)
@@ -345,7 +389,21 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 				"job_id", req.JobID,
 				"error", err,
 			)
-			failures = append(failures, fmt.Sprintf("node %s: %s", node, err.Error()))
+			failures = append(failures, fmt.Sprintf("node %s: %s", node, agentFailureReason(err)))
+			continue
+		}
+		outcome := classifyAgentCollectionReply(agentResp)
+		if !outcome.Accepted {
+			reason := strings.Join(outcome.Reasons, "; ")
+			if reason == "" {
+				reason = "agent did not accept the collection command"
+			}
+			slog.Warn("[TriggerDirectCollection] agent rejected command",
+				"node", node,
+				"job_id", req.JobID,
+				"reason", reason,
+			)
+			failures = append(failures, fmt.Sprintf("node %s: %s", node, reason))
 			continue
 		}
 		successes++
@@ -353,16 +411,28 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 			agentResp["node_name"] = node
 			agentResponses = append(agentResponses, agentResp)
 		}
+		if outcome.Already {
+			alreadyCount++
+		}
+		if outcome.Changed {
+			changed = true
+		}
+		if len(outcome.Reasons) > 0 {
+			notes = append(notes, fmt.Sprintf("node %s: %s", node, strings.Join(outcome.Reasons, "; ")))
+		}
 	}
 
 	response := &model.TriggerCollectionResponse{
-		ClusterName: req.ClusterName,
-		JobID:       req.JobID,
-		ClusterTag:  req.ClusterTag,
-		NodeType:    cluster.Type,
-		NodeName:    primaryNode,
-		Slot:        req.Slot,
-		JobInfo:     jobInfo,
+		ClusterName:       req.ClusterName,
+		JobID:             req.JobID,
+		ClusterTag:        req.ClusterTag,
+		NodeType:          cluster.Type,
+		NodeName:          primaryNode,
+		Slot:              req.Slot,
+		JobInfo:           jobInfo,
+		AlreadyMonitoring: successes == len(nodes) && alreadyCount == len(nodes) && !changed && len(notes) == 0,
+		Changed:           changed,
+		Warnings:          append(append([]string(nil), failures...), notes...),
 	}
 	switch {
 	case successes == len(nodes):
@@ -371,21 +441,32 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 			if len(agentResponses) > 0 {
 				response.AgentResp = agentResponses[0]
 			}
-			response.Message = "collection triggered successfully"
+			if response.AlreadyMonitoring {
+				response.Message = "already monitoring, collection not re-triggered"
+			} else {
+				response.Message = "collection triggered successfully"
+			}
 		} else {
 			response.AgentResp = agentResponses
-			response.Message = fmt.Sprintf("collection triggered successfully on %d node(s)", len(nodes))
+			if response.AlreadyMonitoring {
+				response.Message = "already monitoring, collection not re-triggered"
+			} else {
+				response.Message = fmt.Sprintf("collection triggered successfully on %d node(s)", len(nodes))
+			}
 		}
 	case successes > 0:
 		response.Status = "partial_success"
 		response.AgentResp = agentResponses
 		response.Message = fmt.Sprintf("collection triggered on %d/%d node(s)", successes, len(nodes))
-		if len(failures) > 0 {
-			response.Message += ": " + strings.Join(failures, "; ")
-		}
 	default:
 		response.Status = "failed"
 		response.Message = fmt.Sprintf("collection failed on all %d node(s): %s", len(nodes), strings.Join(failures, "; "))
+	}
+	if len(failures) > 0 && response.Status != "failed" {
+		response.Message += "; " + strings.Join(failures, "; ")
+	}
+	if len(notes) > 0 {
+		response.Message += "; " + strings.Join(notes, "; ")
 	}
 
 	slog.Info("[TriggerDirectCollection] completed",
@@ -396,6 +477,7 @@ func (s *CollectionService) TriggerDirectCollection(ctx context.Context, req *mo
 		"node_count", len(nodes),
 		"status", response.Status,
 		"success_count", successes,
+		"already_count", alreadyCount,
 	)
 
 	return response, nil

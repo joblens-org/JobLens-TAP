@@ -90,10 +90,11 @@ Content-Type: application/json
 - 成功受理（含已在监控而跳过触发）的作业会记入 token 所属用户的监控历史，
   与网页触发一致（网页 JobList 的监视历史/Monitored 可见，运行列表的
   Monitoring 状态由 ES 实时数据判定，本来就自动生效）。
-- 成功 collect 即登记持续监控；无须周期性重新 POST，观测长作业仅需跟随调度器状态和按需读取新样本。
-  已有 new_io_usage 数据且预检成功时返回 `already monitoring, collection not re-triggered`；
-  预检失败可能再次触发，因此这是 best-effort 幂等，不承诺所有重复请求均返回该消息。
-  模糊失败后先核查状态，再有限退避重试。
+- collect 是幂等 ensure 命令：每次调用都会把采集命令下发给 Agent，由 Agent 的 durable
+  binding 判断是否需要变更；无须周期性轮询，观测长作业仅需跟随调度器状态和按需读取新样本。
+  绑定已一致时返回 `already monitoring, collection not re-triggered`；节点重启/升级丢失绑定后，
+  下一次 collect 会重新登记。若 RUNNING 作业的 coverage.to 停止推进，可重发一次 collect。
+  Agent 的失败/未收敛原因会原样出现在 message 与 agent_response 中。
 
 ## 2) Read job data / 读取作业数据（无需预创建链接）
 作业数据链接直接由集群名与作业号构造；覆盖区间、可用性、流式与兼容 JSON 四类读取：
