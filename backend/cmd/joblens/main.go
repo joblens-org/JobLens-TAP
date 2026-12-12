@@ -279,6 +279,14 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 		Jobs:    jobsSvc,
 	})
 
+	// —— Job profile 流（设计稿 v2 B 门最小切片）——
+	// 只读中继：按 Condor 原生作业号定位节点本地执行，转发节点 v1 relay 的
+	// NDJSON 字节。首版不接入 attach/grant/租约（见 docs/superpowers/specs）。
+	vizapi.RegisterProfileStreamRoutes(apiV2, vizapi.ProfileStreamDeps{
+		Config:  cfg,
+		Cluster: clusterMgr,
+	})
+
 	// —— Auth 路由（T9，路径自带 /auth，挂根组）——
 	vizapi.RegisterAuthRoutes(r.Group(""), authDeps)
 

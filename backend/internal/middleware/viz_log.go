@@ -48,6 +48,15 @@ const (
 	maxMetaBodyBytes = 65536
 )
 
+// ProfileStreamPath 是 Spectra 侧 job profile 流的唯一入口路径。
+const ProfileStreamPath = "/api/v2/joblens/profiles/stream"
+
+// IsProfileStreamPath 报告该请求是否为 profile 流（附件 GET）形状。
+// 只有这个精确路径命中：不能用 /mcp 之类的前缀一概绕过日志与写期限。
+func IsProfileStreamPath(path string) bool {
+	return path == ProfileStreamPath
+}
+
 // redactValue 对单对日志键值脱敏（对齐 main.py _redact_value）：
 // 键（小写化后）包含任一敏感子串 → 整值替换 [REDACTED]；
 // 否则值超过 256 字符时截断为前 256 字符 + "..."。
@@ -236,6 +245,10 @@ func VizRequestLog() gin.HandlerFunc {
 //     （NDJSON 流式响应原样透传，且因 Content-Type 非 JSON 不参与摘要）；
 //   - 日志级别对齐 Python：HTTP ≥400 或 app_status ∉ {"200","S00","PluginStatus.SUCCESS"}
 //     升为 Warn，否则 Info。
+//
+// profile 流（附件 GET）在这里整体跳过：它的 handler 必须拿到原始 writer 才能用
+// http.NewResponseController 清掉服务器统一的写截止，并在 200 之前完成阻塞握手；
+// 套一层捕获 writer 会同时丢掉 deadline 能力。传输事件由该 handler 自己记录。
 func VizRequestLogWith(opts VizLogOptions) gin.HandlerFunc {
 	sensitiveKeys := opts.SensitiveKeys
 	if len(sensitiveKeys) == 0 {
@@ -245,6 +258,10 @@ func VizRequestLogWith(opts VizLogOptions) gin.HandlerFunc {
 		// 就绪探针失败时会持续返回 503；详细原因由 ReadyHandler 按状态变化记录，
 		// 这里跳过逐请求日志，避免高频探针刷屏。
 		if path := c.Request.URL.Path; path == "/ready" || path == "/api/v2/joblens/ready" {
+			c.Next()
+			return
+		}
+		if IsProfileStreamPath(c.Request.URL.Path) {
 			c.Next()
 			return
 		}

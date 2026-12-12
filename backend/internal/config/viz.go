@@ -114,6 +114,15 @@ type VizConfig struct {
 	PublicBaseURL         string `env:"JOBLENS_PUBLIC_BASE_URL"` // 为空时 Normalize 回落 FrontendPublicBaseURL
 	FrontendPublicBaseURL string `env:"JOBLENS_FRONTEND_PUBLIC_BASE_URL"`
 
+	// ---- Job profile 流（设计稿 v2 的 B 门最小切片）----
+	// ProfileAgentURL 是显式指定的节点 Trigger base URL（如 http://192.168.82.26:7592）。
+	// 首版切片不走 registry 解析：集群 scheme 只有在管理 API 可用时才存在，
+	// 而这条入口必须先能对单个已知节点验证真链路。为空时不猜测地址，直接 503。
+	ProfileAgentURL string `env:"JOBLENS_PROFILE_AGENT_URL"`
+	// ProfileTriggerToken 是节点统一鉴权令牌的兜底：集群 scheme 的
+	// extra.trigger_token 优先；未配置集群元数据时用本值。空串表示不注入。
+	ProfileTriggerToken string `env:"JOBLENS_PROFILE_TRIGGER_TOKEN"`
+
 	// ---- TAP 对拍（过渡期专用，Phase 3 后废弃）----
 	TapBaseURL string `env:"TAP_BASE_URL" envDefault:"http://192.168.82.46:8080"`
 	TapTimeout int    `env:"TAP_TIMEOUT" envDefault:"10"` // 秒
@@ -187,6 +196,7 @@ func (v *VizConfig) Normalize() {
 		&v.SlurmRestdBaseURL,
 		&v.RegistryServicesURL,
 		&v.OIDCIssuer,
+		&v.ProfileAgentURL,
 	} {
 		*u = strings.TrimRight(strings.TrimSpace(*u), "/")
 	}
