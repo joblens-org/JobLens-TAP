@@ -122,6 +122,14 @@ type VizConfig struct {
 	// ProfileTriggerToken 是节点统一鉴权令牌的兜底：集群 scheme 的
 	// extra.trigger_token 优先；未配置集群元数据时用本值。空串表示不注入。
 	ProfileTriggerToken string `env:"JOBLENS_PROFILE_TRIGGER_TOKEN"`
+	// ProfileStreamTotal / ProfileStreamSubject 是 profile 流的并发配额
+	// （试点建议：全局 8、单调用方 2；超限回 429，不排队）。
+	ProfileStreamTotal   int `env:"JOBLENS_PROFILE_STREAM_TOTAL" envDefault:"8"`
+	ProfileStreamSubject int `env:"JOBLENS_PROFILE_STREAM_SUBJECT" envDefault:"2"`
+	// ProfileStreamWriteTimeoutSeconds 是每次写/读的滚动进度期限：
+	// 客户端停读时用它打断阻塞写，而不是无限占住连接。
+	ProfileStreamWriteTimeoutSeconds int `env:"JOBLENS_PROFILE_STREAM_WRITE_TIMEOUT" envDefault:"10"`
+	ProfileStreamWriteTimeout        time.Duration
 
 	// ---- TAP 对拍（过渡期专用，Phase 3 后废弃）----
 	TapBaseURL string `env:"TAP_BASE_URL" envDefault:"http://192.168.82.46:8080"`
@@ -142,6 +150,16 @@ func (v *VizConfig) Normalize() {
 	v.OIDCTimeout = time.Duration(v.OIDCTimeoutSeconds) * time.Second
 	v.ReadyTimeout = time.Duration(v.ReadyTimeoutSeconds) * time.Second
 	v.ReadyCacheTTL = time.Duration(v.ReadyCacheTTLSeconds) * time.Second
+	v.ProfileStreamWriteTimeout = time.Duration(v.ProfileStreamWriteTimeoutSeconds) * time.Second
+	if v.ProfileStreamWriteTimeout <= 0 {
+		v.ProfileStreamWriteTimeout = 10 * time.Second
+	}
+	if v.ProfileStreamTotal < 1 {
+		v.ProfileStreamTotal = 1
+	}
+	if v.ProfileStreamSubject < 1 {
+		v.ProfileStreamSubject = 1
+	}
 	if v.ReadyTimeout <= 0 {
 		v.ReadyTimeout = 3 * time.Second
 	}

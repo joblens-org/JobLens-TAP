@@ -67,6 +67,10 @@ func NewProfileRelay() *ProfileRelay {
 		control: &http.Client{
 			Transport: transport.Clone(),
 			Timeout:   15 * time.Second,
+			// 控制调用同样不跟随重定向：节点令牌只允许发给经核准的节点。
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		stream: &http.Client{
 			Transport: transport,
@@ -171,14 +175,60 @@ func (r *ProfileRelay) OpenStream(ctx context.Context, base, token, jobID, execu
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return nil, mapUpstreamStatus(resp.StatusCode)
+		return nil, upstreamFailureError(resp)
 	}
 	if strings.TrimSpace(resp.Header.Get("X-JobLens-Stream-Id")) == "" {
 		resp.Body.Close()
 		return nil, profileErr(http.StatusBadGateway, "invalid_upstream", "the node stream did not identify itself", false)
 	}
 	return resp, nil
+}
+
+// NodeProfileCapabilities 是节点声明并经 Trigger 透传的 profile 流能力。
+type NodeProfileCapabilities struct {
+	ProfileStreamReady   bool `json:"profile_stream_ready"`
+	ProfileStreamVersion int  `json:"profile_stream_version"`
+}
+
+// NodeCollector 是节点 CollectorScheduler/status 里的一个采集器实例。
+// 注意：该来源只说明实例是否存在、是否在跑，不说明它有没有把 document
+// 通道接到 StreamWriter；后者只能由 streams/open 的结果得知（见报告）。
+type NodeCollector struct {
+	Name      string  `json:"name"`
+	Scope     string  `json:"scope"`
+	State     string  `json:"state"`
+	HasError  bool    `json:"has_error"`
+	JobCount  int     `json:"job_count"`
+	PeriodMS  float64 `json:"period_ms"`
+	LastError string  `json:"last_error"`
+}
+
+// Capabilities 读取节点能力（含 profile_stream_ready）。
+func (r *ProfileRelay) Capabilities(ctx context.Context, base, token string) (NodeProfileCapabilities, error) {
+	base, err := agentBaseURL(base)
+	if err != nil {
+		return NodeProfileCapabilities{}, profileErr(http.StatusServiceUnavailable, "profile_agent_unconfigured", "target agent endpoint is invalid", false)
+	}
+	var payload NodeProfileCapabilities
+	if err := r.getJSON(ctx, r.control, base+"/joblens/v2/capabilities?include_profile_stream=true", token, &payload); err != nil {
+		return NodeProfileCapabilities{}, err
+	}
+	return payload, nil
+}
+
+// CollectorStatus 读取节点已配置的采集器实例（CollectorScheduler/status）。
+func (r *ProfileRelay) CollectorStatus(ctx context.Context, base, token string) ([]NodeCollector, error) {
+	base, err := agentBaseURL(base)
+	if err != nil {
+		return nil, profileErr(http.StatusServiceUnavailable, "profile_agent_unconfigured", "target agent endpoint is invalid", false)
+	}
+	var payload struct {
+		Collectors []NodeCollector `json:"collectors"`
+	}
+	if err := r.getJSON(ctx, r.control, base+"/joblens/collectors/status", token, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Collectors, nil
 }
 
 func (r *ProfileRelay) getJSON(ctx context.Context, client *http.Client, target, token string, out any) error {
@@ -194,8 +244,7 @@ func (r *ProfileRelay) getJSON(ctx context.Context, client *http.Client, target,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return mapUpstreamStatus(resp.StatusCode)
+		return upstreamFailureError(resp)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
@@ -225,31 +274,80 @@ func streamTransportError(err error) error {
 	return profileErr(http.StatusBadGateway, "upstream_unavailable", "the node could not be reached", false)
 }
 
-// mapUpstreamStatus 采用设计稿 §4 的 B7 上游映射：节点鉴权/未知路由归为依赖
-// 不可用，业务句柄问题按公开词表回写。
-func mapUpstreamStatus(status int) error {
-	switch status {
-	case http.StatusUnauthorized, http.StatusForbidden,
-		http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
-		return profileErr(http.StatusServiceUnavailable, "dependency_unavailable", "the node does not expose the profile stream", false)
+// upstreamFailureError 读取节点 v1 relay 的错误正文（有界）并按真实词表映射。
+//
+// v1 relay 的错误正文是 {"code","message"}（J:trigger/api/profile_stream.py:43-55
+// 的 _CORE_ERROR_HTTP 与各 _error 调用点）。同一个 HTTP 状态可能对应不同原因，
+// 只看状态码会把“采集器实例不存在”误报成“节点不可用”，所以必须按 code 区分：
+//
+//	400 invalid_request                      → 400 invalid_request
+//	404 not_found（实例/执行不存在）          → 404 profile_not_found
+//	404 无 code（旧节点没有这条路由）         → 503 dependency_unavailable
+//	409 stream_route_unconfigured            → 409 profile_unavailable
+//	409 stream_busy                          → 409 lease_conflict（可重试）
+//	409 execution_mismatch|execution_unverified → 409 execution_unverified
+//	409 stream_expired                       → 410 lease_expired
+//	429 profile_quota_exceeded               → 429 rate_limited（可重试）
+//	502 invalid_stream_meta                  → 502 invalid_upstream
+//	503 stream_unavailable|reader_not_ready|profile_capacity_unavailable → 503
+//	504 stream_handshake_timeout             → 504 upstream_timeout
+//
+// 正文只用于取 code，绝不回显；读失败或非 JSON 一律按状态码兜底。
+func upstreamFailureError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	var payload struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	code := payload.Code
+
+	switch resp.StatusCode {
+	case http.StatusBadRequest:
+		return profileErr(http.StatusBadRequest, "invalid_request", "the node rejected the stream request as invalid", false)
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return profileErr(http.StatusServiceUnavailable, "dependency_unavailable",
+			"the node does not authorize this profile stream request", false)
+	case http.StatusNotFound:
+		if code == "not_found" {
+			// 采集器实例（或本地执行）在目标节点上不可见，不是依赖故障。
+			return profileErr(http.StatusNotFound, "profile_not_found",
+				"the profile instance is not visible on that execution", false)
+		}
+		return profileErr(http.StatusServiceUnavailable, "dependency_unavailable",
+			"the node does not expose the profile stream endpoint", false)
 	case http.StatusConflict:
-		return profileErr(http.StatusConflict, "profile_unavailable", "the node refused the profile stream", false)
-	case http.StatusGone:
-		return profileErr(http.StatusGone, "lease_expired", "the profile stream is no longer available", false)
+		switch code {
+		case "stream_busy":
+			return profileErr(http.StatusConflict, "lease_conflict",
+				"the node source is already held by another reader", true)
+		case "execution_mismatch", "execution_unverified":
+			return profileErr(http.StatusConflict, "execution_unverified",
+				"the node could not verify that execution", false)
+		case "stream_expired":
+			return profileErr(http.StatusGone, "lease_expired",
+				"the node stream is no longer available", false)
+		case "stream_route_unconfigured":
+			return profileErr(http.StatusConflict, "profile_unavailable",
+				"the node has no document route for that collector", false)
+		default:
+			return profileErr(http.StatusConflict, "profile_unavailable",
+				"the node refused the profile stream", false)
+		}
 	case http.StatusTooManyRequests:
 		return profileErr(http.StatusTooManyRequests, "rate_limited", "the node stream quota is full", true)
-	case http.StatusGatewayTimeout:
-		return profileErr(http.StatusGatewayTimeout, "upstream_timeout", "the node stream handshake timed out", false)
 	case http.StatusBadGateway:
 		return profileErr(http.StatusBadGateway, "invalid_upstream", "the node stream handshake failed", false)
-	case http.StatusUnprocessableEntity:
-		return profileErr(http.StatusNotFound, "profile_not_found", "the profile is not visible on that execution", false)
-	case http.StatusLocked:
-		return profileErr(http.StatusConflict, "lease_conflict", "a subscriber already holds that source", true)
-	case http.StatusFailedDependency: // 424: node-side source preparation failed
-		return profileErr(http.StatusConflict, "profile_unavailable", "the source is not ready on the node", false)
+	case http.StatusServiceUnavailable:
+		return profileErr(http.StatusServiceUnavailable, "dependency_unavailable",
+			"the node profile stream is unavailable", false)
+	case http.StatusGatewayTimeout:
+		return profileErr(http.StatusGatewayTimeout, "upstream_timeout", "the node stream handshake timed out", false)
 	default:
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return profileErr(http.StatusBadGateway, "invalid_upstream",
+				"the node redirected the profile request", false)
+		}
 		return profileErr(http.StatusBadGateway, "upstream_unavailable",
-			fmt.Sprintf("the node answered %d", status), false)
+			fmt.Sprintf("the node answered %d", resp.StatusCode), false)
 	}
 }

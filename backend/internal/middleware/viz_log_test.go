@@ -385,3 +385,24 @@ func TestVizRequestLogStreaming(t *testing.T) {
 		t.Errorf("非敏感 query 应保留:\n%s", log)
 	}
 }
+
+// profile 流只按精确路径豁免响应体捕获：前缀或子路径都不能命中，
+// 否则相邻的控制端点会失去日志与摘要。
+func TestIsProfileStreamPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{ProfileStreamPath, true},
+		{"/api/v2/joblens/profiles", false},
+		{"/api/v2/joblens/profiles/stream/x", false},
+		{"/api/v2/joblens/profiles/collectors", false},
+		{"/api/v2/joblens/profiles/streaming", false},
+		{"/api/v2/joblens/mcp", false},
+	}
+	for _, tc := range cases {
+		if got := IsProfileStreamPath(tc.path); got != tc.want {
+			t.Errorf("IsProfileStreamPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}

@@ -285,6 +285,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	vizapi.RegisterProfileStreamRoutes(apiV2, vizapi.ProfileStreamDeps{
 		Config:  cfg,
 		Cluster: clusterMgr,
+		Jobs:    jobsSvc,
 	})
 
 	// —— Auth 路由（T9，路径自带 /auth，挂根组）——

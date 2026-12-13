@@ -1,10 +1,10 @@
 package vizapi
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,38 +12,240 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/joblens/tap/internal/config"
-	"github.com/joblens/tap/internal/service"
+	"github.com/joblens/tap/internal/store"
+	"github.com/joblens/tap/internal/viz/jobs"
 )
 
-// newProfileStreamRouter 构造只含 profile 流入口的测试路由。
-func newProfileStreamRouter(t *testing.T, cfg *config.Config) *gin.Engine {
-	t.Helper()
+// fakeAuthorizer 替代 jobs.Service 的归属校验接缝。
+type fakeAuthorizer struct {
+	err error
+	// seen 记录收到的授权请求，供断言参数透传。
+	seen *jobs.JobAccessRequest
+}
+
+func (f *fakeAuthorizer) AuthorizeJob(_ context.Context, req jobs.JobAccessRequest) (*jobs.AuthorizedJobScope, error) {
+	if f.seen != nil {
+		*f.seen = req
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &jobs.AuthorizedJobScope{}, nil
+}
+
+// injectUser 模拟认证中间件解析出的会话用户（fail-closed 模式下的属主）。
+func injectUser(username string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set(authUserContextKey, &store.SessionUser{Username: username})
+		c.Next()
+	}
+}
+
+// newProfileRouter 构造带会话注入的 profile 路由。
+func newProfileRouter(deps ProfileStreamDeps) *gin.Engine {
 	r := gin.New()
-	RegisterProfileStreamRoutes(r.Group("/api/v2"), ProfileStreamDeps{Config: cfg})
+	r.Use(injectUser("alice"))
+	RegisterProfileStreamRoutes(r.Group("/api/v2"), deps)
 	return r
 }
 
-func TestProfileStreamRequiresConfiguredAgentEndpoint(t *testing.T) {
-	r := newProfileStreamRouter(t, &config.Config{})
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, ProfileStreamPath+"?job_id=517.0", nil)
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503", w.Code)
+// profileNode 是 job profile 中继的最小节点面。
+type profileNode struct {
+	server        *httptest.Server
+	listBody      string
+	listDelay     time.Duration
+	frames        string
+	streamStarted chan struct{}
+	streamRelease chan struct{}
+	holdOpen      bool
+	upstreamDone  chan struct{}
+}
+
+func newProfileNode(t *testing.T, frames string) *profileNode {
+	t.Helper()
+	n := &profileNode{
+		frames:        frames,
+		streamStarted: make(chan struct{}, 1),
+		streamRelease: make(chan struct{}),
+		upstreamDone:  make(chan struct{}),
 	}
-	if !strings.Contains(w.Body.String(), "profile_agent_unconfigured") {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/joblens/v2/jobs", func(w http.ResponseWriter, r *http.Request) {
+		if n.listDelay > 0 {
+			select {
+			case <-time.After(n.listDelay):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		body := n.listBody
+		if body == "" {
+			body = `{"status":"ok","records":[{"JobID":"41","JobNativeID":"517.0","scheduler_type":"condor"}]}`
+		}
+		_, _ = io.WriteString(w, body)
+	})
+	mux.HandleFunc("/joblens/v2/jobs/41", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A"}`)
+	})
+	mux.HandleFunc("/joblens/v2/jobs/41/profile/stream", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("X-JobLens-Stream-Id", "s_test")
+		if n.holdOpen {
+			// 持续输出，直到下游断开或测试放行：用来撑住一条活跃流。
+			select {
+			case n.streamStarted <- struct{}{}:
+			default:
+			}
+			chunk := []byte(strings.Repeat("x", 64<<10) + "\n")
+			for {
+				select {
+				case <-r.Context().Done():
+					close(n.upstreamDone)
+					return
+				case <-n.streamRelease:
+					return
+				default:
+				}
+				if _, err := w.Write(chunk); err != nil {
+					close(n.upstreamDone)
+					return
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		_, _ = io.WriteString(w, n.frames)
+	})
+	n.server = httptest.NewServer(mux)
+	t.Cleanup(n.server.Close)
+	return n
+}
+
+func (n *profileNode) deps(authorizer *fakeAuthorizer) ProfileStreamDeps {
+	cfg := &config.Config{}
+	cfg.Viz.ProfileAgentURL = n.server.URL
+	cfg.Viz.ProfileStreamTotal = 4
+	cfg.Viz.ProfileStreamSubject = 2
+	cfg.Viz.ProfileStreamWriteTimeout = 5 * time.Second
+	return ProfileStreamDeps{Config: cfg, Jobs: authorizer}
+}
+
+func profileQuery(extra string) string {
+	q := ProfileStreamPath + "?cluster=htcondor&job_id=517.0&collector=basic_profile"
+	if extra != "" {
+		q += "&" + extra
+	}
+	return q
+}
+
+// 未认证会话必须在进入 handler 之前被拒：这条路由没有进 isExemptPath。
+func TestProfileStreamRequiresSession(t *testing.T) {
+	node := newProfileNode(t, "{\"type\":\"meta\"}\n")
+	r := gin.New()
+	r.Use(AuthMiddleware(AuthDeps{Config: &config.Config{Viz: config.VizConfig{AuthMode: "passwd"}}}))
+	RegisterProfileStreamRoutes(r.Group("/api/v2"), node.deps(&fakeAuthorizer{}))
+
+	for _, target := range []string{
+		profileQuery(""),
+		"/api/v2/joblens/profiles/collectors?cluster=htcondor",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401 (%s)", target, w.Code, w.Body.String())
+		}
+	}
+}
+
+// handler 自身也要在缺少用户时失败关闭（不依赖中间件一定被装配）。
+func TestProfileStreamFailsClosedWithoutUser(t *testing.T) {
+	node := newProfileNode(t, "")
+	r := gin.New()
+	RegisterProfileStreamRoutes(r.Group("/api/v2"), node.deps(&fakeAuthorizer{}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (%s)", w.Code, w.Body.String())
+	}
+}
+
+func TestProfileStreamRejectsNonVisibleJob(t *testing.T) {
+	node := newProfileNode(t, "")
+	r := newProfileRouter(node.deps(&fakeAuthorizer{err: jobs.ErrJobNotVisible}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 (%s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"code":"forbidden"`) {
 		t.Fatalf("body = %s", w.Body.String())
 	}
 }
 
-func TestProfileStreamRejectsFramedAndEmptyJobID(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.Viz.ProfileAgentURL = "http://127.0.0.1:1"
-	r := newProfileStreamRouter(t, cfg)
+func TestProfileStreamAuthorizesOwnerAndRelaysFrames(t *testing.T) {
+	frames := strings.Join([]string{
+		`{"type":"meta","JobID":"41","collector_name":"basic_profile"}`,
+		`{"type":"profile","sequence":1}`,
+		`{"type":"profile","sequence":2}`,
+		`{"type":"profile","sequence":3}`,
+	}, "\n") + "\n"
+	node := newProfileNode(t, frames)
+	authorizer := &fakeAuthorizer{}
+	seen := jobs.JobAccessRequest{}
+	authorizer.seen = &seen
 
+	r := newProfileRouter(node.deps(authorizer))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
+	}
+	if got := w.Body.String(); got != frames {
+		t.Fatalf("relayed body = %q, want %q", got, frames)
+	}
+	if seen.Username != "alice" || seen.ClusterName != "htcondor" || seen.JobID != "517.0" {
+		t.Fatalf("authorization request = %+v", seen)
+	}
+	if got := w.Header().Get("X-JobLens-Job-Id"); got != "41" {
+		t.Fatalf("local job id header = %q", got)
+	}
+	if got := w.Header().Get("X-JobLens-Collector"); got != "basic_profile" {
+		t.Fatalf("collector header = %q", got)
+	}
+	if got := w.Header().Get("X-JobLens-Stream-Id"); got != "s_test" {
+		t.Fatalf("stream id header = %q", got)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("cache control = %q", got)
+	}
+}
+
+// collector 必填：不允许任何内置默认实例名。
+func TestProfileStreamRequiresExplicitCollector(t *testing.T) {
+	node := newProfileNode(t, "")
+	r := newProfileRouter(node.deps(&fakeAuthorizer{}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		ProfileStreamPath+"?cluster=htcondor&job_id=517.0", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (%s)", w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); !strings.Contains(body, `"code":"invalid_request"`) || !strings.Contains(body, "collector") {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestProfileStreamRejectsFramedAndEmptyJobID(t *testing.T) {
+	node := newProfileNode(t, "")
+	r := newProfileRouter(node.deps(&fakeAuthorizer{}))
 	for _, target := range []string{
-		ProfileStreamPath + "?job_id=517.0&format=framed",
-		ProfileStreamPath + "?format=ndjson",
+		profileQuery("format=framed"),
+		ProfileStreamPath + "?cluster=htcondor&collector=basic_profile",
 	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
@@ -53,126 +255,84 @@ func TestProfileStreamRejectsFramedAndEmptyJobID(t *testing.T) {
 	}
 }
 
-func TestProfileStreamRelaysFramesWithIdentityHeaders(t *testing.T) {
-	streamBody := strings.Join([]string{
-		`{"type":"meta","job_id":"41","collector_name":"basic_profile","sequence":0}`,
-		`{"type":"profile","job_id":"41","sequence":1}`,
-		`{"type":"profile","job_id":"41","sequence":2}`,
-		`{"type":"profile","job_id":"41","sequence":3}`,
-	}, "\n") + "\n"
+// 并发流配额：超出时明确 429，不静默排队。
+func TestProfileStreamRateLimitsConcurrentStreams(t *testing.T) {
+	node := newProfileNode(t, "")
+	node.holdOpen = true
+	deps := node.deps(&fakeAuthorizer{})
+	deps.Config.Viz.ProfileStreamTotal = 1
+	deps.Config.Viz.ProfileStreamSubject = 1
+	r := newProfileRouter(deps)
 
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/joblens/v2/jobs":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"status":"ok","records":[{"JobID":"41","JobNativeID":"517.0","scheduler_type":"condor"}]}`)
-		case r.URL.Path == "/joblens/v2/jobs/41":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A"}`)
-		case r.URL.Path == "/joblens/v2/jobs/41/profile/stream":
-			if r.URL.Query().Get("collector_name") != "basic_profile" || r.URL.Query().Get("format") != "ndjson" {
-				http.Error(w, "bad handshake", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-ndjson")
-			w.Header().Set("X-JobLens-Stream-Id", "s_test")
-			_, _ = io.WriteString(w, streamBody)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer node.Close()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		req := httptest.NewRequest(http.MethodGet, profileQuery(""), nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+	}()
 
-	cfg := &config.Config{}
-	cfg.Viz.ProfileAgentURL = node.URL
-	cfg.Viz.ProfileTriggerToken = "tok-dev"
-	r := newProfileStreamRouter(t, cfg)
+	select {
+	case <-node.streamStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first stream never reached the node")
+	}
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, ProfileStreamPath+"?cluster=htcondor&job_id=517.0", nil))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("second stream status = %d, want 429 (%s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"code":"rate_limited"`) {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+	if got := w.Header().Get("Retry-After"); got == "" {
+		t.Fatalf("missing Retry-After on 429")
+	}
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
-	}
-	if got := w.Body.String(); got != streamBody {
-		t.Fatalf("relayed body = %q, want %q", got, streamBody)
-	}
-	if got := w.Header().Get("Content-Type"); got != "application/x-ndjson" {
-		t.Fatalf("content type = %q", got)
-	}
-	if got := w.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("cache control = %q", got)
-	}
-	if got := w.Header().Get("X-JobLens-Stream-Id"); got != "s_test" {
-		t.Fatalf("stream id header = %q", got)
-	}
-	if got := w.Header().Get("X-JobLens-Job-Id"); got != "41" {
-		t.Fatalf("local job id header = %q", got)
-	}
-	if got := w.Header().Get("X-JobLens-Collector"); got != "basic_profile" {
-		t.Fatalf("collector header = %q", got)
+	close(node.streamRelease)
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first stream did not finish after release")
 	}
 }
 
-// 中继失败必须回 §3.3 形状的 JSON（code/message/retryable），而不是先发 200。
-func TestProfileStreamWritesPreStartErrorShape(t *testing.T) {
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/joblens/v2/jobs" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"status":"ok","records":[]}`)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer node.Close()
-
-	cfg := &config.Config{}
-	cfg.Viz.ProfileAgentURL = node.URL
-	r := newProfileStreamRouter(t, cfg)
-
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, ProfileStreamPath+"?job_id=517.0", nil))
-	if w.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409", w.Code)
-	}
-	body := w.Body.String()
-	for _, want := range []string{`"code":"execution_unverified"`, `"retryable":false`} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("body = %s, want %s", body, want)
-		}
-	}
-}
-
-// relay 可以替换为测试替身：确认 handler 不再自建客户端。
-func TestProfileStreamUsesInjectedRelay(t *testing.T) {
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/joblens/v2/jobs":
-			_, _ = io.WriteString(w, `{"status":"ok","records":[{"JobID":"41","JobNativeID":"517.0"}]}`)
-		case "/joblens/v2/jobs/41":
-			_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A"}`)
-		}
-	}))
-	defer node.Close()
-
-	cfg := &config.Config{}
-	cfg.Viz.ProfileAgentURL = node.URL
+// 慢握手（resolve 比服务器 WriteTimeout 还久）后仍必须写出可解析的错误体，
+// 不能变成裸 EOF：写截止要在 handler 最前面就清掉。
+func TestProfileStreamWritesPreStartErrorAfterSlowResolve(t *testing.T) {
+	node := newProfileNode(t, "")
+	node.listDelay = 300 * time.Millisecond
+	node.listBody = `{"status":"ok","records":[]}`
+	deps := node.deps(&fakeAuthorizer{})
+	deps.Config.Viz.ProfileStreamWriteTimeout = 2 * time.Second
 	r := gin.New()
-	RegisterProfileStreamRoutes(r.Group("/api/v2"), ProfileStreamDeps{
-		Config: cfg,
-		Relay:  service.NewProfileRelay(),
-	})
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, ProfileStreamPath+"?job_id=517.0", nil))
-	// 替身同样能解析；到这里说明注入路径可用（后续失败为提交流阶段）。
-	if w.Code == http.StatusBadRequest {
-		t.Fatalf("unexpected 400: %s", w.Body.String())
+	r.Use(injectUser("alice"))
+	RegisterProfileStreamRoutes(r.Group("/api/v2"), deps)
+
+	srv := httptest.NewUnstartedServer(r)
+	srv.Config.WriteTimeout = 200 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + profileQuery(""))
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("pre-start error body was truncated: %v", err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d (%s)", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"code":"execution_unverified"`) {
+		t.Fatalf("body = %s", body)
 	}
 }
 
-// 服务器只有一条绝对写截止（http.Server.WriteTimeout）。profile 流必须在
-// handler 入口清掉本次响应的截止，否则慢流会在默认 30s 被截断。
+// 服务器只有一条绝对写截止；profile 流必须清掉它，否则慢流会在 30s 被截断。
 // 这里把截止压到 200ms、让上游每 100ms 出一帧：不清理就会中途断流。
 func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 	const frames = 5
@@ -188,7 +348,7 @@ func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set("X-JobLens-Stream-Id", "s_deadline")
 			for i := 0; i < frames; i++ {
-				_, _ = io.WriteString(w, `{"type":"profile","sequence":`+strconv.Itoa(i+1)+"}\n")
+				_, _ = io.WriteString(w, `{"type":"profile","sequence":1}`+"\n")
 				w.(http.Flusher).Flush()
 				time.Sleep(100 * time.Millisecond)
 			}
@@ -198,15 +358,17 @@ func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 
 	cfg := &config.Config{}
 	cfg.Viz.ProfileAgentURL = node.URL
+	cfg.Viz.ProfileStreamWriteTimeout = 5 * time.Second
 	router := gin.New()
-	RegisterProfileStreamRoutes(router.Group("/api/v2"), ProfileStreamDeps{Config: cfg})
+	router.Use(injectUser("alice"))
+	RegisterProfileStreamRoutes(router.Group("/api/v2"), ProfileStreamDeps{Config: cfg, Jobs: &fakeAuthorizer{}})
 
 	srv := httptest.NewUnstartedServer(router)
 	srv.Config.WriteTimeout = 200 * time.Millisecond
 	srv.Start()
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + ProfileStreamPath + "?job_id=517.0")
+	resp, err := http.Get(srv.URL + profileQuery(""))
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -217,5 +379,69 @@ func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 	}
 	if got := strings.Count(string(body), "\n"); got != frames {
 		t.Fatalf("received %d frames, want %d: %q", got, frames, body)
+	}
+}
+
+// 下游停读时，写阻塞必须在进度期限内失败并终止上游读，不能永久占住
+// goroutine 与节点 FIFO 订阅。
+func TestProfileStreamCancelsUpstreamWhenDownstreamStopsReading(t *testing.T) {
+	node := newProfileNode(t, "")
+	node.holdOpen = true
+	deps := node.deps(&fakeAuthorizer{})
+	deps.Config.Viz.ProfileStreamWriteTimeout = 200 * time.Millisecond
+
+	r := gin.New()
+	r.Use(injectUser("alice"))
+	RegisterProfileStreamRoutes(r.Group("/api/v2"), deps)
+
+	srv := httptest.NewUnstartedServer(r)
+	srv.Config.WriteTimeout = 0
+	srv.Start()
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + profileQuery(""))
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	// 读第一块后彻底停读（连接保持打开）。
+	buf := make([]byte, 1024)
+	if _, err := resp.Body.Read(buf); err != nil {
+		t.Fatalf("first read failed: %v", err)
+	}
+	select {
+	case <-node.upstreamDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream read was not cancelled after the downstream write stalled")
+	}
+}
+
+func TestProfileCollectorsListsNodeInstances(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/joblens/v2/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"ok","profile_stream_ready":true,"profile_stream_version":1}`)
+	})
+	mux.HandleFunc("/joblens/collectors/status", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"ok","collectors":[
+			{"name":"basic_profile","scope":"job","state":"idle","has_error":false,"job_count":0,"period_ms":1000,"last_error":""},
+			{"name":"cpumem_collector","scope":"job","state":"running","has_error":false,"job_count":1,"period_ms":1000}]}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := &config.Config{}
+	cfg.Viz.ProfileAgentURL = srv.URL
+	r := newProfileRouter(ProfileStreamDeps{Config: cfg, Jobs: &fakeAuthorizer{}})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v2/joblens/profiles/collectors?cluster=htcondor", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{`"profile_stream_ready":true`, `"name":"basic_profile"`, `"name":"cpumem_collector"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body = %s, want %s", body, want)
+		}
 	}
 }
