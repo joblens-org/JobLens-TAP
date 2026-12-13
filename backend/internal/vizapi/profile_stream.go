@@ -18,6 +18,7 @@ package vizapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -177,6 +178,13 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 
 	token := h.triggerToken(clusterName)
 
+	// 路由表前置判定：实例是否存在、通道是否直连 StreamWriter、format 是否支持，
+	// 全部在开流之前回答，不用 streams/open 试错。
+	if rejection := h.preflight(ctx, base, token, collector, format); rejection != nil {
+		h.writeRelayError(c, rejection, "preflight")
+		return
+	}
+
 	ref, err := h.relay.ResolveJob(ctx, base, token, "condor", nativeID)
 	if err != nil {
 		h.writeRelayError(c, err, "resolve")
@@ -247,13 +255,9 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 	)
 }
 
-// collectors 处理 GET /api/v2/joblens/profiles/collectors：列出目标节点已配置
-// 的采集器实例，供调用方显式选择 collector。
-//
-// 限制（有意不伪造）：节点现有的只读来源（CollectorScheduler/status）只说明
-// 实例是否存在、是否在跑，不说明该实例是否已把 document 通道接到 StreamWriter。
-// 后者只能由 streams/open 的结果得知（实例不存在=404 not_found；存在但无路由=
-// 409 stream_route_unconfigured）。本路由只汇总真实字段。
+// collectors 处理 GET /api/v2/joblens/profiles/collectors：以节点
+// streams/routes 为准，列出每个采集器实例的每个通道、writer 绑定与可开流判定。
+// 不再从 collectors/status 拼猜：路由表是节点自己的真实配置视图。
 func (h *profileStreamHandler) collectors(c *gin.Context) {
 	user := AuthUser(c)
 	if user == nil {
@@ -281,16 +285,114 @@ func (h *profileStreamHandler) collectors(c *gin.Context) {
 		h.writeRelayError(c, err, "capabilities")
 		return
 	}
-	collectors, err := h.relay.CollectorStatus(ctx, base, token)
+	routes, err := h.relay.ProfileRoutes(ctx, base, token)
 	if err != nil {
-		h.writeRelayError(c, err, "collectors")
+		h.writeRelayError(c, err, "routes")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"status":     "ok",
-		"node":       caps,
-		"collectors": collectors,
+		"status": "ok",
+		"node":   caps,
+		"routes": routes,
 	})
+}
+
+// preflight 用节点路由表回答“这个实例、这个 format 现在能不能开流”。
+// 返回 nil 表示可以开流；否则是可直接写给调用方的公开错误。
+func (h *profileStreamHandler) preflight(ctx context.Context, base, token, collector, format string) *service.ProfileRelayError {
+	caps, err := h.relay.Capabilities(ctx, base, token)
+	if err != nil {
+		return asRelayError(err)
+	}
+	if !caps.ProfileStreamReady {
+		return &service.ProfileRelayError{
+			Status: http.StatusServiceUnavailable, Code: "dependency_unavailable",
+			Message: "the node profile relay is not enabled (profile_stream_ready=false)",
+		}
+	}
+	routes, err := h.relay.ProfileRoutes(ctx, base, token)
+	if err != nil {
+		return asRelayError(err)
+	}
+	var route *service.NodeRoute
+	for i := range routes {
+		if routes[i].Name == collector {
+			route = &routes[i]
+			break
+		}
+	}
+	if route == nil {
+		return &service.ProfileRelayError{
+			Status: http.StatusNotFound, Code: "profile_not_found",
+			Message: fmt.Sprintf("collector %q is not configured on that node", collector),
+		}
+	}
+	if !route.RouteOK {
+		reason := strings.TrimSpace(route.RouteError)
+		if reason == "" {
+			reason = "the node reported no output route"
+		}
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q has no usable output route: %s", collector, reason),
+		}
+	}
+	if route.Scope != "job" {
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q is %s-scoped; only job-scoped collectors can be relayed", collector, route.Scope),
+		}
+	}
+	var channel *service.NodeChannel
+	for i := range route.Channels {
+		if route.Channels[i].Kind == "document" {
+			channel = &route.Channels[i]
+			break
+		}
+	}
+	if channel == nil {
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q has no document channel", collector),
+		}
+	}
+	if len(channel.Writers) == 0 {
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q document channel has no writer", collector),
+		}
+	}
+	if channel.DirectWriter == nil {
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q document channel has non-stream writers only", collector),
+		}
+	}
+	if !channel.Stream {
+		return &service.ProfileRelayError{
+			Status: http.StatusConflict, Code: "profile_unavailable",
+			Message: fmt.Sprintf("collector %q document channel is not wired to a stream writer", collector),
+		}
+	}
+	for _, supported := range channel.Formats {
+		if supported == format {
+			return nil
+		}
+	}
+	return &service.ProfileRelayError{
+		Status: http.StatusConflict, Code: "profile_unavailable",
+		Message: fmt.Sprintf("collector %q document channel does not support format %s", collector, format),
+	}
+}
+
+// asRelayError 把底层错误收敛成带公开错误码的形态（已映射的保持原样）。
+func asRelayError(err error) *service.ProfileRelayError {
+	if relayErr, ok := err.(*service.ProfileRelayError); ok {
+		return relayErr
+	}
+	return &service.ProfileRelayError{
+		Status: http.StatusBadGateway, Code: "upstream_unavailable", Message: "the node request failed",
+	}
 }
 
 // triggerToken 取节点统一鉴权令牌：集群 scheme 的 extra.trigger_token 优先，

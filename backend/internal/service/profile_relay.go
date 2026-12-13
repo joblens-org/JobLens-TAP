@@ -231,6 +231,52 @@ func (r *ProfileRelay) CollectorStatus(ctx context.Context, base, token string) 
 	return payload.Collectors, nil
 }
 
+// NodeWriter 是通道上的一个 writer 绑定（名字与类型来自节点配置）。
+type NodeWriter struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// NodeChannel 是采集器实例声明的一个输出通道及其真实路由。
+// Stream 由节点判定：route_ok && job scope && direct_index 存在。
+type NodeChannel struct {
+	Name                     string       `json:"name"`
+	Kind                     string       `json:"kind"`
+	CarriesObservationWindow bool         `json:"carries_observation_window"`
+	Writers                  []NodeWriter `json:"writers"`
+	DirectWriter             *string      `json:"direct_writer"`
+	Stream                   bool         `json:"stream"`
+	Formats                  []string     `json:"formats"`
+}
+
+// NodeRoute 是一个采集器实例的只读路由描述（Core streams/routes）。
+type NodeRoute struct {
+	Name       string        `json:"name"`
+	Type       string        `json:"type"`
+	Scope      string        `json:"scope"`
+	Trigger    string        `json:"trigger"`
+	ConfigName string        `json:"config_name"`
+	RouteOK    bool          `json:"route_ok"`
+	RouteError string        `json:"route_error"`
+	Channels   []NodeChannel `json:"channels"`
+}
+
+// ProfileRoutes 读取节点上每个采集器实例的通道→writer 路由。
+// 该调用只读、不占订阅；即使 relay 开关关闭也能读。
+func (r *ProfileRelay) ProfileRoutes(ctx context.Context, base, token string) ([]NodeRoute, error) {
+	base, err := agentBaseURL(base)
+	if err != nil {
+		return nil, profileErr(http.StatusServiceUnavailable, "profile_agent_unconfigured", "target agent endpoint is invalid", false)
+	}
+	var payload struct {
+		Routes []NodeRoute `json:"routes"`
+	}
+	if err := r.getJSON(ctx, r.control, base+"/joblens/v2/profile/routes", token, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Routes, nil
+}
+
 func (r *ProfileRelay) getJSON(ctx context.Context, client *http.Client, target, token string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {

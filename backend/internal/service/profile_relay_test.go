@@ -23,9 +23,10 @@ type fakeProfileNode struct {
 	streamBody   string
 	// streamErrorBody 是流前失败时节点返回的正文（v1 relay 的 {code,message}）。
 	streamErrorBody string
-	// capabilitiesBody / collectorsBody 供能力发现接口使用。
+	// capabilitiesBody / collectorsBody / routesBody 供能力发现接口使用。
 	capabilitiesBody string
 	collectorsBody   string
+	routesBody       string
 
 	listQuery  string
 	detailPath string
@@ -37,6 +38,17 @@ type fakeProfileNode struct {
 func (f *fakeProfileNode) server(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/joblens/v2/profile/routes", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.tokens = append(f.tokens, r.Header.Get(AgentTokenHeader))
+		body := f.routesBody
+		f.mu.Unlock()
+		if body == "" {
+			body = `{"status":"ok","routes":[]}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	})
 	mux.HandleFunc("/joblens/v2/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.tokens = append(f.tokens, r.Header.Get(AgentTokenHeader))
@@ -308,6 +320,39 @@ func TestProfileRelayNeverFollowsRedirects(t *testing.T) {
 	}
 	if got := leaked.Load(); got != 0 {
 		t.Fatalf("redirect target received %d requests carrying X-JobLens-Token", got)
+	}
+}
+
+func TestProfileRelayReadsProfileRoutes(t *testing.T) {
+	node := &fakeProfileNode{routesBody: `{"status":"ok","routes":[{
+		"name":"profile_wired","type":"PointCountCollector","scope":"job","trigger":"periodic",
+		"config_name":"profile_wired_config","route_ok":true,"route_error":"",
+		"channels":[
+			{"name":"document","kind":"document","carries_observation_window":true,
+			 "writers":[{"name":"profile_stream","type":"StreamWriter"}],
+			 "direct_writer":"profile_stream","stream":true,"formats":["ndjson"]},
+			{"name":"text","kind":"text","carries_observation_window":false,
+			 "writers":[{"name":"file_writer","type":"FileWriter"}],
+			 "direct_writer":null,"stream":false,"formats":[]}]}]}`}
+	srv := node.server(t)
+
+	routes, err := NewProfileRelay().ProfileRoutes(context.Background(), srv.URL, "tok")
+	if err != nil {
+		t.Fatalf("routes: %v", err)
+	}
+	if len(routes) != 1 || routes[0].Name != "profile_wired" || !routes[0].RouteOK {
+		t.Fatalf("routes = %+v", routes)
+	}
+	doc := routes[0].Channels[0]
+	if !doc.Stream || doc.DirectWriter == nil || *doc.DirectWriter != "profile_stream" ||
+		len(doc.Formats) != 1 || doc.Formats[0] != "ndjson" || !doc.CarriesObservationWindow {
+		t.Fatalf("document channel = %+v", doc)
+	}
+	if text := routes[0].Channels[1]; text.Stream || text.DirectWriter != nil || len(text.Formats) != 0 {
+		t.Fatalf("text channel = %+v", text)
+	}
+	if got := node.tokens[len(node.tokens)-1]; got != "tok" {
+		t.Fatalf("X-JobLens-Token on routes = %q", got)
 	}
 }
 

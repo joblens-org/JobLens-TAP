@@ -2,6 +2,8 @@ package vizapi
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/joblens/tap/internal/config"
+	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 )
@@ -59,6 +62,10 @@ type profileNode struct {
 	streamRelease chan struct{}
 	holdOpen      bool
 	upstreamDone  chan struct{}
+	// routes/ready 是 profile/routes 与 capabilities 的可注入返回值；
+	// ready 用指针区分"未设置(默认 true)"与显式 false。
+	routes []service.NodeRoute
+	ready  *bool
 }
 
 func newProfileNode(t *testing.T, frames string) *profileNode {
@@ -70,6 +77,21 @@ func newProfileNode(t *testing.T, frames string) *profileNode {
 		upstreamDone:  make(chan struct{}),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/joblens/v2/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		ready := true
+		if n.ready != nil {
+			ready = *n.ready
+		}
+		_, _ = io.WriteString(w, fmt.Sprintf(
+			`{"status":"ok","profile_stream_ready":%t,"profile_stream_version":1}`, ready))
+	})
+	mux.HandleFunc("/joblens/v2/profile/routes", func(w http.ResponseWriter, r *http.Request) {
+		routes := n.routes
+		if routes == nil {
+			routes = []service.NodeRoute{okRoute("basic_profile")}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "routes": routes})
+	})
 	mux.HandleFunc("/joblens/v2/jobs", func(w http.ResponseWriter, r *http.Request) {
 		if n.listDelay > 0 {
 			select {
@@ -133,6 +155,27 @@ func (n *profileNode) deps(authorizer *fakeAuthorizer) ProfileStreamDeps {
 	cfg.Viz.ProfileStreamWriteTimeout = 5 * time.Second
 	return ProfileStreamDeps{Config: cfg, Jobs: authorizer}
 }
+
+// okRoute 构造一条可开流的 job 采集器路由（document 直连 StreamWriter）。
+func okRoute(name string) service.NodeRoute {
+	direct := "profile_stream"
+	return service.NodeRoute{
+		Name: name, Type: "PointCountCollector", Scope: "job", Trigger: "periodic",
+		ConfigName: name + "_config", RouteOK: true,
+		Channels: []service.NodeChannel{{
+			Name: "document", Kind: "document", CarriesObservationWindow: true,
+			Writers:      []service.NodeWriter{{Name: "profile_stream", Type: "StreamWriter"}},
+			DirectWriter: &direct, Stream: true, Formats: []string{"ndjson"},
+		}},
+	}
+}
+
+func routeWithChannels(name string, channels ...service.NodeChannel) service.NodeRoute {
+	return service.NodeRoute{Name: name, Type: "FileIOSampleCollector", Scope: "job", Trigger: "event",
+		ConfigName: name + "_config", RouteOK: true, Channels: channels}
+}
+
+func strPtr(s string) *string { return &s }
 
 func profileQuery(extra string) string {
 	q := ProfileStreamPath + "?cluster=htcondor&job_id=517.0&collector=basic_profile"
@@ -338,6 +381,10 @@ func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 	const frames = 5
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/joblens/v2/capabilities":
+			_, _ = io.WriteString(w, `{"status":"ok","profile_stream_ready":true,"profile_stream_version":1}`)
+		case "/joblens/v2/profile/routes":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "routes": []service.NodeRoute{okRoute("basic_profile")}})
 		case "/joblens/v2/jobs":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"status":"ok","records":[{"JobID":"41","JobNativeID":"517.0"}]}`)
@@ -416,32 +463,147 @@ func TestProfileStreamCancelsUpstreamWhenDownstreamStopsReading(t *testing.T) {
 	}
 }
 
-func TestProfileCollectorsListsNodeInstances(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/joblens/v2/capabilities", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"status":"ok","profile_stream_ready":true,"profile_stream_version":1}`)
-	})
-	mux.HandleFunc("/joblens/collectors/status", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"status":"ok","collectors":[
-			{"name":"basic_profile","scope":"job","state":"idle","has_error":false,"job_count":0,"period_ms":1000,"last_error":""},
-			{"name":"cpumem_collector","scope":"job","state":"running","has_error":false,"job_count":1,"period_ms":1000}]}`)
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+func TestProfileCollectorsListsRoutesAndChannels(t *testing.T) {
+	direct := "profile_stream"
+	node := newProfileNode(t, "")
+	node.routes = []service.NodeRoute{
+		okRoute("basic_profile"),
+		routeWithChannels("cpumem_collector",
+			service.NodeChannel{Name: "document", Kind: "document",
+				Writers: []service.NodeWriter{{Name: "file_writer", Type: "FileWriter"}}},
+			service.NodeChannel{Name: "text", Kind: "text",
+				Writers: []service.NodeWriter{{Name: "file_writer", Type: "FileWriter"}}},
+		),
+		{Name: "broken", Scope: "job", RouteOK: false, RouteError: "unknown writer 'x'"},
+	}
+	node.routes[1].Channels[0].DirectWriter = nil
+	node.routes[0].Channels[0].DirectWriter = &direct
 
-	cfg := &config.Config{}
-	cfg.Viz.ProfileAgentURL = srv.URL
-	r := newProfileRouter(ProfileStreamDeps{Config: cfg, Jobs: &fakeAuthorizer{}})
-
+	r := newProfileRouter(node.deps(&fakeAuthorizer{}))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v2/joblens/profiles/collectors?cluster=htcondor", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s)", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	for _, want := range []string{`"profile_stream_ready":true`, `"name":"basic_profile"`, `"name":"cpumem_collector"`} {
+	for _, want := range []string{
+		`"profile_stream_ready":true`,
+		`"name":"basic_profile"`,
+		`"stream":true`,
+		`"formats":["ndjson"]`,
+		`"direct_writer":"profile_stream"`,
+		`"name":"cpumem_collector"`,
+		`"direct_writer":null`,
+		`"route_ok":false`,
+		`"route_error":"unknown writer 'x'"`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body = %s, want %s", body, want)
 		}
+	}
+}
+
+// 路由表是开流的前置判定：实例不存在直接 404，不去 streams/open 试错。
+func TestProfileStreamRejectsUnknownCollector(t *testing.T) {
+	node := newProfileNode(t, "")
+	node.routes = []service.NodeRoute{okRoute("some_other_collector")}
+	r := newProfileRouter(node.deps(&fakeAuthorizer{}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (%s)", w.Code, w.Body.String())
+	}
+	if body := w.Body.String(); !strings.Contains(body, `"code":"profile_not_found"`) || !strings.Contains(body, "basic_profile") {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+// 实例存在但配置上不能开流：每种原因必须能区分，且带上节点给的原因。
+func TestProfileStreamRejectsUnusableRoutes(t *testing.T) {
+	cases := []struct {
+		name      string
+		route     service.NodeRoute
+		wantInMsg string
+	}{
+		{
+			name: "route not ok",
+			route: service.NodeRoute{Name: "basic_profile", Scope: "job", RouteOK: false,
+				RouteError: "stream routing requires explicit 'outputs' for a job channel with an observation window",
+				Channels: []service.NodeChannel{{Name: "document", Kind: "document",
+					Writers:      []service.NodeWriter{{Name: "profile_stream", Type: "StreamWriter"}},
+					DirectWriter: strPtr("profile_stream"), Stream: true, Formats: []string{"ndjson"}}}},
+			wantInMsg: "stream routing requires explicit 'outputs'",
+		},
+		{
+			name: "no writer on channel",
+			route: routeWithChannels("basic_profile", service.NodeChannel{
+				Name: "document", Kind: "document", CarriesObservationWindow: true,
+			}),
+			wantInMsg: "no writer",
+		},
+		{
+			name: "only non-stream writers",
+			route: routeWithChannels("basic_profile", service.NodeChannel{
+				Name: "document", Kind: "document", CarriesObservationWindow: true,
+				Writers: []service.NodeWriter{{Name: "file_writer", Type: "FileWriter"}},
+			}),
+			wantInMsg: "non-stream writers",
+		},
+		{
+			name: "no document channel",
+			route: routeWithChannels("basic_profile", service.NodeChannel{
+				Name: "text", Kind: "text",
+			}),
+			wantInMsg: "no document channel",
+		},
+		{
+			name: "format not supported",
+			route: routeWithChannels("basic_profile", service.NodeChannel{
+				Name: "document", Kind: "document", CarriesObservationWindow: true,
+				Writers:      []service.NodeWriter{{Name: "profile_stream", Type: "StreamWriter"}},
+				DirectWriter: strPtr("profile_stream"), Stream: true, Formats: []string{},
+			}),
+			wantInMsg: "does not support format ndjson",
+		},
+		{
+			name: "not job scoped",
+			route: service.NodeRoute{Name: "basic_profile", Scope: "system", RouteOK: true,
+				Channels: []service.NodeChannel{{Name: "document", Kind: "document",
+					Writers:      []service.NodeWriter{{Name: "profile_stream", Type: "StreamWriter"}},
+					DirectWriter: strPtr("profile_stream"), Stream: false, Formats: []string{}}}},
+			wantInMsg: "job-scoped",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := newProfileNode(t, `{"type":"meta"}`+"\n")
+			node.routes = []service.NodeRoute{tc.route}
+			r := newProfileRouter(node.deps(&fakeAuthorizer{}))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+			if w.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409 (%s)", w.Code, w.Body.String())
+			}
+			body := w.Body.String()
+			if !strings.Contains(body, `"code":"profile_unavailable"`) || !strings.Contains(body, tc.wantInMsg) {
+				t.Fatalf("body = %s, want it to mention %q", body, tc.wantInMsg)
+			}
+		})
+	}
+}
+
+// 路由表说能开流，但节点 relay 开关没开：仍是依赖不可用，而不是配置问题。
+func TestProfileStreamRejectsWhenRelayNotReady(t *testing.T) {
+	notReady := false
+	node := newProfileNode(t, "")
+	node.ready = &notReady
+	r := newProfileRouter(node.deps(&fakeAuthorizer{}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (%s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"code":"dependency_unavailable"`) {
+		t.Fatalf("body = %s", w.Body.String())
 	}
 }
