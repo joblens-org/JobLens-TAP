@@ -394,6 +394,8 @@ func TestIsProfileStreamPath(t *testing.T) {
 		want bool
 	}{
 		{ProfileStreamPath, true},
+		{"/api/v2/joblens/profiles/capture", true},
+		{"/api/v2/joblens/profiles/capture/x", false},
 		{"/api/v2/joblens/profiles", false},
 		{"/api/v2/joblens/profiles/stream/x", false},
 		{"/api/v2/joblens/profiles/collectors", false},

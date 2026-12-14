@@ -21,19 +21,23 @@ import (
 
 // fakeAuthorizer 替代 jobs.Service 的归属校验接缝。
 type fakeAuthorizer struct {
-	err error
+	err    error
+	schedd string
 	// seen 记录收到的授权请求，供断言参数透传。
 	seen *jobs.JobAccessRequest
 }
 
-func (f *fakeAuthorizer) AuthorizeJob(_ context.Context, req jobs.JobAccessRequest) (*jobs.AuthorizedJobScope, error) {
+func (f *fakeAuthorizer) AuthorizeProfileJob(_ context.Context, req jobs.JobAccessRequest) (string, error) {
 	if f.seen != nil {
 		*f.seen = req
 	}
 	if f.err != nil {
-		return nil, f.err
+		return "", f.err
 	}
-	return &jobs.AuthorizedJobScope{}, nil
+	if f.schedd != "" {
+		return f.schedd, nil
+	}
+	return "schedd-a", nil
 }
 
 // injectUser 模拟认证中间件解析出的会话用户（fail-closed 模式下的属主）。
@@ -109,7 +113,7 @@ func newProfileNode(t *testing.T, frames string) *profileNode {
 	})
 	mux.HandleFunc("/joblens/v2/jobs/41", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A"}`)
+		_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A","clusterTag":"schedd-a","scheduler_type":"condor"}`)
 	})
 	mux.HandleFunc("/joblens/v2/jobs/41/profile/stream", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
@@ -226,6 +230,16 @@ func TestProfileStreamRejectsNonVisibleJob(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), `"code":"forbidden"`) {
 		t.Fatalf("body = %s", w.Body.String())
+	}
+}
+
+func TestProfileStreamRejectsSameNativeIDOnDifferentSchedd(t *testing.T) {
+	node := newProfileNode(t, "unexpected stream")
+	r := newProfileRouter(node.deps(&fakeAuthorizer{schedd: "schedd-b"}))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, profileQuery(""), nil))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "execution_unverified") {
+		t.Fatalf("unexpected response for a different schedd: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -390,7 +404,7 @@ func TestProfileStreamClearsServerWriteDeadline(t *testing.T) {
 			_, _ = io.WriteString(w, `{"status":"ok","records":[{"JobID":"41","JobNativeID":"517.0"}]}`)
 		case "/joblens/v2/jobs/41":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A"}`)
+			_, _ = io.WriteString(w, `{"JobID":"41","JobNativeID":"517.0","execution_id":"exec-A","clusterTag":"schedd-a","scheduler_type":"condor"}`)
 		case "/joblens/v2/jobs/41/profile/stream":
 			w.Header().Set("Content-Type", "application/x-ndjson")
 			w.Header().Set("X-JobLens-Stream-Id", "s_deadline")

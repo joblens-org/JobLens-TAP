@@ -1,18 +1,6 @@
-// profile_stream.go — Spectra 侧 job profile 流的最小入口。
-//
-// 这是设计稿《Agent Profile 入口契约 v2》B 门的最小切片：给定一个 Condor 原生
-// 作业号，先做与详情流一致的作业可见性判定，再经节点已合入的 v1 relay
-// （GET /joblens/v2/jobs/<JobID>/profile/stream）把 NDJSON 帧原样中继给调用方。
-//
-// 首版明确不做（均在 B 门后续阶段）：
-//   - grant / attach / A1–A4 的组句柄与状态机；
-//   - capture start/stop、runtime 组租约、观测窗与数值验收；
-//   - framed 通道（节点没有声明 binary 通道，只会回 409 stream_route_unconfigured）。
-//
-// 该入口只是最小版本：它用 query 参数选目标，没有 A5 返回的签名 URL，也没有
-// grant 绑定。归属校验复用 jobs.Service.AuthorizeJob（与 streaming.go 同一语义），
-// 后续接入 attach 时路径会变成
-// /api/v2/joblens/mcp/attachments/{attach_id}/profiles/{profile_id}/stream。
+// Condor 单节点试点：GET 订阅已在采的实例，POST 为作业属主限时启动一个
+// 节点预设并跟随结果。共用实时归属检查、并发配额和写期限。两条路径都不改
+// 持久选择，也不实现 Agent grant、attach 或组租约。
 package vizapi
 
 import (
@@ -22,15 +10,21 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/joblens/tap/internal/auth"
 	"github.com/joblens/tap/internal/cluster"
 	"github.com/joblens/tap/internal/config"
 	"github.com/joblens/tap/internal/middleware"
+	"github.com/joblens/tap/internal/repository"
+	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/service"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/usergroups"
@@ -52,13 +46,15 @@ const (
 // ProfileJobAuthorizer 是作业归属校验接缝；生产装配为 *jobs.Service，
 // 语义（无会话 401 / 非属主 403）与详情流一致。
 type ProfileJobAuthorizer interface {
-	AuthorizeJob(ctx context.Context, req jobs.JobAccessRequest) (*jobs.AuthorizedJobScope, error)
+	AuthorizeProfileJob(ctx context.Context, req jobs.JobAccessRequest) (string, error)
 }
 
 // ProfileStreamDeps 是 profile 流路由的依赖。
 type ProfileStreamDeps struct {
-	Config  *config.Config
-	Cluster *cluster.Manager
+	ESManager *repository.ClientManager
+	Auth      *auth.Store
+	Config    *config.Config
+	Cluster   *cluster.Manager
 	// Relay 可在测试中替换；nil 时使用默认的中继客户端。
 	Relay *service.ProfileRelay
 	// Jobs 是归属校验；nil 时该路由失败关闭。
@@ -80,7 +76,9 @@ func RegisterProfileStreamRoutes(rg *gin.RouterGroup, deps ProfileStreamDeps) {
 	}
 	h.gate = newProfileStreamGate(total, subject)
 	h.writeTimeout = writeTimeout
+	h.registerProfileAgent(rg)
 	rg.GET("/joblens/profiles/stream", h.stream)
+	rg.POST("/joblens/profiles/capture", h.capture)
 	rg.GET("/joblens/profiles/collectors", h.collectors)
 }
 
@@ -100,6 +98,64 @@ type profileStreamHandler struct {
 //	collector  节点侧采集器实例名（必填；不允许任何内置默认）
 //	format     仅允许 ndjson（首版）
 func (h *profileStreamHandler) stream(c *gin.Context) {
+	collector := strings.TrimSpace(c.Query("collector"))
+	format := strings.TrimSpace(c.Query("format"))
+	if collector == "" || (format != "" && format != profileFormatNDJSON) {
+		h.fail(c, http.StatusBadRequest, "invalid_request", "collector is required; only ndjson is supported", false)
+		return
+	}
+	h.serveProfile(c, collector, 0)
+}
+
+var captureNativeID = regexp.MustCompile(`^[0-9]+[.][0-9]+$`)
+
+// capture 只创建预先配置的限时探针，不写持久采集选择，不接受调用方传入节点或探针参数。
+func (h *profileStreamHandler) capture(c *gin.Context) {
+	cfg := h.deps.Config
+	if cfg == nil || cfg.Viz.ProfileCaptureCluster == "" {
+		h.fail(c, 503, "dependency_unavailable", "online capture is not configured", false)
+		return
+	}
+	user := AuthUser(c)
+	if user == nil || !containsString(user.Permissions, "joblens:user") {
+		h.fail(c, 403, "forbidden", "a user session is required", false)
+		return
+	}
+	if !validateSessionCSRF(c, AuthDeps{Auth: h.deps.Auth}) {
+		return
+	}
+	q, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil || len(q) != 4 || len(q["cluster"]) != 1 || len(q["job_id"]) != 1 || len(q["preset"]) != 1 || len(q["duration_ms"]) != 1 || !captureNativeID.MatchString(q.Get("job_id")) {
+		h.fail(c, 400, "invalid_request", "expected cluster, job_id, preset and duration_ms", false)
+		return
+	}
+	if q.Get("cluster") != cfg.Viz.ProfileCaptureCluster {
+		h.fail(c, 403, "forbidden", "capture is not enabled for this cluster", false)
+		return
+	}
+	ms, err := strconv.Atoi(q.Get("duration_ms"))
+	if err != nil || ms < 100 || ms > 60000 {
+		h.fail(c, 400, "invalid_request", "duration_ms must be 100..60000", false)
+		return
+	}
+	preset := q.Get("preset")
+	if !knownPreset(preset) {
+		h.fail(c, 400, "invalid_request", "unsupported capture preset", false)
+		return
+	}
+	h.serveProfile(c, preset, ms)
+}
+
+func knownPreset(name string) bool {
+	switch name {
+	case "point-getrusage", "span-wall", "file-io", "on-cpu", "off-cpu":
+		return true
+	}
+	return false
+}
+
+// durationMS 为零表示只订阅已在采的实例；非零表示用给定预设临时启动一次采集。
+func (h *profileStreamHandler) serveProfile(c *gin.Context, collector string, durationMS int) {
 	// 清写截止必须放在最前面：慢握手后的流前错误也要写得出去。
 	h.clearWriteDeadline(c)
 	ctx, cancel := context.WithCancel(c.Request.Context())
@@ -121,21 +177,7 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 		h.fail(c, http.StatusBadRequest, "invalid_request", "job_id must be a native scheduler job id", false)
 		return
 	}
-	collector := strings.TrimSpace(c.Query("collector"))
-	if collector == "" {
-		h.fail(c, http.StatusBadRequest, "invalid_request",
-			"collector is required: name the collector instance configured on the node", false)
-		return
-	}
-	format := strings.TrimSpace(c.Query("format"))
-	if format == "" {
-		format = profileFormatNDJSON
-	}
-	if format != profileFormatNDJSON {
-		h.fail(c, http.StatusBadRequest, "invalid_request", "the first version only relays ndjson", false)
-		return
-	}
-
+	format := profileFormatNDJSON
 	base := ""
 	if h.deps.Config != nil {
 		base = h.deps.Config.Viz.ProfileAgentURL
@@ -145,20 +187,25 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 		return
 	}
 
-	// 归属校验与详情流一致：不可见 403，上游异常 500。放在配额之前，
+	// 归属校验只接受实时运行作业：不可见 403，上游异常 500。放在配额之前，
 	// 未授权请求不能占用流名额。
 	if h.deps.Jobs == nil {
 		slog.Error("profile stream: job authorizer is not wired")
 		h.fail(c, http.StatusInternalServerError, "internal_error", "authorization is unavailable", false)
 		return
 	}
-	if _, err := h.deps.Jobs.AuthorizeJob(ctx, jobs.JobAccessRequest{
+	schedd, err := h.deps.Jobs.AuthorizeProfileJob(ctx, jobs.JobAccessRequest{
 		ClusterName: clusterName,
 		Username:    user.Username,
 		JobID:       nativeID,
 		Groups:      usergroups.SessionGroups(user),
-		IsAdmin:     user.IsAdmin,
-	}); err != nil {
+		IsAdmin:     durationMS == 0 && user.IsAdmin,
+	})
+	if err != nil {
+		if errors.Is(err, scheduler.ErrAmbiguousJob) {
+			h.fail(c, http.StatusConflict, "ambiguous_target", "multiple running jobs match this id", false)
+			return
+		}
 		if errors.Is(err, jobs.ErrJobNotVisible) || errors.Is(err, jobs.ErrNoSchedulerTags) {
 			h.fail(c, http.StatusForbidden, "forbidden", "job is not visible", false)
 			return
@@ -180,7 +227,12 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 
 	// 路由表前置判定：实例是否存在、通道是否直连 StreamWriter、format 是否支持，
 	// 全部在开流之前回答，不用 streams/open 试错。
-	if rejection := h.preflight(ctx, base, token, collector, format); rejection != nil {
+	if durationMS > 0 {
+		if token == "" {
+			h.fail(c, 503, "dependency_unavailable", "node authentication is not configured", false)
+			return
+		}
+	} else if rejection := h.preflight(ctx, base, token, collector, format); rejection != nil {
 		h.writeRelayError(c, rejection, "preflight")
 		return
 	}
@@ -191,21 +243,42 @@ func (h *profileStreamHandler) stream(c *gin.Context) {
 		return
 	}
 
-	resp, err := h.relay.OpenStream(ctx, base, token, ref.JobID, ref.ExecutionID, collector, format)
+	if schedd == "" || ref.Schedd != schedd {
+		h.fail(c, http.StatusConflict, "execution_unverified", "the node job does not match the authorized schedd", false)
+		return
+	}
+
+	var resp *http.Response
+	if durationMS > 0 {
+		if ref.Owner != user.Username {
+			h.fail(c, 409, "execution_unverified", "the node owner does not match the current user", false)
+			return
+		}
+		followCtx, stop := context.WithTimeout(ctx, 85*time.Second)
+		defer stop()
+		resp, err = h.relay.OpenCapture(followCtx, base, token, ref, collector, durationMS)
+	} else {
+		resp, err = h.relay.OpenStream(ctx, base, token, ref.JobID, ref.ExecutionID, collector, format)
+	}
 	if err != nil {
 		h.writeRelayError(c, err, "open")
 		return
 	}
 	defer resp.Body.Close()
-
 	headers := c.Writer.Header()
 	headers.Set("Content-Type", "application/x-ndjson")
 	headers.Set("Cache-Control", "no-store")
 	headers.Set("X-Accel-Buffering", "no")
-	headers.Set("X-JobLens-Stream-Id", resp.Header.Get("X-JobLens-Stream-Id"))
 	headers.Set("X-JobLens-Job-Id", ref.JobID)
-	headers.Set("X-JobLens-Collector", collector)
-	headers.Set("X-JobLens-Format", format)
+	if durationMS > 0 {
+		headers.Set("X-JobLens-Capture-Id", resp.Header.Get("X-JobLens-Capture-Id"))
+		headers.Set("X-JobLens-Execution-Id", ref.ExecutionID)
+		headers.Set("X-JobLens-Preset", collector)
+	} else {
+		headers.Set("X-JobLens-Stream-Id", resp.Header.Get("X-JobLens-Stream-Id"))
+		headers.Set("X-JobLens-Collector", collector)
+		headers.Set("X-JobLens-Format", format)
+	}
 	c.Status(http.StatusOK)
 
 	started := time.Now()

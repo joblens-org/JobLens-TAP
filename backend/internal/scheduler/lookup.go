@@ -36,13 +36,15 @@ func uniqueJob(jobs []Job, jobID string) (*Job, error) {
 	return found, nil
 }
 
+const condorLookupProjection = condorExistProjection + ",GlobalJobId,NumJobStarts,JobCurrentStartDate"
+
 func (p *CondorCLIProvider) LookupJob(ctx context.Context, q Query) (*Job, error) {
 	clusterID, procID, err := parseCondorJobID(q.JobID)
 	if err != nil {
 		return nil, err
 	}
 	constraint := fmt.Sprintf("ClusterId==%d && ProcId==%d", clusterID, procID)
-	args := append([]string{"-json", "-constraint", constraint, "-attributes", condorExistProjection}, p.condorArgs()...)
+	args := append([]string{"-json", "-constraint", constraint, "-attributes", condorLookupProjection}, p.condorArgs()...)
 	jobs, err := p.runCondorQ(ctx, args)
 	if err != nil {
 		return nil, err
@@ -56,7 +58,7 @@ func (p *CondorRestdProvider) LookupJob(ctx context.Context, q Query) (*Job, err
 		return nil, err
 	}
 	constraint := fmt.Sprintf("ClusterId==%d && ProcId==%d", clusterID, procID)
-	jobs, err := p.fetch(ctx, constraint, condorExistProjection)
+	jobs, err := p.fetch(ctx, constraint, condorLookupProjection)
 	if err != nil {
 		return nil, err
 	}

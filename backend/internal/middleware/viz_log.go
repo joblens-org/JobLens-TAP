@@ -48,13 +48,13 @@ const (
 	maxMetaBodyBytes = 65536
 )
 
-// ProfileStreamPath 是 Spectra 侧 job profile 流的唯一入口路径。
+// ProfileStreamPath 是 Spectra 侧 job 只读 profile 流入口路径。
 const ProfileStreamPath = "/api/v2/joblens/profiles/stream"
 
-// IsProfileStreamPath 报告该请求是否为 profile 流（附件 GET）形状。
+// IsProfileStreamPath 报告该请求是否为 profile 订阅或限时采集路径。
 // 只有这个精确路径命中：不能用 /mcp 之类的前缀一概绕过日志与写期限。
 func IsProfileStreamPath(path string) bool {
-	return path == ProfileStreamPath
+	return path == ProfileStreamPath || path == "/api/v2/joblens/profiles/capture"
 }
 
 // redactValue 对单对日志键值脱敏（对齐 main.py _redact_value）：
@@ -261,7 +261,7 @@ func VizRequestLogWith(opts VizLogOptions) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if IsProfileStreamPath(c.Request.URL.Path) {
+		if path := c.Request.URL.Path; IsProfileStreamPath(path) || path == "/api/v2/joblens/mcp" || path == "/api/v2/joblens/mcp-grants" {
 			c.Next()
 			return
 		}

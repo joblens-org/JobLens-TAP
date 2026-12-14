@@ -144,12 +144,43 @@ func (s *Service) recordLiveGrant(ctx context.Context, key store.JobGrantKey, jo
 }
 
 func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*AuthorizedJobScope, error) {
+	return s.authorizeJob(ctx, req, false)
+}
+
+// AuthorizeProfileJob 每次开流都查询调度器。仅返回唯一在运行的 Condor 作业的
+// schedd；历史可见性、缓存命中和节点上的同号记录都不能代替本次查询。
+func (s *Service) AuthorizeProfileJob(ctx context.Context, req JobAccessRequest) (string, error) {
+	tag, _, err := s.AuthorizeProfileAttempt(ctx, req)
+	return tag, err
+}
+
+// AuthorizeProfileAttempt 返回与本次实时归属查询同一条 ClassAd 的尝试见证。
+// 旧版中继只使用 tag；委托给 Agent 时必须另行核对非空见证。
+func (s *Service) AuthorizeProfileAttempt(ctx context.Context, req JobAccessRequest) (string, scheduler.CondorAttempt, error) {
+	req.LiveOnly = true
+	scope, err := s.authorizeJob(ctx, req, true)
+	if err != nil {
+		return "", scheduler.CondorAttempt{}, err
+	}
+	if len(scope.tags) != 1 {
+		return "", scheduler.CondorAttempt{}, scheduler.ErrAmbiguousJob
+	}
+	if scope.tags[0] == "" {
+		return "", scheduler.CondorAttempt{}, ErrJobNotVisible
+	}
+	return scope.tags[0], scope.attempt, nil
+}
+
+func (s *Service) authorizeJob(ctx context.Context, req JobAccessRequest, profile bool) (*AuthorizedJobScope, error) {
 	if req.Username == "" || req.JobID == "" {
 		return nil, ErrJobNotVisible
 	}
 	rc, err := s.ResolveCluster(req.ClusterName)
 	if err != nil {
 		return nil, err
+	}
+	if profile && rc.Type != "condor" {
+		return nil, ErrJobNotVisible
 	}
 	tags := slices.Clone(rc.Tags)
 	name := rc.Name
@@ -190,7 +221,13 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				s.probeSem <- struct{}{}
 				defer func() { <-s.probeSem }()
 			}
-			job, err := s.cachedLookupJob(ctx, rc, name, tag, req.JobID)
+			var job *scheduler.Job
+			var err error
+			if profile {
+				job, err = s.LookupJobFunc(ctx, rc, tag, req.JobID)
+			} else {
+				job, err = s.cachedLookupJob(ctx, rc, name, tag, req.JobID)
+			}
 			probes[i] = tagProbe{job: job, err: err}
 		}(i, tag)
 	}
@@ -207,7 +244,7 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 			// 管理员全量 tag 是"尽力覆盖"语义：个别 schedd 下线时降级跳过，
 			// 最坏结果是该 tag 上的作业对管理员不可见（fail-closed 拒绝，不越权）；
 			// 普通用户维持整体失败关闭（上游故障不得回退到历史授权）。
-			if req.IsAdmin {
+			if req.IsAdmin && !profile {
 				slog.Warn("admin authorization skipped unreachable tag",
 					"cluster", name, "tag", tag, "job_id", req.JobID, "error", err)
 				lookupErrs = append(lookupErrs, fmt.Errorf("tag %q: %w", tag, err))
@@ -217,7 +254,7 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 		}
 		var grant *store.JobOwnershipGrant
 		if job != nil {
-			if job.JobID != req.JobID || job.Owner == "" {
+			if job.JobID != req.JobID || job.Owner == "" || (profile && job.Status != "RUNNING") {
 				continue
 			}
 			grant, err = s.recordLiveGrant(ctx, key, req.JobID, job.QueueTime, job.Owner, observed)
@@ -231,6 +268,7 @@ func (s *Service) AuthorizeJob(ctx context.Context, req JobAccessRequest) (*Auth
 				slog.Info("admin authorized foreign live job",
 					"username", req.Username, "cluster", name, "job_id", req.JobID, "owner", job.Owner)
 			}
+			scope.attempt = job.Attempt
 			scope.jobs = append(scope.jobs, job.Raw)
 			scope.historical = false
 		} else {

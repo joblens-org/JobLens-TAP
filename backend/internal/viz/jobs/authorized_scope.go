@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/joblens/tap/internal/scheduler"
 )
 
 var ErrJobNotVisible = errors.New("job not visible")
@@ -34,6 +36,7 @@ type JobTimeBounds struct {
 }
 
 type AuthorizedJobScope struct {
+	attempt    scheduler.CondorAttempt
 	username   string
 	jobID      string
 	cluster    ResolvedCluster

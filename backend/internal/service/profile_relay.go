@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/joblens/tap/internal/scheduler"
 )
 
 // Job profile 流的最小中继（设计稿 v2 的 B 门切片，Agent Profile 入口 v2 §3–§4）。
@@ -26,6 +28,10 @@ import (
 
 // ProfileJobRef 是一次已核验的节点本地执行。
 type ProfileJobRef struct {
+	Attempt     scheduler.CondorAttempt
+	Cluster     string
+	Owner       string // 节点作业属主，限时采集需与发起人一致
+	Schedd      string // 本地记录对应的调度器命名空间
 	JobID       string // 节点本地记录句柄（十进制字符串，v1 relay 的路径参数）
 	ExecutionID string // 64 hex 执行号；随 include_stream_identity=true 返回
 }
@@ -85,6 +91,14 @@ func NewProfileRelay() *ProfileRelay {
 // ResolveJob 在节点上按原生作业号定位唯一、仍在运行的本地执行。
 // 返回的是节点自己的事实：本地 JobID 与 execution_id，二者都不能由 Spectra 推导。
 func (r *ProfileRelay) ResolveJob(ctx context.Context, base, token, scheduler, nativeID string) (ProfileJobRef, error) {
+	return r.resolveJob(ctx, base, token, scheduler, nativeID, false)
+}
+
+func (r *ProfileRelay) ResolveAgentJob(ctx context.Context, base, token, nativeID string) (ProfileJobRef, error) {
+	return r.resolveJob(ctx, base, token, "condor", nativeID, true)
+}
+
+func (r *ProfileRelay) resolveJob(ctx context.Context, base, token, schedulerName, nativeID string, attempt bool) (ProfileJobRef, error) {
 	base, err := agentBaseURL(base)
 	if err != nil {
 		return ProfileJobRef{}, profileErr(http.StatusServiceUnavailable, "profile_agent_unconfigured", "target agent endpoint is invalid", false)
@@ -92,8 +106,8 @@ func (r *ProfileRelay) ResolveJob(ctx context.Context, base, token, scheduler, n
 	query := url.Values{}
 	query.Set("limit", "50")
 	query.Set("state", "active")
-	if scheduler != "" {
-		query.Set("scheduler_type", scheduler)
+	if schedulerName != "" {
+		query.Set("scheduler_type", schedulerName)
 	}
 	query.Set("JobNativeID", nativeID)
 
@@ -110,8 +124,8 @@ func (r *ProfileRelay) ResolveJob(ctx context.Context, base, token, scheduler, n
 			continue
 		}
 		// 节点已按 scheduler_type 过滤；记录自带时再核一次，缺失时以原生号为准。
-		if scheduler != "" {
-			if st := stringValue(record["scheduler_type"]); st != "" && st != scheduler {
+		if schedulerName != "" {
+			if st := stringValue(record["scheduler_type"]); st != "" && st != schedulerName {
 				continue
 			}
 		}
@@ -131,9 +145,13 @@ func (r *ProfileRelay) ResolveJob(ctx context.Context, base, token, scheduler, n
 			"more than one local execution matches that native job id", false)
 	}
 
+	opts := "?include_stream_identity=true"
+	if attempt {
+		opts += "&include_attempt=true"
+	}
 	var detail map[string]any
 	if err := r.getJSON(ctx, r.control,
-		base+"/joblens/v2/jobs/"+url.PathEscape(matched[0])+"?include_stream_identity=true", token, &detail); err != nil {
+		base+"/joblens/v2/jobs/"+url.PathEscape(matched[0])+opts, token, &detail); err != nil {
 		return ProfileJobRef{}, err
 	}
 	executionID := stringValue(detail["execution_id"])
@@ -146,7 +164,13 @@ func (r *ProfileRelay) ResolveJob(ctx context.Context, base, token, scheduler, n
 		return ProfileJobRef{}, profileErr(http.StatusConflict, "execution_unverified",
 			"the local execution changed while it was being resolved", false)
 	}
-	return ProfileJobRef{JobID: matched[0], ExecutionID: executionID}, nil
+	if attempt && (detail["JobNativeID"] != nativeID || detail["scheduler_type"] != "condor" || detail["JobID"] != matched[0] || detail["state"] != "active") {
+		return ProfileJobRef{}, profileErr(409, "execution_unverified", "incomplete node identity", false)
+	}
+	w, _ := detail["attempt_witness"].(map[string]any)
+	evidence := scheduler.AttemptFromFields(w["global_job_id"], w["num_job_starts"], w["job_current_start_date"], w["remote_host"])
+	attrs, _ := detail["attributes"].(map[string]any)
+	return ProfileJobRef{Cluster: stringValue(detail["clusterName"]), Attempt: evidence, JobID: matched[0], ExecutionID: executionID, Schedd: stringValue(detail["clusterTag"]), Owner: stringValue(attrs["owner"])}, nil
 }
 
 // OpenStream 打开节点 v1 relay。调用方负责关闭响应体。
@@ -363,6 +387,10 @@ func upstreamFailureError(resp *http.Response) error {
 			"the node does not expose the profile stream endpoint", false)
 	case http.StatusConflict:
 		switch code {
+		case "capture_conflict":
+			return profileErr(http.StatusConflict, code, "another capture is active for this job", true)
+		case "capture_preset_unconfigured":
+			return profileErr(http.StatusConflict, code, "the node has no recipe for this preset", false)
 		case "stream_busy":
 			return profileErr(http.StatusConflict, "lease_conflict",
 				"the node source is already held by another reader", true)

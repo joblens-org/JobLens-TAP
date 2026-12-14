@@ -28,6 +28,32 @@ func authorizationFixture(t *testing.T) (*Service, JobAccessRequest, map[string]
 	return svc, JobAccessRequest{ClusterName: "alias", Username: "alice", JobID: "1.0", Groups: []string{"ga", "gb"}}, live
 }
 
+func TestProfileRequiresFreshUniqueRunningCondorJob(t *testing.T) {
+	svc, req, live := authorizationFixture(t)
+	ctx := context.Background()
+	svc.lookupCache = NewJobLookupCache(90)
+	live["a"].Status = "RUNNING"
+	if _, err := svc.AuthorizeJob(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := svc.AuthorizeProfileJob(ctx, req); err != nil || tag != "a" {
+		t.Fatalf("running job: tag=%q err=%v", tag, err)
+	}
+	live["b"] = live["a"]
+	if _, err := svc.AuthorizeProfileJob(ctx, req); !errors.Is(err, scheduler.ErrAmbiguousJob) {
+		t.Fatalf("two live schedds: %v", err)
+	}
+	delete(live, "a")
+	delete(live, "b")
+	if _, err := svc.AuthorizeProfileJob(ctx, req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("cache or history used for a disappeared job: %v", err)
+	}
+	live["a"] = &scheduler.Job{JobID: req.JobID, Owner: req.Username, Status: "HOLDING", QueueTime: "2026-09-20T10:00:00Z"}
+	if _, err := svc.AuthorizeProfileJob(ctx, req); !errors.Is(err, ErrJobNotVisible) {
+		t.Fatalf("held job: %v", err)
+	}
+}
+
 func TestAuthorizeJobTrustedHistory(t *testing.T) {
 	// 给定：唯一可信来源是一次权威所有权查询。
 	svc, req, live := authorizationFixture(t)

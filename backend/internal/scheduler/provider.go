@@ -16,6 +16,7 @@ import (
 // （Condor 对齐 _map_job_classad 13 键，Slurm 对齐 _build_job_dict 12 键）；
 // 2026-11-04 起另含新增的 scheduler_groups 组元数据键（Task1，不在 legacy 键数内）。
 type Job struct {
+	Attempt   CondorAttempt `json:"-"`
 	JobID     string
 	Owner     string
 	Status    string
@@ -279,6 +280,7 @@ func mapCondorClassad(classad map[string]any, schedd string) Job {
 		raw["mem_request_mb"] = memRequest
 	}
 	return Job{
+		Attempt:   AttemptFromFields(classad["globaljobid"], classad["numjobstarts"], classad["jobcurrentstartdate"], classad["remotehost"]),
 		JobID:     jobID,
 		Owner:     owner,
 		Status:    jobStatus,

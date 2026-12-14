@@ -256,6 +256,8 @@ func isAdminAuthPath(path string) bool {
 //   - /api/v2/agent/：访问令牌面，由路径 token 校验处理。
 func isExemptPath(path string) bool {
 	switch path {
+	case "/api/v2/joblens/mcp": // 仅协议入口自行校验 Bearer，签发和撤销仍需会话
+		return true
 	case "/health", "/api/v2/joblens/health", "/ready", "/api/v2/joblens/ready":
 		return true
 	}

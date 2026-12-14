@@ -109,7 +109,7 @@ func (p *CondorRestdProvider) fetch(ctx context.Context, constraint, projection 
 	if err := decoder.Decode(&raws); err != nil {
 		return nil, fmt.Errorf("condor restd 响应解析失败: %w", err)
 	}
-	strict := projection == condorExistProjection
+	strict := projection == condorExistProjection || projection == condorLookupProjection
 	if strict {
 		var trailing json.RawMessage
 		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
