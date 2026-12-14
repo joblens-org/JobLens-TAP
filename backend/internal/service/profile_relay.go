@@ -28,6 +28,7 @@ import (
 
 // ProfileJobRef 是一次已核验的节点本地执行。
 type ProfileJobRef struct {
+	Endpoint    string // 核对过的目标地址，仅 MCP 绑定时使用
 	Attempt     scheduler.CondorAttempt
 	Cluster     string
 	Owner       string // 节点作业属主，限时采集需与发起人一致

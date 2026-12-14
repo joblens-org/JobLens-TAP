@@ -4,7 +4,7 @@
 
 ## 试点配置
 
-仅在固定的 Condor 测试节点上启用。Spectra 配置 `JOBLENS_PROFILE_CAPTURE_CLUSTER` 为允许限时观测的逻辑集群名（空值默认关闭），`JOBLENS_PROFILE_AGENT_URL` 指向该节点受保护的 Trigger，配置对应的集群 scheme、节点令牌、pool 和完整 schedd。需要有效登录和 CSRF；不能用 dev 或管理员代查启动别人的探针。每次 POST 都会创建新请求，不要自动重试。
+使用 MCP 客户端时直接复用门户 Agent Token，见 [MCP 使用说明](profile_agent.md)。本文的原始流脚本用于固定节点联调：`JOBLENS_PROFILE_AGENT_URL` 指向该节点受保护的 Trigger，配置对应的集群 scheme、节点令牌、pool 和完整 schedd。需要有效登录和 CSRF；不能用 dev 或管理员代查启动别人的探针。每次 POST 都会创建新请求，不要自动重试。
 
 Core 和 Trigger 均需启用 `point_capture.enabled`，节点按 `point_capture.presets` 预设配置目标函数、文件操作及采样频率。函数探针的模块和符号必须与目标作业实际加载的 ELF 一致。只使用限时观测时不要求 StreamWriter，也不需要把这些采集器加入自动采集清单。一次作业只允许一个活动 capture，节点每次最多保存 64 条记录。高频事件应缩短观测时间或在节点配置采样比例。
 

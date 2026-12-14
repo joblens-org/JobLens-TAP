@@ -283,6 +283,7 @@ func buildRouter(cfg *config.Config, clusterMgr *cluster.Manager, esMgr *reposit
 	// 按 Condor 原生作业号定位本地执行，支持只读中继和显式启用的限时采集，转发
 	// NDJSON 字节。首版不接入 attach/grant/租约（见 docs/superpowers/specs）。
 	vizapi.RegisterProfileStreamRoutes(apiV2, vizapi.ProfileStreamDeps{
+		Store:     st,
 		ESManager: esMgr,
 		Auth:      authSt,
 		Config:    cfg,

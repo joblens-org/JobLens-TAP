@@ -26,6 +26,7 @@ import (
 	"github.com/joblens/tap/internal/repository"
 	"github.com/joblens/tap/internal/scheduler"
 	"github.com/joblens/tap/internal/service"
+	"github.com/joblens/tap/internal/store"
 	"github.com/joblens/tap/internal/viz/jobs"
 	"github.com/joblens/tap/internal/viz/usergroups"
 )
@@ -51,6 +52,7 @@ type ProfileJobAuthorizer interface {
 
 // ProfileStreamDeps 是 profile 流路由的依赖。
 type ProfileStreamDeps struct {
+	Store     *store.Store
 	ESManager *repository.ClientManager
 	Auth      *auth.Store
 	Config    *config.Config
@@ -112,7 +114,7 @@ var captureNativeID = regexp.MustCompile(`^[0-9]+[.][0-9]+$`)
 // capture 只创建预先配置的限时探针，不写持久采集选择，不接受调用方传入节点或探针参数。
 func (h *profileStreamHandler) capture(c *gin.Context) {
 	cfg := h.deps.Config
-	if cfg == nil || cfg.Viz.ProfileCaptureCluster == "" {
+	if cfg == nil || cfg.Viz.ProfileAgentURL == "" {
 		h.fail(c, 503, "dependency_unavailable", "online capture is not configured", false)
 		return
 	}
@@ -127,10 +129,6 @@ func (h *profileStreamHandler) capture(c *gin.Context) {
 	q, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil || len(q) != 4 || len(q["cluster"]) != 1 || len(q["job_id"]) != 1 || len(q["preset"]) != 1 || len(q["duration_ms"]) != 1 || !captureNativeID.MatchString(q.Get("job_id")) {
 		h.fail(c, 400, "invalid_request", "expected cluster, job_id, preset and duration_ms", false)
-		return
-	}
-	if q.Get("cluster") != cfg.Viz.ProfileCaptureCluster {
-		h.fail(c, 403, "forbidden", "capture is not enabled for this cluster", false)
 		return
 	}
 	ms, err := strconv.Atoi(q.Get("duration_ms"))
@@ -250,7 +248,7 @@ func (h *profileStreamHandler) serveProfile(c *gin.Context, collector string, du
 
 	var resp *http.Response
 	if durationMS > 0 {
-		if ref.Owner != user.Username {
+		if ref.Owner != user.Username || ref.Cluster != clusterName {
 			h.fail(c, 409, "execution_unverified", "the node owner does not match the current user", false)
 			return
 		}

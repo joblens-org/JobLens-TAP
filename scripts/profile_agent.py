@@ -20,9 +20,6 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 
-API = "/api/v2/joblens"
-GRANTS = API + "/mcp-grants"
-SESSION = "__Host-joblens_session="
 TOOLS = {"attach_job", "get_job_metrics", "list_profile_capabilities", "capture_profile", "stop_profile"}
 PRESETS = ("on-cpu", "off-cpu", "file-io", "span-wall", "point-getrusage")
 IO_FIELDS = ("io_read_bytes_per_second", "io_write_bytes_per_second")
@@ -43,19 +40,14 @@ def require(condition, message):
         raise AgentError(message)
 
 
-def credential(value):
-    require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", value), "凭据格式无效")
-    return value
-
-
-def read_secret(path, grant=False):
+def read_token(path):
     with path.open("r", encoding="ascii") as f:
         info = os.fstat(f.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_size <= 16384, "凭据文件无效")
-        if grant:
-            require(stat.S_IMODE(info.st_mode) == 0o600, "授权文件权限必须为 0600")
-        value = f.read().strip()
-    return credential(value if grant else value.removeprefix(SESSION))
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= 16384, "Agent Token 文件无效")
+        require(stat.S_IMODE(info.st_mode) == 0o600, "Agent Token 文件权限必须为 0600")
+        token = f.read().strip()
+    require(re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token), "Agent Token 格式无效")
+    return token
 
 
 def arguments(argv=None):
@@ -64,22 +56,16 @@ def arguments(argv=None):
     parser.add_argument("--ca-file", type=Path, help="trusted CA PEM")
     parser.add_argument("--cluster", required=True)
     parser.add_argument("--job-id", required=True)
-    auth = parser.add_mutually_exclusive_group(required=True)
-    auth.add_argument("--session-file", type=Path)
-    auth.add_argument("--grant-file", type=Path, help="existing 0600 bearer token file")
-    output = parser.add_mutually_exclusive_group(required=True)
-    output.add_argument("--out", type=Path, help="new directory for report.json and report.md")
-    output.add_argument("--issue-grant", type=Path, help="issue only; save a new 0600 token file")
+    parser.add_argument("--token-file", required=True, type=Path, help="portal Agent Token file (0600)")
+    parser.add_argument("--out", required=True, type=Path, help="new directory for report.json and report.md")
     parser.add_argument("--test-stop", action="store_true", help="start and explicitly stop a 60 s capture")
-    parser.add_argument("--duration-ms", type=int, default=3000)
+    parser.add_argument("--duration-ms", type=int, default=1600, help="short capture window (default: 1600)")
     args = parser.parse_args(argv)
     args.base = args.base.rstrip("/")
     base = urlsplit(args.base)
     if (base.scheme != "https" or not base.hostname or base.username is not None
             or base.path not in ("", "/joblens") or base.query or base.fragment):
         parser.error("expected an HTTPS origin, optionally with /joblens")
-    if args.issue_grant and (args.grant_file or args.test_stop):
-        parser.error("--issue-grant requires --session-file without --test-stop")
     if not args.cluster.strip() or not re.fullmatch(r"[0-9]+\.[0-9]+", args.job_id):
         parser.error("expected a cluster and native Condor ID")
     if not 100 <= args.duration_ms <= 60000:
@@ -204,7 +190,7 @@ async def investigate(session, args):
                       duration_ms=60000 if stop else args.duration_ms, background=stop)
         data = await call(session, "capture_profile", **params)
         if stop:
-            require(data.get("status") == "running" and data.get("operation_id") == operation,
+            require(data.get("status") in ("running", "accepted") and data.get("operation_id") == operation,
                     "后台采集未返回运行回执")
             try:
                 await asyncio.sleep(1.25)
@@ -233,44 +219,13 @@ async def mcp_run(args, token, tls):
         request.headers.pop("Cookie", None)
         require(request.url == httpx.URL(url), "MCP 请求入口已变化")
 
-    url = args.base + API + "/mcp"
-    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + credential(token)},
+    url = args.base + "/api/v2/joblens/mcp"
+    async with httpx.AsyncClient(headers={"Authorization": "Bearer " + token},
                                  timeout=95, verify=tls, trust_env=False,
                                  event_hooks={"request": [bearer_only]}) as http:
         async with streamable_http_client(url, http_client=http) as (reader, writer, _):
             async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=95)) as session:
                 return await investigate(session, args)
-
-
-async def with_session(args, tls):
-    cookie = SESSION + read_secret(args.session_file)
-    async with httpx.AsyncClient(headers={"Cookie": cookie}, timeout=20, verify=tls, trust_env=False) as ctrl:
-        csrf = await ctrl.get(args.base + "/auth/csrf")
-        require(csrf.status_code == 200, "获取 CSRF 失败，HTTP %d" % csrf.status_code)
-        headers = {"X-CSRF-Token": credential(csrf.json().get("csrf_token"))}
-        url = args.base + GRANTS
-        issued = await ctrl.post(url, headers=headers, json={"cluster": args.cluster, "job_id": args.job_id})
-        require(issued.status_code in (200, 201), "签发失败，HTTP %d" % issued.status_code)
-        grant = issued.json()
-        ident = grant.get("id")
-        require(isinstance(ident, str) and re.fullmatch(r"[A-Za-z0-9_-]+", ident), "签发回执标识无效")
-        exported = False
-        try:
-            token = credential(grant.get("token"))
-            if args.issue_grant:
-                fd = os.open(args.issue_grant, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w", encoding="ascii") as f:
-                    f.write(token + "\n")
-                exported = True
-                return None
-            return await mcp_run(args, token, tls)
-        finally:
-            if not exported:
-                try:
-                    response = await ctrl.delete(url + "/" + ident, headers=headers)
-                except httpx.HTTPError:
-                    raise AgentError("无法确认临时授权撤销") from None
-                require(response.status_code in (200, 204), "临时授权未确认撤销，HTTP %d" % response.status_code)
 
 
 def write_reports(args, report):
@@ -303,15 +258,9 @@ def write_reports(args, report):
 async def run(args):
     tls = ssl.create_default_context(cafile=args.ca_file)
     started = datetime.now(timezone.utc).isoformat()
-    if args.out:
-        args.out.mkdir(mode=0o700, parents=True)
-    if args.session_file:
-        report = await with_session(args, tls)
-        if report is None:
-            return
-        report["temporary_grant_revoked"] = True
-    else:
-        report = await mcp_run(args, read_secret(args.grant_file, grant=True), tls)
+    token = read_token(args.token_file)
+    args.out.mkdir(mode=0o700, parents=True)
+    report = await mcp_run(args, token, tls)
     report["started_utc"] = started
     write_reports(args, report)
 
@@ -325,12 +274,12 @@ def main():
     except AgentError as exc:
         sys.exit(str(exc))
     except FileExistsError:
-        sys.exit("输出目录或授权文件已存在，未覆盖")
+        sys.exit("输出目录已存在，未覆盖")
     except KeyboardInterrupt:
         sys.exit("实验中断")
     except Exception:
-        sys.exit("实验未完成：检查 TLS、会话、工具响应和输出路径。")
-    print("已签发到私有文件。" if args.issue_grant else "已写入 report.json 和 report.md。")
+        sys.exit("实验未完成：检查 TLS、Agent Token、工具响应和输出路径。")
+    print("已写入 report.json 和 report.md。")
 
 
 if __name__ == "__main__":

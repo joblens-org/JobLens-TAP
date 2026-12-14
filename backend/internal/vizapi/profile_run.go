@@ -24,7 +24,7 @@ type stopArgs struct {
 
 var operationPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-// ready 发布已验证的节点回执，done 发布最终汇总。操作记录保留到 grant 失效，
+// ready 发布已验证的节点回执，done 发布最终汇总。操作记录保留到 绑定失效，
 // 同键重放永不重复触发。节点 ID 不交给调用方，也不接受外部提供的停止目标。
 type profileRun struct {
 	args        captureArgs
@@ -34,10 +34,7 @@ type profileRun struct {
 	err         error
 }
 
-func (a *profileAgent) captureProfile(ctx context.Context, g *profileGrant, args captureArgs) (map[string]any, error) {
-	if !g.bound(args.AttachID) {
-		return nil, errors.New("invalid_attachment")
-	}
+func (a *profileAgent) captureProfile(ctx context.Context, g *profileAttachment, args captureArgs) (map[string]any, error) {
 	if !knownPreset(args.Preset) || !operationPattern.MatchString(args.OperationID) || args.Duration < 100 || args.Duration > 60000 {
 		return nil, errors.New("invalid_request")
 	}
@@ -83,7 +80,7 @@ func (run *profileRun) wait(ctx context.Context) (map[string]any, error) {
 	}
 }
 
-func (a *profileAgent) observe(g *profileGrant, run *profileRun) {
+func (a *profileAgent) observe(g *profileAttachment, run *profileRun) {
 	defer close(run.done)
 	defer func() {
 		if run.nodeID == "" {
@@ -108,15 +105,18 @@ func (a *profileAgent) observe(g *profileGrant, run *profileRun) {
 		return
 	}
 	if time.Until(g.expires) < time.Duration(run.args.Duration)*time.Millisecond+time.Second {
-		run.err = errors.New("insufficient_grant_time")
+		run.err = errors.New("insufficient_attachment_time")
 		return
 	}
-	resp, err := a.relay.OpenCapture(ctx, a.deps.Config.Viz.ProfileAgentURL, a.triggerToken(g.cluster), g.ref, run.args.Preset, run.args.Duration)
+	resp, err := a.relay.OpenCapture(ctx, g.ref.Endpoint, a.triggerToken(g.cluster), g.ref, run.args.Preset, run.args.Duration)
 	if err != nil {
 		run.err = errors.New(asRelayError(err).Code)
 		return
 	}
 	defer resp.Body.Close()
+	if a.deps.Store != nil {
+		go a.watchToken(ctx, g, cancel)
+	}
 	run.nodeID = resp.Header.Get("X-JobLens-Capture-Id")
 	close(run.ready)
 	data, err := service.SummarizeCapture(resp.Body, run.nodeID, run.args.Preset, g.ref.JobID, g.ref.ExecutionID)
@@ -128,10 +128,7 @@ func (a *profileAgent) observe(g *profileGrant, run *profileRun) {
 	run.result = data
 }
 
-func (a *profileAgent) stopProfile(ctx context.Context, g *profileGrant, args stopArgs) (map[string]any, error) {
-	if !g.bound(args.AttachID) {
-		return nil, errors.New("invalid_attachment")
-	}
+func (a *profileAgent) stopProfile(ctx context.Context, g *profileAttachment, args stopArgs) (map[string]any, error) {
 	g.mu.Lock()
 	run := g.runs[args.OperationID]
 	g.mu.Unlock()
@@ -150,7 +147,7 @@ func (a *profileAgent) stopProfile(ctx context.Context, g *profileGrant, args st
 	}
 	if run.nodeID != "" {
 		// 关探针而不关跟读流：只有读到 end 才能确认 released 和最后序号。
-		if err := a.relay.StopCapture(a.deps.Config.Viz.ProfileAgentURL, a.triggerToken(g.cluster), run.nodeID); err != nil {
+		if err := a.relay.StopCapture(g.ref.Endpoint, a.triggerToken(g.cluster), run.nodeID); err != nil {
 			return nil, errors.New("stop_unconfirmed")
 		}
 	}

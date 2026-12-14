@@ -67,6 +67,19 @@
       </section>
 
       <section v-if="activeToken" class="agent-section">
+        <h4 class="section-title">MCP · Online profiling</h4>
+        <p class="usage-hint">
+          Connect via Streamable HTTP. Use the Agent Token above as the bearer token
+          to profile your running Condor jobs.
+        </p>
+        <el-input :model-value="mcpEndpoint" readonly data-testid="mcp-endpoint">
+          <template #append>
+            <el-button @click="copyEndpoint">Copy URL</el-button>
+          </template>
+        </el-input>
+      </section>
+
+      <section v-if="activeToken" class="agent-section">
         <h4 class="section-title">API Usage</h4>
         <p class="usage-hint">
           Paste this prompt into your AI Agent — the link carries the token and returns the full guide.
@@ -162,6 +175,8 @@ const expiryView = computed(() => tokenExpiry(activeToken.value?.expires_at ?? '
 const apiBase = computed(() => {
   return `${window.location.origin}${getApiBaseUrl()}`
 })
+
+const mcpEndpoint = computed(() => `${apiBase.value}/joblens/mcp`)
 
 /** Agent 使用指南链接：token 内嵌于路径，访问即校验合法性 */
 const guideUrl = computed(() => {
@@ -268,6 +283,11 @@ async function copyToken(): Promise<void> {
   if (!token.value) return
   await writeClipboard(token.value.token)
   ElMessage.success('Token copied')
+}
+
+async function copyEndpoint(): Promise<void> {
+  await writeClipboard(mcpEndpoint.value)
+  ElMessage.success('MCP URL copied')
 }
 
 async function copyUsage(): Promise<void> {

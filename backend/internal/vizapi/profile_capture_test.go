@@ -27,7 +27,7 @@ func TestOnlineCapture(t *testing.T) {
 		case "GET /joblens/v2/jobs":
 			w.Write([]byte(`{"records":[{"JobNativeID":"525.0","JobID":"1","scheduler_type":"condor"}]}`))
 		case "GET /joblens/v2/jobs/1":
-			json.NewEncoder(w).Encode(map[string]any{"JobID": "1", "JobNativeID": "525.0", "scheduler_type": "condor", "clusterTag": "schedd-a", "execution_id": exec, "attributes": map[string]string{"owner": "alice"}})
+			json.NewEncoder(w).Encode(map[string]any{"JobID": "1", "JobNativeID": "525.0", "scheduler_type": "condor", "clusterTag": "schedd-a", "clusterName": "pilot", "execution_id": exec, "attributes": map[string]string{"owner": "alice"}})
 		case "POST /joblens/v2/captures":
 			starts.Add(1)
 			var params map[string]any
@@ -53,7 +53,7 @@ func TestOnlineCapture(t *testing.T) {
 	}))
 	defer srv.Close()
 	env := newMiddlewareEnv(t, "passwd", nil)
-	env.cfg.Viz.ProfileAgentURL = srv.URL
+	env.cfg.Viz.ProfileAgentURL = ""
 	env.cfg.Viz.ProfileTriggerToken = "node-test"
 	seen := jobs.JobAccessRequest{}
 	RegisterProfileStreamRoutes(env.engine.Group("/api/v2"), ProfileStreamDeps{Config: env.cfg, Auth: env.authStore, Jobs: &fakeAuthorizer{seen: &seen}})
@@ -61,7 +61,7 @@ func TestOnlineCapture(t *testing.T) {
 	_, csrf := env.sessionCookie(c, auth.User{Username: "alice", IsAdmin: true, Permissions: []string{"joblens:user"}})
 	h := map[string]string{"X-CSRF-Token": csrf}
 	requireStatus(t, c.request("POST", path, nil, h), 503)
-	env.cfg.Viz.ProfileCaptureCluster = "pilot"
+	env.cfg.Viz.ProfileAgentURL = srv.URL
 	requireStatus(t, c.request("POST", path, nil, nil), 403)
 	requireStatus(t, c.request("POST", path+"&preset=file-io", nil, h), 400)
 	requireStatus(t, c.request("POST", strings.Replace(path, "on-cpu", "arbitrary", 1), nil, h), 400)

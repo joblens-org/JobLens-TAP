@@ -26,7 +26,7 @@ func (a *attemptAuthorizer) AuthorizeProfileAttempt(_ context.Context, r jobs.Jo
 	return "schedd-a", scheduler.CondorAttempt{GlobalID: "schedd-a#525.0#77", Starts: a.starts.Load(), StartedAt: 99, RemoteHost: "slot1@node"}, nil
 }
 
-func TestProfileMCPGrantBinding(t *testing.T) {
+func TestProfileMCPAgentTokenBinding(t *testing.T) {
 	authz := &attemptAuthorizer{}
 	var starts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,25 +49,23 @@ func TestProfileMCPGrantBinding(t *testing.T) {
 	env := newMiddlewareEnv(t, "passwd", nil)
 	env.cfg.Viz.ProfileAgentURL = srv.URL
 	env.cfg.Viz.ProfileTriggerToken = "node-test"
-	env.cfg.Viz.ProfileCaptureCluster = "pilot"
-	RegisterProfileStreamRoutes(env.engine.Group("/api/v2"), ProfileStreamDeps{Config: env.cfg, Auth: env.authStore, Jobs: authz})
+	RegisterProfileStreamRoutes(env.engine.Group("/api/v2"), ProfileStreamDeps{Config: env.cfg, Auth: env.authStore, Store: env.store, Jobs: authz})
 	owner := env.newClient()
-	_, csrf := env.sessionCookie(owner, auth.User{Username: "alice", Permissions: []string{"joblens:user"}})
-	headers := map[string]string{"X-CSRF-Token": csrf}
-	const grants = "/api/v2/joblens/mcp-grants"
+	env.sessionCookie(owner, auth.User{Username: "alice", Permissions: []string{"joblens:user"}})
 	const endpoint = "/api/v2/joblens/mcp"
 	form := map[string]any{"cluster": "pilot", "job_id": "525.0"}
-	requireStatus(t, owner.request("POST", grants, form, nil), 403)
-	issue := func() map[string]any {
-		response := owner.request("POST", grants, form, headers)
-		requireStatus(t, response, 200)
-		return decodeJSONBody(t, response)
-	}
-	grant := issue()
-	another := issue()
 	requireStatus(t, owner.request("POST", endpoint, form, nil), 401)
-	call := func(g map[string]any, tool string, args any, code int) map[string]any {
-		rec := env.newClient().request("POST", endpoint, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}}, map[string]string{"Authorization": "Bearer " + g["token"].(string), "Accept": "application/json, text/event-stream"})
+	requireStatus(t, owner.request("POST", "/api/v2/joblens/mcp-grants", form, nil), 404)
+	issue := func(name string) string {
+		row, err := env.store.UpsertAgentToken(context.Background(), name, []string{"research"}, 1, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.Token
+	}
+	token, another := issue("alice"), issue("bob")
+	call := func(token string, tool string, args any, code int) map[string]any {
+		rec := env.newClient().request("POST", endpoint, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}}, map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"})
 		requireStatus(t, rec, code)
 		if code != 200 {
 			return nil
@@ -78,25 +76,36 @@ func TestProfileMCPGrantBinding(t *testing.T) {
 		}
 		return result
 	}
-	result := call(grant, "attach_job", form, 200)
+	result := call(token, "attach_job", form, 200)
 	fields, ok := result["structuredContent"].(map[string]any)
 	if !ok || fields["attach_id"] == nil {
 		t.Fatalf("attach: %#v", result)
 	}
 	args := map[string]any{"attach_id": fields["attach_id"]}
 	if call(another, "list_profile_capabilities", args, 200)["isError"] != true {
-		t.Fatal("cross-grant attachment accepted")
+		t.Fatal("cross-user attachment accepted")
 	}
-	res := call(grant, "list_profile_capabilities", args, 200)
+	res := call(token, "list_profile_capabilities", args, 200)
 	if !strings.Contains(toJSONForProfileTest(res), "on-cpu") || strings.Contains(toJSONForProfileTest(res), "unknown") {
 		t.Fatalf("presets: %v", res)
 	}
 	authz.starts.Store(1)
-	if call(grant, "list_profile_capabilities", args, 200)["isError"] != true {
-		t.Fatal("old grant followed requeue")
+	if call(token, "list_profile_capabilities", args, 200)["isError"] != true {
+		t.Fatal("old attachment followed requeue")
 	}
-	requireStatus(t, owner.request("DELETE", grants+"/"+grant["id"].(string), nil, headers), 200)
-	call(grant, "attach_job", form, 401)
+	fresh := call(token, "attach_job", form, 200)["structuredContent"].(map[string]any)
+	if fresh["attach_id"] == fields["attach_id"] {
+		t.Fatal("reattach reused the old execution")
+	}
+	rotated := issue("alice")
+	if call(rotated, "list_profile_capabilities", map[string]any{"attach_id": fresh["attach_id"]}, 200)["isError"] != true {
+		t.Fatal("rotated token inherited old handle")
+	}
+	if err := env.store.RevokeAgentToken(context.Background(), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	call(rotated, "attach_job", form, 401)
+	call(token, "attach_job", form, 401)
 	if starts.Load() != 0 {
 		t.Fatal("discovery started a capture")
 	}

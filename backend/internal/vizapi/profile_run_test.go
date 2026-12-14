@@ -51,7 +51,7 @@ func TestProfileRunSingleStartAndStop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a := profileAgent{profileStreamHandler: &profileStreamHandler{deps: ProfileStreamDeps{Config: cfg}, relay: service.NewProfileRelay(), gate: newProfileStreamGate(8, 2)}}
-	g := &profileGrant{ctx: ctx, expires: time.Now().Add(10 * time.Minute), attachment: "a", ref: service.ProfileJobRef{JobID: "1", ExecutionID: exec}, runs: make(map[string]*profileRun)}
+	g := &profileAttachment{ctx: ctx, expires: time.Now().Add(10 * time.Minute), attachment: "a", ref: service.ProfileJobRef{Endpoint: node.URL, JobID: "1", ExecutionID: exec}, runs: make(map[string]*profileRun)}
 	args := captureArgs{AttachID: "a", OperationID: "one", Preset: "point-getrusage", Duration: 60000, Background: true}
 	var wg sync.WaitGroup
 	for range 4 {

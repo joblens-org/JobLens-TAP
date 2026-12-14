@@ -90,6 +90,9 @@ test('Agent API 弹窗：token 到期为本地时间 + 相对描述', async ({ p
   // 轮换/撤销操作存在（单一 locator，避免 strict mode 歧义）
   await expect(dialog.getByTestId('rotate-agent-token')).toBeVisible()
   await expect(dialog.getByTestId('revoke-agent-token')).toBeVisible()
+  await expect(dialog.getByTestId('mcp-endpoint')).toHaveValue(
+    new URL('/joblens/api/v2/joblens/mcp', page.url()).href
+  )
 })
 
 test('renew 端到端：dev 身份续期 token，expires_at 前移且不轮换', async ({ page }) => {

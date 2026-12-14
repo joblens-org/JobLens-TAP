@@ -116,11 +116,9 @@ type VizConfig struct {
 
 	// ---- Job profile 流（设计稿 v2 的 B 门最小切片）----
 	// ProfileAgentURL 是显式指定的节点 Trigger base URL（如 http://192.168.82.26:7592）。
-	// 首版切片不走 registry 解析：集群 scheme 只有在管理 API 可用时才存在，
-	// 而这条入口必须先能对单个已知节点验证真链路。为空时不猜测地址，直接 503。
+	// MCP 默认按 Condor RemoteHost 查注册中心。指定此地址可在单节点环境直连；
+	// 旧版会话中继仍要求固定地址。
 	ProfileAgentURL string `env:"JOBLENS_PROFILE_AGENT_URL"`
-	// 固定节点试点：只允许该逻辑集群的作业属主发起限时采集，空值关闭。
-	ProfileCaptureCluster string `env:"JOBLENS_PROFILE_CAPTURE_CLUSTER"`
 	// ProfileTriggerToken 是节点统一鉴权令牌的兜底：集群 scheme 的
 	// extra.trigger_token 优先；未配置集群元数据时用本值。空串表示不注入。
 	ProfileTriggerToken string `env:"JOBLENS_PROFILE_TRIGGER_TOKEN"`

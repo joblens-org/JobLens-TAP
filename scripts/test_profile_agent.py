@@ -1,6 +1,5 @@
 """Offline exercise of the official Python MCP transport with a simulated gateway."""
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,37 +15,19 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.session = self.root / "session"
-        self.session.write_text("test-cookie")
-        self.grant = self.root / "issued"
+        self.token = self.root / "token"
+        self.token.write_text("private-agent-token\n")
+        self.token.chmod(0o600)
         self.out = self.root / "run"
         self.calls = []
-        self.control = []
-        self.reject = False
+        self.background_status = "accepted"
         self.client_class = httpx.AsyncClient
         self.args = ["--base", "https://spectra.example/joblens", "--cluster", "pool",
-                     "--job-id", "526.0"]
-        self.owner = ["--session-file", str(self.session)]
-        self.dest = ["--out", str(self.out)]
+                     "--job-id", "526.0", "--token-file", str(self.token), "--out", str(self.out)]
 
     def gateway(self, request):
-        path = request.url.path.removeprefix("/joblens")
-        if path != "/api/v2/joblens/mcp":
-            self.assertNotIn("Authorization", request.headers)
-            self.assertIn("__Host-joblens_session=test-cookie", request.headers["Cookie"])
-            self.control.append(request.method)
-            if request.method == "GET":
-                self.assertEqual(path, "/auth/csrf")
-                return httpx.Response(200, json={"csrf_token": "test-csrf"})
-            self.assertEqual(request.headers["X-CSRF-Token"], "test-csrf")
-            if request.method == "POST":
-                self.assertEqual(path, "/api/v2/joblens/mcp-grants")
-                self.assertEqual(json.loads(request.content), {"cluster": "pool", "job_id": "526.0"})
-                return httpx.Response(201, json={"id": "test-id", "token": "private-grant",
-                                                 "expires_at": "2027-01-01T00:00:00Z"})
-            self.assertEqual((request.method, path), ("DELETE", "/api/v2/joblens/mcp-grants/test-id"))
-            return httpx.Response(204)
-        self.assertEqual(request.headers["Authorization"], "Bearer private-grant")
+        self.assertEqual(request.url.path, "/joblens/api/v2/joblens/mcp")
+        self.assertEqual(request.headers["Authorization"], "Bearer private-agent-token")
         self.assertNotIn("Cookie", request.headers)
         self.assertNotIn("X-CSRF-Token", request.headers)
         rpc = json.loads(request.content)
@@ -72,7 +53,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
             elif name == "list_profile_capabilities":
                 data = {"presets": ["on-cpu", "off-cpu", "span-wall", "file-io"]}
             elif name == "capture_profile" and args["background"]:
-                data = {"status": "running", "operation_id": args["operation_id"]}
+                data = {"status": self.background_status, "operation_id": args["operation_id"]}
             else:
                 stopping = name == "stop_profile"
                 preset = "on-cpu" if stopping else args["preset"]
@@ -83,7 +64,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
                     data.update(total_weight=37, unit="samples" if preset == "on-cpu" else "nanoseconds")
                 elif preset == "span-wall":
                     data.update(completed_spans=2, elapsed_ns_sum=28)
-            result = {"structuredContent": data, "content": [], "isError": self.reject}
+            result = {"structuredContent": data, "content": [], "isError": False}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": rpc["id"], "result": result})
 
     async def invoke(self, options):
@@ -93,8 +74,9 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
             return await agent.run(agent.arguments(self.args + options))
 
     async def test_real_sdk_sequence_stop_and_redaction(self):
-        await self.invoke(self.owner + self.dest + ["--test-stop"])
-        self.assertEqual(self.control[-1], "DELETE")
+        await self.invoke(["--test-stop"])
+        self.assertEqual([args["duration_ms"] for tool, args in self.calls if tool == "capture_profile"],
+                         [1600, 1600, 1600, 60000])
         self.assertEqual([args["preset"] for name, args in self.calls
                           if name == "capture_profile" and not args["background"]],
                          ["on-cpu", "off-cpu", "span-wall"])
@@ -105,22 +87,22 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         text = (self.out/"report.md").read_text()
         self.assertIn("规则", text)
         self.assertIn("不可用", text)
-        self.assertNotRegex(text+json.dumps(report), "private-|test-cookie|test-id|test-csrf")
+        self.assertNotIn("temporary_grant_revoked", report)
+        self.assertNotIn("private-", text + json.dumps(report))
 
-    async def test_grant_only_and_external_run(self):
-        await self.invoke(self.owner + ["--issue-grant", str(self.grant)])
-        self.assertEqual(self.control, ["GET", "POST"])
-        self.assertEqual(os.stat(self.grant).st_mode & 0o777, 0o600)
-        self.assertEqual(self.grant.read_text().strip(), "private-grant")
-        self.control.clear()
-        await self.invoke(["--grant-file", str(self.grant)] + self.dest)
-        self.assertFalse(self.control)
+    async def test_running_receipt_and_custom_duration(self):
+        self.background_status = "running"
+        await self.invoke(["--duration-ms", "2000", "--test-stop"])
+        self.assertEqual([args["duration_ms"] for tool, args in self.calls if tool == "capture_profile"],
+                         [2000, 2000, 2000, 60000])
+        self.assertEqual(self.calls[-1][0], "stop_profile")
 
-    async def test_revoke_after_mcp_failure(self):
-        self.reject = True
-        with self.assertRaises(Exception):
-            await self.invoke(self.owner + self.dest)
-        self.assertEqual(self.control[-1], "DELETE")
+    async def test_private_token_file_required(self):
+        self.token.chmod(0o644)
+        with self.assertRaisesRegex(agent.AgentError, "0600"):
+            await self.invoke([])
+        self.assertFalse(self.calls)
+        self.assertFalse(self.out.exists())
 
     def test_data_dependent_followup(self):
         options = ["file-io", "span-wall"]

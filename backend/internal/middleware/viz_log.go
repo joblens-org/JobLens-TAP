@@ -261,7 +261,7 @@ func VizRequestLogWith(opts VizLogOptions) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		if path := c.Request.URL.Path; IsProfileStreamPath(path) || path == "/api/v2/joblens/mcp" || path == "/api/v2/joblens/mcp-grants" {
+		if path := c.Request.URL.Path; IsProfileStreamPath(path) || path == "/api/v2/joblens/mcp" {
 			c.Next()
 			return
 		}
