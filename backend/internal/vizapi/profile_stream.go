@@ -145,11 +145,8 @@ func (h *profileStreamHandler) capture(c *gin.Context) {
 }
 
 func knownPreset(name string) bool {
-	switch name {
-	case "point-getrusage", "span-wall", "file-io", "on-cpu", "off-cpu":
-		return true
-	}
-	return false
+	_, ok := publicProfileCapability(name)
+	return ok
 }
 
 // durationMS 为零表示只订阅已在采的实例；非零表示用给定预设临时启动一次采集。

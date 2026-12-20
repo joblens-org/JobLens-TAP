@@ -40,6 +40,8 @@ func TestProfileMCPAgentTokenBinding(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"JobID": "1", "JobNativeID": "525.0", "state": "active", "clusterName": "pilot", "scheduler_type": "condor", "clusterTag": "schedd-a", "execution_id": strings.Repeat("e", 64), "attributes": map[string]string{"owner": "alice"}, "attempt_witness": map[string]any{"global_job_id": "schedd-a#525.0#77", "num_job_starts": authz.starts.Load(), "job_current_start_date": 99, "remote_host": "slot1@node"}})
 		case "/joblens/v2/captures/presets":
 			w.Write([]byte(`{"status":"ok","presets":["on-cpu","unknown"]}`))
+		case "/joblens/v2/captures/capabilities":
+			w.Write([]byte(`{"status":"ok","protocol_version":1,"capture_protocol_version":1,"limits":{"max_active":4,"max_slots":16,"max_records":64,"max_record_bytes":65536,"retention_seconds":300},"follow_supported":true,"follow_max_readers":2}`))
 		default:
 			starts.Add(1)
 			http.NotFound(w, r)
