@@ -1,0 +1,69 @@
+# 来源：tap-origin（IHEP GitLab）with-deploy 线 @ 25cfc4e（2026-05），TAP 单独本地栈（TAP + ES + Kibana）。
+# 口径提示：其中 TAP_CLUSTERS 环境变量已废弃，当前集群元数据经 TAP_MANAGEMENT_API_URL 管理 API 拉取（见 ../AGENTS.md）。
+version: '3.8'
+
+services:
+  tap:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: joblens-tap
+    ports:
+      - "8080:8080"
+    environment:
+      - TAP_PORT=8080
+      - TAP_LOG_LEVEL=info
+      - TAP_CLUSTERS=[{"id":"ink","es_url":"http://elasticsearch:9200","collectors":["cpumem","io","net"]}]
+      - TAP_MAX_SIZE=10000
+      - TAP_MAX_TIME_RANGE_DAYS=7
+      - TAP_SKILL_API_BASE_URL=http://localhost:8080
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - tap-network
+    restart: unless-stopped
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    container_name: tap-es
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      # 如需启用用户名密码认证，设置 xpack.security.enabled=true
+      # 然后在 tap 服务的环境变量中配置:
+      # - TAP_CLUSTERS=[{"id":"local","es_url":"https://elasticsearch:9200","username":"elastic","password":"your_password","collectors":["process","io","net"]}]
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    networks:
+      - tap-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Kibana 用于开发和测试时查看 ES 数据（可选）
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.0
+    container_name: tap-kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=["http://elasticsearch:9200"]
+    ports:
+      - "5601:5601"
+    depends_on:
+      - elasticsearch
+    networks:
+      - tap-network
+    restart: unless-stopped
+
+volumes:
+  es-data:
+
+networks:
+  tap-network:
+    driver: bridge

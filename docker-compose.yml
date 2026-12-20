@@ -1,0 +1,61 @@
+services:
+  joblens-backend:
+    image: joblens-backend:local
+    build:
+      context: backend
+      dockerfile: deployments/Dockerfile.joblens
+    environment:
+      HOST: 0.0.0.0
+      TAP_PORT: 8000
+      TAP_LOG_LEVEL: info
+      TAP_MANAGEMENT_API_URL: ${TAP_MANAGEMENT_API_URL:?请设置管理 API 地址}
+      TAP_SERVICE_REGISTRY_URL: ${TAP_SERVICE_REGISTRY_URL:?请设置采集触发服务注册中心地址}
+      # 可选只读配置快照；宿主机文件通过 Compose 覆盖文件挂载。
+      JOBLENS_ADMIN_INVENTORY_PATH: ${JOBLENS_ADMIN_INVENTORY_PATH:-}
+      TAP_WRITE_TIMEOUT: 180s
+      GOMEMLIMIT: ${GOMEMLIMIT:-2GiB}
+      CORS_ALLOWED_ORIGINS: ""
+      DB_PATH: /data/joblens.db
+      SQLITE_DB_PATH: /data/joblens.db
+      PACKAGE_DIR: /app
+      CLUSTER_MAPPINGS_FILE: /app/cluster_mappings.example.yaml
+      CLUSTER_MAPPINGS: ""
+      REGISTRY_HOST: http://192.168.82.47
+      REGISTRY_PORT: 8080
+      JOBLENS_SERVICE_HOST: http://192.168.82.47
+      JOBLENS_SERVICE_PORT: 8000
+      # 本地开发显式启用 dev；disabled 禁止绑定非回环地址。
+      JOBLENS_AUTH_MODE: dev
+      JOBLENS_AUTH_PUBLIC_BASE_URL: http://localhost:8080
+      JOBLENS_AUTH_LAUNCH_URL_TEMPLATE: ""
+      JOBLENS_AUTH_EXCHANGE_URL: ""
+      JOBLENS_AUTH_USER_GROUPS_SOURCE: linux
+      JOBLENS_AUTH_USER_GROUPS_URL: ""
+      JOBLENS_AUTH_USER_GROUPS_COMMAND: "id -Gn -- {username}"
+      JOBLENS_AUTH_SERVICE_NAME: joblens
+      JOBLENS_AUTH_REDIRECT_PARAM_NAME: redirect
+      JOBLENS_AUTH_SERVICE_SECRET: ""
+      JOBLENS_AUTH_COOKIE_SECURE: "false"
+      JOBLENS_AUTH_SESSION_TTL_SECONDS: 28800
+      JOBLENS_CONDOR_BACKEND: restd
+      HTCONDOR_RESTD_BASE_URL: http://htcondor-restd:9680
+      JOBLENS_SLURM_BACKEND: restd
+      SLURM_RESTD_BASE_URL: http://slurm-restd:8080
+      SLURM_API_VERSION: v0.0.44
+    volumes:
+      - joblens-data:/data
+    expose:
+      - "8000"
+
+  joblens-frontend:
+    image: joblens-frontend:local
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    depends_on:
+      - joblens-backend
+    ports:
+      - "8080:8080"
+
+volumes:
+  joblens-data:

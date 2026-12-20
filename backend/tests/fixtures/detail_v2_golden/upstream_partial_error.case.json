@@ -1,0 +1,144 @@
+{
+  "name": "upstream_partial_error",
+  "description": "upstream Error 注入：第 1 批 Records 后 Error 截断剩余批 → 已输出 section 保留，done.complete=false / stop_reason=upstream_partial / 无 covered_until",
+  "scenario": [
+    "collector:new_io_usage",
+    "representation:raw",
+    "boundary:upstream-partial"
+  ],
+  "protocol_version": 2,
+  "generator": "legacy/backend/tools/generate_detail_v2_goldens.py",
+  "stub": {
+    "mechanism": "collector_messages 确定性串行桩（复用 backend/tests/test_stream_pipeline_v2.py 构造机制）",
+    "branch_order": "plan_branches 输出序（COLLECTOR_REGISTRY 序，同 collector 内按 fields/from/to 排序）",
+    "record_order": "分支内时间降序（TAP 契约），同 ts 按 host 稳定排序",
+    "record_window_semantics": "from <= time < to（左闭右开）",
+    "batch_size": 64
+  },
+  "query": {
+    "params": [
+      [
+        "cluster",
+        "c"
+      ],
+      [
+        "from",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "to",
+        "2026-01-01T01:00:00Z"
+      ],
+      [
+        "job",
+        "j9634567"
+      ]
+    ],
+    "max_records": 100000,
+    "since": null
+  },
+  "charts": [
+    {
+      "chart_id": "chart_partial",
+      "outputs": {
+        "job_io": "fileio",
+        "job_io_latency": "fileio"
+      },
+      "metrics": null,
+      "from": "2026-01-01T00:00:00Z",
+      "to": "2026-01-01T01:00:00Z",
+      "bucket_width_ms": null,
+      "target_points": 60,
+      "mode": "raw"
+    }
+  ],
+  "selection_outputs": {
+    "job_io": "fileio",
+    "job_io_latency": "fileio"
+  },
+  "branches": [
+    {
+      "collector": "new_io_usage",
+      "fields": [
+        "files.fs_type",
+        "files.mount_point",
+        "files.path",
+        "files.pos",
+        "files.processes.pid",
+        "files.processes.rchar",
+        "files.processes.rchar_speed",
+        "files.processes.wchar",
+        "files.processes.wchar_speed",
+        "files.total.rchar",
+        "files.total.rchar_speed",
+        "files.total.syscr",
+        "files.total.syscw",
+        "files.total.wchar",
+        "files.total.wchar_speed",
+        "job_latency.read_hist",
+        "job_latency.write_hist",
+        "job_total.rchar",
+        "job_total.rchar_speed",
+        "job_total.syscr",
+        "job_total.syscw",
+        "job_total.wchar",
+        "job_total.wchar_speed",
+        "processes.alive",
+        "processes.pid",
+        "processes.rchar",
+        "processes.rchar_speed",
+        "processes.source",
+        "processes.wchar",
+        "processes.wchar_speed"
+      ],
+      "from": "2026-01-01T00:00:00+00:00",
+      "to": "2026-01-01T01:00:00Z",
+      "chart_ids": [
+        "chart_partial"
+      ],
+      "source": "raw",
+      "record_offset": 0,
+      "record_count": 180,
+      "record_batches": [
+        64,
+        64,
+        52
+      ],
+      "done_complete": false,
+      "error_injected": true,
+      "messages": [
+        "meta",
+        "records",
+        "records",
+        "records",
+        "error",
+        "done"
+      ]
+    }
+  ],
+  "input_records_total": 180,
+  "frame_count": 142,
+  "frame_type_counts": {
+    "meta": 1,
+    "section": 140,
+    "done": 1
+  },
+  "expected_done": {
+    "complete": false,
+    "truncated": true,
+    "stop_reason": "upstream_partial",
+    "returned": 180,
+    "failed_clusters": [],
+    "resolution": {
+      "method": "time_bucket_minmax",
+      "max_points": null,
+      "outputs": [
+        "job_io",
+        "job_io_latency"
+      ],
+      "representation": "raw",
+      "bucket_width_ms": null,
+      "target_points": 60
+    }
+  }
+}

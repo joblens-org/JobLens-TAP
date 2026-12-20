@@ -1,0 +1,93 @@
+name: Backend CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/backend-ci.yml"
+      - "backend/**"
+
+# 同分支新 push 自动取消旧运行
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  test:
+    name: 测试 (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # go.mod 声明 1.25，团队约定 CI 用 1.27，双版本防止漂移
+        go-version: ['1.25', '1.27']
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装 Go ${{ matrix.go-version }}
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache-dependency-path: backend/go.sum
+
+      - name: go vet
+        run: go vet ./...
+
+      # -short 跳过需要真实 ES 的集成用例（无 ES 时本就优雅跳过）
+      - name: 单元测试（-race -short）
+        run: go test -race -short ./...
+
+      - name: 覆盖率
+        run: |
+          go test -short -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1 | tee coverage-summary.txt
+
+      - name: 写入 Job Summary
+        if: always()
+        run: |
+          {
+            echo "### Go ${{ matrix.go-version }} 覆盖率"
+            '```'
+            cat coverage-summary.txt
+            '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传覆盖率产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-go${{ matrix.go-version }}
+          path: backend/coverage.out
+          include-hidden-files: true
+
+  lint:
+    name: 代码检查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v6
+
+      - name: 安装 Go（以 go.mod 为准）
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: gofmt 检查
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未格式化，请运行 make fmt："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          working-directory: backend

@@ -1,0 +1,21 @@
+/*
+ * 总览面板共用空态骨架（.overview-empty）。
+ * 由 DistributionPanel / JobTypeCards / OverviewPanelHost 共用；
+ * 非 scoped：类名以 overview- 前缀限定，避免污染全局。
+ */
+.overview-empty {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border-color-light, #dcdfe6);
+  border-radius: var(--border-radius, 4px);
+  background: var(--bg-color-page, #f5f7fa);
+}
+
+.overview-empty-label {
+  color: var(--text-color-secondary, #909399);
+  font-size: var(--font-size-sm, 12px);
+}

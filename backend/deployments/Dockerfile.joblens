@@ -1,0 +1,32 @@
+# JobLensSpectra 单体（TAP 数据面 + 前端面 + Agent 面）镜像。
+# 与 deployments/Dockerfile（cmd/server）同构：golang:1.27-alpine 构建 + almalinux:9 运行。
+# 构建（上下文为 backend/）：
+#   docker build -f deployments/Dockerfile.joblens -t joblens-spectra:dev-go .
+FROM golang:1.27-alpine AS builder
+
+WORKDIR /app
+ENV GOPROXY="https://goproxy.cn,direct"
+ENV GOSUMDB="sum.golang.google.cn"
+RUN apk add --no-cache git
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o joblens ./cmd/joblens
+
+# 运行阶段：alma9（python3 供 /scripts 下 restd 触发脚本；ca-certificates 供 ES/管理 API 的 HTTPS）
+FROM almalinux:9.8
+
+WORKDIR /app
+
+RUN dnf -y install python3 ca-certificates && dnf clean all
+
+COPY --from=builder /app/joblens .
+COPY deployments/cluster_mappings.example.yaml /app/cluster_mappings.example.yaml
+
+# 单体只读环境变量 TAP_PORT（默认 8080）；可视化栈后端契约要求 8000 时显式覆盖。
+EXPOSE 8080
+
+CMD ["./joblens"]

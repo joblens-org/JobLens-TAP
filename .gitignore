@@ -11,6 +11,14 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
+# 前端构建产物与依赖
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/.vite/
+node_modules/
+dist/
+
 # IDE
 .vscode/
 .idea/
@@ -29,5 +37,20 @@ Thumbs.db
 .opencode/*
 .omo/
 
+# SDD 执行工作区（scratch）
+.superpowers/
+
 # 本地测试报告/压测产物（不提交）
 reports/
+# pytest
+.pytest_cache/
+
+# 浏览器调试产物与本地截图（不提交）
+.playwright-mcp/
+resource-raw-lines.png
+
+# 单体二进制构建产物（go build ./cmd/joblens 默认输出到当前目录）
+backend/joblens
+
+# Playwright 运行产物（全局 config 的 json 报告）
+frontend/e2e-report.json

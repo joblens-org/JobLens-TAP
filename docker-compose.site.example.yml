@@ -1,0 +1,11 @@
+services:
+  joblens-backend:
+    volumes:
+      - joblens-data:/data
+      - /cvmfs:/cvmfs:ro
+      - /home:/home
+    environment:
+      CLUSTER_MAPPINGS_FILE: /app/cluster_mappings.example.yaml
+
+volumes:
+  joblens-data:

@@ -1,0 +1,2 @@
+{"type":"meta","data":{"protocol_version":2,"from":"2026-01-01T00:00:00Z","to":"2026-01-01T01:00:00Z","histogram_mode":"cumulative","identity_schema":["collector","cluster","host"],"query_from":"2026-01-01T00:00:00Z"}}
+{"type":"done","data":{"complete":true,"truncated":false,"stop_reason":"exhausted","returned":0,"failed_clusters":[],"resolution":{"method":"time_bucket_minmax","max_points":null,"outputs":["job_cpu","job_mem"],"representation":"raw","bucket_width_ms":null,"target_points":null},"covered_until":"2026-01-01T01:00:00Z"}}

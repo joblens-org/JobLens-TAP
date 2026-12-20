@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "cluster": "cm01.ihep.ac.cn, schedd04.ihep.ac.cn:scheduler@schedd10.ihep.ac.cn",
+  "job": "73992885.0",
+  "time_range": {
+    "from": "2026-09-17T10:00:00+08:00",
+    "to": "2026-09-17T11:00:00+08:00"
+  },
+  "cases": [
+    {
+      "name": "cpu-raw-1h",
+      "charts": [
+        {
+          "chart_id": "job_cpu",
+          "branch_id": "job_cpu",
+          "collector": "cpumem",
+          "fields": [
+            "data.summary.cpuPercent"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "name": "io-bucket-1h",
+      "charts": [
+        {
+          "chart_id": "job_io",
+          "branch_id": "job_io",
+          "collector": "new_io_usage",
+          "fields": [
+            "data.job_total.rchar",
+            "data.job_total.wchar",
+            "data.job_total.syscr",
+            "data.job_total.syscw",
+            "data.job_total.rchar_speed",
+            "data.job_total.wchar_speed",
+            "data.files.path",
+            "data.files.mount_point",
+            "data.files.fs_type",
+            "data.files.pos",
+            "data.files.total.rchar",
+            "data.files.total.wchar",
+            "data.files.total.syscr",
+            "data.files.total.syscw",
+            "data.files.total.rchar_speed",
+            "data.files.total.wchar_speed",
+            "data.files.processes.pid",
+            "data.files.processes.rchar",
+            "data.files.processes.wchar",
+            "data.files.processes.rchar_speed",
+            "data.files.processes.wchar_speed",
+            "data.processes.pid",
+            "data.processes.source",
+            "data.processes.alive",
+            "data.processes.rchar",
+            "data.processes.wchar",
+            "data.processes.rchar_speed",
+            "data.processes.wchar_speed"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "name": "two-charts-1h",
+      "charts": [
+        {
+          "chart_id": "job_cpu",
+          "branch_id": "job_cpu",
+          "collector": "cpumem",
+          "fields": [
+            "data.summary.cpuPercent"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00"
+        },
+        {
+          "chart_id": "job_io",
+          "branch_id": "job_io",
+          "collector": "new_io_usage",
+          "fields": [
+            "data.job_total.rchar",
+            "data.job_total.wchar",
+            "data.job_total.syscr",
+            "data.job_total.syscw",
+            "data.job_total.rchar_speed",
+            "data.job_total.wchar_speed",
+            "data.files.path",
+            "data.files.mount_point",
+            "data.files.fs_type",
+            "data.files.pos",
+            "data.files.total.rchar",
+            "data.files.total.wchar",
+            "data.files.total.syscr",
+            "data.files.total.syscw",
+            "data.files.total.rchar_speed",
+            "data.files.total.wchar_speed",
+            "data.files.processes.pid",
+            "data.files.processes.rchar",
+            "data.files.processes.wchar",
+            "data.files.processes.rchar_speed",
+            "data.files.processes.wchar_speed",
+            "data.processes.pid",
+            "data.processes.source",
+            "data.processes.alive",
+            "data.processes.rchar",
+            "data.processes.wchar",
+            "data.processes.rchar_speed",
+            "data.processes.wchar_speed"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00"
+        }
+      ]
+    }
+  ]
+}

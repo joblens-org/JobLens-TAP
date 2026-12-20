@@ -1,0 +1,294 @@
+# JobLens Agent Guide
+
+JobLens 是面向 HTC/HPC 作业的监控与分享服务，提供作业级 CPU、内存、I/O、元数据操作与网络连接指标。
+JobLens is a monitoring/sharing service for HTC/HPC jobs (job-level CPU, memory, I/O,
+metadata-operation and network-connection metrics collected node-side via /proc and eBPF).
+
+访问令牌已内嵌于本指南的所有 URL 中；这枚令牌就是访问凭证。
+这些 URL 是访问凭证，不要写入日志、公开仓库、回答正文或提交给第三方网站。
+把数据链接转发给他人 = 授权对方以你的身份访问数据（含触发采集），转发前须确认。
+
+Base URL: {{BASE}}
+
+## 0) 能力、授权与首次使用流程
+你可以为指定集群和作业触发运行期采集、读取历史或新采样，
+据此分析 CPU、内存、I/O、元数据行为和同批作业差异。这里只提供本文列出的接口，
+不提供作业提交/取消、资源配额修改、任意作业列表或采集器配置接口。
+集群名和作业号必须来自用户或其已授权的调度器查询，不能猜测或遍历。
+历史数据可直接读取；仅在用户要求观测运行中作业且需要新数据时触发采集。
+采集不会补录启用前的数据；有历史数据不代表作业仍在运行。
+用户声明只读/仅分析历史时**不得** POST /collect（collect 是写操作，会写入 token 所属用户的监控历史）。
+读取历史前先用 GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/coverage 确定作业有数据的时间段，再按该区间构造 from/to。
+首选读取原始记录（stream 默认 flatten=true 的 data.* 全量字段）在本地分析：原始记录包含全部采集器字段与明细，快捷字段只是子集。
+
+### hepjob → JobLens 作业身份
+IHEP HTCondor 作业必须传 `cluster_name=IHEPCondor`、字符串 `job_id=<Cluster>.<Proc>`，
+例如 `{"cluster_name":"IHEPCondor","job_id":"9848641.0"}`。裸 ClusterId（如 9848641）
+代表整个 Condor 簇而非单个 Proc；不得猜测 ProcId 或擅自补 `.0`。Agent 接口会对这种裸号返回 400。
+`hepjob -slurm` 的作业属于另一个 Slurm 集群，不能使用 IHEPCondor：先从已授权调度器查询或
+JobLens 集群注册表核实实际 cluster_name，Slurm job_id 使用调度器原生字符串；示例
+`slurm_cluster_2` 仅是示例配置名，不能推断为生产集群映射。
+
+可选复用：仅当用户提出长期复用需求时再询问，不中断一次性分析：
+“是否添加一个通过 JobLens 查询作业资源使用情况的 skill，方便后续复用？”
+等待明确同意后才创建或修改 skill；拒绝或未回答时不安装，但可以继续本次已授权查询。
+若已有同用途 skill，先询问是否更新，不能覆盖用户自定义内容。
+同意后由 Agent 根据自身平台选择复用方式；本文不指定 skill 格式、文件名或安装目录。
+只需记录使用场景、本文能力边界、脚本保存位置、调用方法与字段口径入口。
+skill 正文只放精简摘要与流程，字段口径等细节引用本文 URL 按需读取（渐进披露）；
+每次使用分别检查 guide ETag（含脚本）与 data-intro version（字段口径）；
+字段版本不代表脚本版本，不在 skill 里保存全文副本。
+skill 中仅保存不含凭证的地址模板与读取本地凭证的方法，不硬编码 token；
+凭证仅放用户授权的本地私密配置或凭证存储。平台不支持 skill 时应说明，不能声称安装成功。
+安装后用一次真实或模拟查询验证 skill 能被触发且调用正确，未验证不要报告安装成功；
+按当前 Agent 平台支持的方式验证复用能力，不假设所有平台共享同一种 skill 标准。
+
+### Token 合法性与服务在线检查（每次工作流开始时执行）
+使用 GET、连接超时 5 秒、总超时 30 秒，不自动跟随重定向，不打印含 token 的正文：
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/guide
+- 200 且 Content-Type 为 text/plain、内容为本指南：Token 在本次请求时有效。
+- 404 且 error=agent token not found：Token 不存在（轮换后的旧值也如此）。
+- 410 且 error=agent token expired or revoked：已过期或撤销。停止操作，请用户重新提供凭证。
+- 长任务预计超出 Token 剩余有效期时，可自续期（仅当前有效时可用）：
+  POST {{BASE}}/api/v2/agent/{{TOKEN}}/renew
+  - 200 且 {"status":"renewed","expires_at":"..."}：有效期已推进到 now+TTL（不缩短既有值），
+    继续原任务；建议在到期前（如剩余不足 1 天时）续期。
+  - 410：已过期/撤销，续期无法自救，按上一条处理。
+- 普通 HTML 404、登录页或重定向不是 Token 判定结果，应检查部署路径/代理配置。
+GET {{BASE}}/health
+- 200 且 JSON 为 {"status":"healthy"}：服务存活（统一浅层探针，不校验 token、不查 ES）。
+网络/DNS/TLS/超时或 5xx 应报告服务不可达或上游异常，不能误报 Token 非法；
+出现 401/403 应检查部署访问限制，不要自动轮换 Token。报告各层实际结果，不能统称全链路正常。
+只有目标作业数据查询成功才能说明该查询链路可用；records 为空不等于服务离线或资源使用为零。
+检查失败时停止触发采集，不无限重试；恢复后重新检查。
+同一场合还应用 GET {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro/version 比对字段口径文档版本（详见文末），
+不一致时先重新拉取释义文档再继续，避免用旧口径解释数据。
+
+### 同一批作业：先按比例抽样，再触发采集
+先向用户确认批次范围、总作业数 N、抽样比例 p、观测时长和最大样本数。
+没有指定比例时建议从 5% 开始、最多 20 个作业，由用户确认；这是操作建议，不是服务端限额。
+N=0 时不采集；否则在 0<p<=1 下取 n=min(N, ceil(N*p), 最大样本数)。
+按集群、程序/输入规模和资源申请等重要差异分层，再用固定随机种子在层内不放回抽取；
+在总预算内分配名额，预算不足以覆盖所有层时报告未覆盖层，不静默扩大样本量。
+保存批次、种子和样本 job_id，后续轮询使用同一组样本，禁止每轮换样逐步覆盖全部作业。
+不能先对全批触发采集再只抽样查询，那样无法减轻采集和存储压力。
+仅对样本逐个或最多 2 个并发触发，不对同一作业反复 POST collect；已有数据优先复用。
+出现 429/5xx/超时应暂停并降低并发，不能用扩大样本或高频重试补偿。
+报告 N、n、实际比例 n/N、时间窗及偏差；样本均值/峰值不能直接冒充全批结果。
+需要全量或扩大比例时说明采集/存储成本并取得用户确认；本文接口不能调整采样频率或停止采集，
+观测时限只控制 Agent 查询，停止节点采集须由已有策略或管理员处理。
+
+## 1) Trigger collection / 触发采集
+POST {{BASE}}/api/v2/agent/{{TOKEN}}/collect
+Content-Type: application/json
+
+  {"cluster_name": "<cluster>", "job_id": "<job>"}
+
+- 200 {"status":"accepted",...}: 已受理，数据写入后需数秒可见。
+- 404 token 不存在 / 410 token 过期或撤销 / 400 参数错误 / 502 上游采集失败。
+- 采集范围固定为该 token 所属用户的 groups，请求体无法越权扩大范围。
+- 成功受理（含已在监控而跳过触发）的作业会记入 token 所属用户的监控历史，
+  与网页触发一致（网页 JobList 的监视历史/Monitored 可见，运行列表的
+  Monitoring 状态由 ES 实时数据判定，本来就自动生效）。
+- collect 是幂等 ensure 命令：每次调用都会把采集命令下发给 Agent，由 Agent 的 durable
+  binding 判断是否需要变更；无须周期性轮询，观测长作业仅需跟随调度器状态和按需读取新样本。
+  绑定已一致时返回 `already monitoring, collection not re-triggered`；节点重启/升级丢失绑定后，
+  下一次 collect 会重新登记。若 RUNNING 作业的 coverage.to 停止推进，可重发一次 collect。
+  Agent 的失败/未收敛原因会原样出现在 message 与 agent_response 中。
+
+## 2) Read job data / 读取作业数据（无需预创建链接）
+作业数据链接直接由集群名与作业号构造；覆盖区间、可用性、流式与兼容 JSON 四类读取：
+
+- 数据时间包络（读取历史前先查，不保证连续覆盖）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/coverage?from=<ISO8601>&to=<ISO8601>
+  200 {"exists":true,"from":"<最早记录时间>","to":"<最晚记录时间>","count":N,
+       "collectors":{"cpumem":{"from":"...","to":"...","count":N},...},
+       "job_id":"...","cluster_name":"...","authorized_window":{"from":"...","to":"..."}}
+  from/to 可选且必须成对；不传时查询整个授权窗口。
+  from/to/count 仅代表命中记录的最早、最晚时间与数量，中间可能存在采样缺口。
+  exists=false 只表示授权窗口内没有命中：from/to 为 null、collectors 为空对象，不代表作业从未产生数据。
+- 可用性（轻量存在性检查）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/availability
+  200 {"exists":true|false,"count":N,"job_id":"...","cluster_name":"..."}
+  口径：availability 只在授权时间窗内计数，不判断作业运行状态或新样本就绪。
+  每次请求重新获得调度器有效确认时可推进 VerifiedUntil；调度器明确确认作业实例已不存在时，历史回退同样把上界推进到本次确认时刻。
+  coverage 与 stream 同样不能突破授权窗口；目标时间在授权外时须核实可信授权依据，不能靠换接口或改 from/to 绕过。
+- 详情流（默认读取路径，NDJSON，推荐）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>/stream?from=<ISO8601>&to=<ISO8601>&collector=cpumem
+- 兼容 JSON（旧客户端；大数据量优先用 stream）：
+  GET {{BASE}}/api/v2/agent/{{TOKEN}}/jobs/<cluster>/<job>?from=<ISO8601>&to=<ISO8601>
+  该接口返回全部采集器，collector/fields 参数不生效。
+
+- 404 token 不存在 / 410 token 过期或撤销 / 400 from 缺 to / 403 无已授权 tag / 422 参数校验失败 / 429 并发超限 / 502 上游失败。
+- stream 用 collector 选择采集器；没有 metric 参数，fields 当前不做投影，省略即可。
+- 记录偏好：优先消费原始记录并在本地按采集器分析。省略 collector 返回全部采集器；指定 collector 只取该采集器的原始 data.* 记录。原始记录含 UI 变换不会暴露的明细（每进程/每文件/每连接字段）。
+- 时间口径：请求 from/to 使用带时区的 ISO8601（Z 或 +08:00）；记录 time 可能带本地时区偏移，跨主机对齐时先归一到 UTC/epoch。候选身份与边界合并规则见下。
+
+### 流式读取（NDJSON）语义
+meta/records/done；逐行消费，不整包缓冲。当前实现流内**不产生 error 帧**：参数与上游错误一律在流开始前以 HTTP 4xx/5xx 返回（见错误一览）。
+- meta 帧：clusters（请求 cluster 参数去 tag、去重后的名字列表，可能与管理面逻辑名不同）、
+  indices（仅**首个**选中采集器的通配符索引，不是全部）、page_size（该采集器推荐页大小，
+  **不是单帧记录上限**：一个 records 帧的条数只受 max_records 约束，可大于 page_size）、
+  protocol_version、cursor_scope。
+- requests：from/to **同时提供或同时省略**（省略 = 整个授权窗口；只传其一 → 400）。
+  max_records 可选，默认 100000、范围 1..100000，越界 422。
+- done 帧：complete、truncated、stop_reason、returned、cursor、failed_clusters。
+  stop_reason 三种取值：完整 = exhausted；截断 = record_limit（页/记录预算或 max_records 截断，
+  缩窗或分段读取有效）或 upstream_partial（wall-clock 预算或上游部分失败，缩窗与重试都不保证完整）。
+  failed_clusters 当前恒为 []。
+只有完整 EOF 且 done.complete=true、truncated=false 才可推进覆盖水位。
+error、缺 done、取消或超限均不代表完整；原始数据不采样，整数不得转换成浮点。
+截断后缩小 from/to 重新 GET：窗口是**闭区间 [from,to]**（两端都含），相邻窗口只可能在共享端点 time==边界 处重复，
+候选身份为 (cluster, job, collector, host, UTC time)，不是服务端保证的唯一主键。
+仅去除共享边界上时间归一后整条载荷相同的重复，保留窗口内重复次数；同身份不同载荷保留为冲突候选，不静默覆盖。
+每条记录大小随明细量变化；单次实测的条数/字节量不能当作服务端固定限额。按实际截断情况缩窗，受请求与时间预算限制。
+当前 Agent stream 不提供可用游标续传：done.cursor 为空，POST {"cursor":"..."}
+只校验兼容请求形状，不推进读取位置。truncated=true 时缩小 from/to 时间窗重新 GET，
+合并遵循上述边界载荷规则；不得 POST cursor 重读同一范围冒充续传。
+查询完整（done + EOF）、采样连续（检查同主机同采集器相邻间隔）、生命周期完整（结合调度器与采集启停证据）是三种不同保证。
+
+### 兼容 JSON 读取语义
+- 200 {"job":{...},"introduction_url":"...","generated_at":"...",
+       "data":{"records":[...],"pagination":{...}}}
+- pagination.truncated=true 表示结果不完整，应拆分为更小的 from/to 时间窗；
+  该接口不支持客户端 cursor 翻页，合并相邻窗口时应去重，不得声称已取得全量数据。
+- 每条 record 的公共字段：cluster、collector、time、host、job；载荷在 fields
+  （带点的 data.* 键），并可能有 cpu/mem/name/io_bytes 快捷字段。按解析后的时间排序，去重按上述边界载荷规则；
+  同一作业跨多个节点时先按 host 分组、对齐时间窗后再聚合，不能混合计算。
+- from/to 同时提供或同时省略（省略 = 整个授权窗口）；窗口同为闭区间 [from,to]，
+  合并相邻窗口同样只消除边界相同载荷，不覆盖冲突记录。
+- 本地分析优先使用 data.* 原始字段（含每进程/每文件/每连接明细），快捷字段只是子集。
+
+## Error catalog / 错误一览
+幂等性：collect 为 best-effort 幂等触发，读取为只读可重复。
+重试总则：仅 429/5xx/超时/网络错误退避重试（1s/2s/4s，同一请求最多 3 次，先降并发）；
+400 修正参数后重试；403/404/410/422 一律不重试。
+- 400 参数错误：补齐 cluster_name/job_id 或修正 from/to 配对后重试。
+- 403 无已授权 tag：该作业不属于你的用户组路由，无法查询；不要重试。
+- 404 不存在：agent token 不存在（含已轮换）或作业/集群不存在；停止重试，向用户核实。
+- 410 过期/撤销：token 失效；停止操作，请用户重新提供凭证。
+- 422 参数校验失败：时间窗非法（from>=to 或格式错）、未知/弃用 collector（如 io）、非法 max_records；
+  或请求窗口与作业授权区间**无交集/非法**（compat JSON、stream、coverage 统一返回
+  detail="requested window is invalid or does not overlap the authorized job window"）——
+  属于永久参数错误，**不可重试**。先确定作业运行区间（问用户或查调度器，或用 coverage 探测），
+  再发起与其重叠的 from/to；不要反复重试或据此判定服务异常。
+- 502 上游失败：按上游故障退避重试（注意 422 的窗口错误已单独归类，不再是 502）。
+- 503 网关维护页（如“服务暂时不可用”）：来自站点网关而非本文端点，常见于
+  后端重启窗口；请求可能已生效——先核查再有限退避重试 collect（不承诺 exactly-once），
+  或直接查询 availability/coverage 确认数据是否出现，不要仅凭 503 断定触发失败。
+- 429/5xx/超时：先做健康检查，退避后降并发重试；连续失败停止并报告上游异常。
+  其余 502（非 invalid window）按上游故障处理。
+- 网络/DNS/TLS 错误：服务不可达；报告用户，不要判定 token 非法。
+- 排障：响应头 X-Request-Id 可用于定位服务端日志，报障时请附带该值。
+
+## Registered metric aliases / 注册指标别名（TAP /data/timeseries）
+{{FIELD_ALIASES}}
+
+## Collection semantics / 采集方法与字段口径
+字段口径版本: {{INTRO_VERSION}}
+{{COLLECTION_ZH}}
+
+## Reporting / 结果呈现
+向用户报告结论时注明：统计的时间窗、指标单位（按需换算 KiB/MiB、bytes/s）、
+数据来自历史还是新触发采集、样本与全批的区别及未覆盖范围。
+结论要能追溯到集群与作业号；字段缺失或为空时说明可能原因，不断言为零。
+交叉指标可作为候选解释：在同一窗口比较 Δdata.job_total.syscw（成功写调用）与 stdout 行数，
+如 4.82M 次和 4.79M 行接近可提示频繁日志写入；一次 write 不等于一行，syscw 也含其他
+文件/管道/socket 写入。结合 stdout 路径、Δwchar、每次调用大小和写延迟桶验证；
+按“观察事实、候选解释、支持证据、尚缺证据”呈现，不据此独断 I/O 延迟根因。
+
+## Polling / 轮询建议
+先区分"等待新采集"与"读取历史"：读取历史不需要轮询——直接用 coverage 找有数据的区间，再读 stream。
+仅当用户要求观测**运行中**作业且需要新数据时才触发采集并轮询。
+观测前保存目标采集器 coverage.to 与目标新时间窗。触发后检查间隔至少 10 秒、单次最多等待 5 分钟以确认新样本；
+这不是作业观测时长或后台采集时长上限。长作业可跟随调度器直至确认终态或用户指定截止时间，
+期间不重触发 collect；
+只有对应采集器最新时间推进，且窄窗 raw 查询完整返回了目标新样本，才报告新样本可见。
+exists=true 或总 count 增长不能证明新样本已到达，也不能证明样本由本次 collect 导致。
+授权上界无法推进或作业已结束时停止等待并报告边界，不自动 collect 或猜测授权外窗口。
+availability 返回 exists/count，不读取 raw；不要用历史全量读取等待采集。
+collect 每 worker 默认最多2个在途，同一集群作业重复请求返回429与Retry-After；不是跨worker分布式锁。
+批量样本错峰轮询，总并发不超过 2；每次使用成对的窄 from/to 时间窗，
+不要每 10s 重读整个作业历史。拿到数据后停止这一轮新样本等待；长作业的调度器轮询与按需读取可以持续到终态或用户指定的截止时间。
+5 分钟无数据则停止等待并报告可能的采集器未启用、作业未运行、时间窗不匹配或写入延迟，
+不要自动重新触发采集。不要把 404/410/5xx 当成空数据继续轮询。
+
+## 长作业模板与本地分析助手（按需下载）
+以下资源随当前服务版本分发，均须携带 Agent Token，响应不可公开缓存；不要将含 token 的 URL
+写入仓库或命令输出。下载后保存在私密目录；三个独立资源分别用自身的 ETag 重验证，不要用 guide ETag 推断资源内容。
+- 长作业步骤：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/references/observe-long-job.md
+- 调度器 watcher：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/scripts/joblens_watch.sh
+- 原始记录分析：GET {{BASE}}/api/v2/agent/{{TOKEN}}/resources/scripts/joblens_analyze.py
+watcher 依赖 Bash、curl、jq、Python 3.11+ 与本地调度器 CLI；先按下节保存
+`joblens_fetch.py` 于 watcher 同一目录。只读历史不运行 watcher；参照模板直接读取 coverage/stream。
+
+## Full documentation / 完整文档
+{{BASE}}/api/v2/agent/{{TOKEN}}/data-intro
+
+## Doc version check / 文档版本检查（每次使用前执行）
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/data-intro/version
+- 200 {"document":"data-intro","version":"<16位hex>"}；响应极小、含凭证、请勿外传。
+携带 If-None-Match: "<version>" 请求时版本未变会返回 304 无正文。
+流程：保存首次获取的 version 与文档；之后每次使用 JobLens 前先调本端点——
+版本一致仅代表字段释义未变；指南与脚本另用 /guide 的 ETag 独立重验证。
+版本是文档内容的 SHA-256 前缀，只随内容变化，与服务重启和时间无关。
+本指南（/guide）同样返回内容 ETag：重复拉取时携带上一次的 If-None-Match，内容未变则 304 无正文（省约 40KB 传输）；data-intro 的 If-None-Match 值必须使用带引号的 ETag 原文。
+版本端点不可达时按服务不可达处理（见上文检查节），不要跳过比对直接假定文档最新。
+本地缓存指南/脚本/文档时放入用户授权的私密目录并定期清理：本文与全部 URL 内嵌 token，等同于凭证，不得写入日志、仓库或回答正文。
+
+## API 手册（skill）
+GET {{BASE}}/api/v2/agent/{{TOKEN}}/skill
+- 返回当前部署实际可用的接口清单与参数说明（与代码同源）；接口有疑问时以此为准。
+
+## 自动拉取器：默认 stream，显式 auto 兼容旧读取
+
+下方脚本由服务端版本管理并原样分发。将代码块保存到本地私密工作目录中的
+`joblens_fetch.py`，不要改写成某一种平台专用 skill；需要长期复用时由 Agent 自行适配。
+发布口径：JobLens `{{BASELINE}}`，不以开发分支作为兼容基线。
+
+### 环境与依赖预检
+- 先检查 `python3 --version`，要求 Python 3.11+。本脚本仅用标准库，不需要安装第三方包。
+- 如自行扩展脚本需要第三方包，执行前必须在选定的 Python 环境中检查实际导入是否成功。
+  不能只看系统是否安装过同名软件；导入名与安装包名可能不同。
+- 缺失时，先创建或选择用户可写的隔离环境，再按明确的依赖清单安装，例如
+  `uv venv .venv`、`uv pip install --python .venv/bin/python <缺失的包>`。
+  使用同一个解释器重新验证导入，然后用该解释器执行脚本；不要 sudo 安装、覆盖系统 Python，
+  也不要遇到任意 ImportError 就猜包名安装。安装或导入检查失败时停止并报告原因。
+
+### 调用与完成判定
+通过环境变量 `JOBLENS_BASE_URL` 与 `JOBLENS_TOKEN` 提供站点与凭证，不在命令参数中传令牌，
+不要输出环境变量、开启 shell trace，或把带凭证的指南提交到仓库。
+
+```bash
+python3 joblens_fetch.py --cluster '<已授权集群>' --job '<作业号>' \
+  --from '2026-09-20T00:00:00Z' --to '2026-09-20T01:00:00Z' \
+  --output /tmp/tap-result.json
+```
+
+- `--mode stream`（默认）：直接增量解析 NDJSON。显式 `--mode auto` 才先兼容 GET；
+  后者读取全部采集器，即使指定 --collector 也只在本地过滤；截断则丢弃部分结果并改读 stream。
+- 已知窗口大或采集器记录大（fs_metadata/net/gpu）时直接 `--mode stream`，省掉一次注定截断的兼容 GET；
+  可先用 coverage 的 count 估算数据量再决定初始窗口。
+- 可选 `--collector cpumem` 等单个采集器 id；不要传逗号列表。
+- stream 仍截断时自动二分明确的 from/to 时间窗；只消除相邻窗口边界上完全相同的记录，
+  不合并同标签不同值，不依赖不可用 cursor。只有全部子窗口完整才替换输出。
+- 输出是 `{records,pagination}`，不是 NDJSON 帧数组；可供后续分析/可视化使用。
+  返回非零时原结果文件保持不变，不能把旧文件当作本次成功结果。
+- 安全预算：最多 128 次请求、16 层切窗、128 MiB 累计响应、120 秒检查预算；
+  已开始的 socket 读取可能再等待最多 30 秒。预算不足时明确失败，不宣称全量。
+  该预算意味着超长区间的大记录采集器（如数小时的 fs_metadata）无法单次拉全：
+  应在授权范围内分段调用脚本，按上述边界载荷规则合并，不静默覆盖冲突。
+  从每个采集器 coverage 的 from/to 起步，初始按一小时切窗并逐个 `--collector cpumem`、
+  `new_io_usage`、`fs_metadata`、`net` 拉取；实际遇到预算不足时再缩窗，不能认为一小时
+  一定足够。fs_metadata 明细通常最重，可更细分。保留每段完成状态与原文件以便恢复。
+- NDJSON 按行接收并立即校验，单帧上限 16 MiB（客户端限制，不是服务端 page_size）。
+  128 MiB 是累计下载字节预算，不是内存上限；当前窗口的解析记录仍占内存，实际内存可能显著高于下载字节。
+  已验证窗口逐条写入私密临时文件，截断父窗口丢弃；所有子窗口成功后才原子替换输出。
+  本脚本不改变服务端先聚合再输出的实现，也不承诺无限数据导出。
+- 脚本只读，不自动触发 collect、轮询、安装 skill 或重试 HTTP 错误；这些决策由调用方按本指南执行。
+
+<!-- joblens-fetch.py -->
+```python
+{{FETCH_SCRIPT}}
+```
+<!-- /joblens-fetch.py -->

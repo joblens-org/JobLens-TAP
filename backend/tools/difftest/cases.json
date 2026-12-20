@@ -1,0 +1,1165 @@
+[
+  {
+    "name": "frontend-job-monitor-data",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17 00:00:00",
+      "end_time": "2026-09-18 00:00:00"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-job-is-monitoring",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_is_monitoring",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-query-job",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_job",
+    "query": {
+      "cluster_name": "{cluster}",
+      "page": "1",
+      "limit": "20"
+    },
+    "expect": "json"
+  },
+  {
+    "name": "frontend-health",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/health",
+    "expect": "json",
+    "extra_whitelist": [
+      "time"
+    ]
+  },
+  {
+    "name": "agent-share-availability",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}/availability",
+    "expect": "json"
+  },
+  {
+    "name": "agent-share-relay",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}",
+    "expect": "json",
+    "extra_whitelist": [
+      "generated_at"
+    ]
+  },
+  {
+    "name": "agent-share-stream",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/share/{token}/stream",
+    "expect": "ndjson"
+  },
+  {
+    "name": "tap-health",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/health",
+    "expect": "json",
+    "extra_whitelist": [
+      "time"
+    ]
+  },
+  {
+    "name": "tap-schema",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/schema",
+    "query": {
+      "cluster": "{cluster}"
+    },
+    "expect": "json",
+    "sort_arrays": [
+      "data.collectors",
+      "data.common_aliases"
+    ]
+  },
+  {
+    "name": "tap-data-raw",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/raw",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "from": "2026-09-17T20:00:00+08:00",
+      "fields": "cpu,mem,host",
+      "to": "2026-09-17T21:00:00+08:00"
+    },
+    "expect": "json",
+    "extra_whitelist": [
+      "query_time_ms"
+    ],
+    "sort_arrays": [
+      "data.indices_resolved",
+      "meta.indices_hit",
+      "data.indices_hit"
+    ]
+  },
+  {
+    "name": "tap-data-timeseries",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/timeseries",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "metric": "cpu",
+      "interval": "1m",
+      "from": "2026-09-17T20:00:00+08:00",
+      "to": "2026-09-17T21:00:00+08:00"
+    },
+    "expect": "json",
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
+  },
+  {
+    "name": "tap-data-raw-stream",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/raw/stream",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "from": "2026-09-17T20:00:00+08:00",
+      "page_size": "10",
+      "to": "2026-09-17T21:00:00+08:00"
+    },
+    "expect": "ndjson",
+    "extra_whitelist": [
+      "query_time_ms",
+      "bytes"
+    ],
+    "sort_arrays": [
+      "data.indices"
+    ]
+  },
+  {
+    "name": "tap-data-timeseries-stream",
+    "face": "thirdparty",
+    "method": "GET",
+    "path": "/data/timeseries/stream",
+    "query": {
+      "cluster": "{cluster}",
+      "job": "{job}",
+      "metric": "cpu",
+      "interval": "1m",
+      "from": "2026-09-17T20:00:00+08:00",
+      "to": "2026-09-17T21:00:00+08:00"
+    },
+    "expect": "ndjson",
+    "extra_whitelist": [
+      "query_time_ms"
+    ]
+  },
+  {
+    "name": "detail-stream-cpu-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "cpu_1h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-cpu-mem-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "cpu_1h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "mem_1h",
+          "outputs": {
+            "job_mem": "resources"
+          },
+          "metrics": [
+            "job_mem"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-io-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "io_1h",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-io-latency-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "io_lat_1h",
+          "outputs": {
+            "job_io_latency": "fileio"
+          },
+          "metrics": [
+            "job_io_latency"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-fsmeta-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "fsmeta_1h",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-net-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "net_1h",
+          "outputs": {
+            "job_net": "network"
+          },
+          "metrics": [
+            "job_net"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-gpu-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "gpu_1h",
+          "outputs": {
+            "job_gpu": "gpu"
+          },
+          "metrics": [
+            "job_gpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-all-collectors-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "all_cpu",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "all_mem",
+          "outputs": {
+            "job_mem": "resources"
+          },
+          "metrics": [
+            "job_mem"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "all_net",
+          "outputs": {
+            "job_net": "network"
+          },
+          "metrics": [
+            "job_net"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "all_io",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "all_fsmeta",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "all_gpu",
+          "outputs": {
+            "job_gpu": "gpu"
+          },
+          "metrics": [
+            "job_gpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-20-charts-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "c00_job_cpu",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c01_job_mem",
+          "outputs": {
+            "job_mem": "resources"
+          },
+          "metrics": [
+            "job_mem"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c02_job_net",
+          "outputs": {
+            "job_net": "network"
+          },
+          "metrics": [
+            "job_net"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c03_job_io",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c04_job_io_latency",
+          "outputs": {
+            "job_io_latency": "fileio"
+          },
+          "metrics": [
+            "job_io_latency"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c05_job_fsmeta",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c06_job_gpu",
+          "outputs": {
+            "job_gpu": "gpu"
+          },
+          "metrics": [
+            "job_gpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c07_job_cpu",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c08_job_mem",
+          "outputs": {
+            "job_mem": "resources"
+          },
+          "metrics": [
+            "job_mem"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c09_job_net",
+          "outputs": {
+            "job_net": "network"
+          },
+          "metrics": [
+            "job_net"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c10_job_io",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c11_job_io_latency",
+          "outputs": {
+            "job_io_latency": "fileio"
+          },
+          "metrics": [
+            "job_io_latency"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c12_job_fsmeta",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c13_job_gpu",
+          "outputs": {
+            "job_gpu": "gpu"
+          },
+          "metrics": [
+            "job_gpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c14_job_cpu",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c15_job_mem",
+          "outputs": {
+            "job_mem": "resources"
+          },
+          "metrics": [
+            "job_mem"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c16_job_net",
+          "outputs": {
+            "job_net": "network"
+          },
+          "metrics": [
+            "job_net"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c17_job_io",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c18_job_io_latency",
+          "outputs": {
+            "job_io_latency": "fileio"
+          },
+          "metrics": [
+            "job_io_latency"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        },
+        {
+          "chart_id": "c19_job_fsmeta",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-cpu-2h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T09:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "cpu_2h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T09:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-cpu-3h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T08:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "cpu_3h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T08:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-fsmeta-6h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T05:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "fsmeta_6h",
+          "outputs": {
+            "job_fsmeta": "fsmetadata"
+          },
+          "metrics": [
+            "job_fsmeta"
+          ],
+          "from": "2026-09-17T05:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-multi-tag-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster_tags}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "multitag_1h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-raw-mode-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "raw_1h",
+          "outputs": {
+            "job_io": "fileio"
+          },
+          "metrics": [
+            "job_io"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "raw"
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-bucket-explicit-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "charts": [
+        {
+          "chart_id": "bucket_1h",
+          "outputs": {
+            "job_cpu": "resources"
+          },
+          "metrics": [
+            "job_cpu"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "bucket",
+          "bucket_width_ms": 300000
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-since-lookback-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "max_points": 100,
+      "since": "2026-09-17T10:30:00+08:00",
+      "charts": [
+        {
+          "chart_id": "since_1h",
+          "outputs": {
+            "job_io_latency": "fileio"
+          },
+          "metrics": [
+            "job_io_latency"
+          ],
+          "from": "2026-09-17T10:00:00+08:00",
+          "to": "2026-09-17T11:00:00+08:00",
+          "mode": "auto",
+          "bucket_width_ms": 60000,
+          "target_points": 30
+        }
+      ]
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-legacy-outputs-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "outputs": [
+        "job_cpu",
+        "job_mem"
+      ],
+      "max_points": 100
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "detail-stream-legacy-sections-1h",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_monitor_data/stream",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}",
+      "start_time": "2026-09-17T10:00:00+08:00",
+      "end_time": "2026-09-17T11:00:00+08:00",
+      "sections": [
+        "resources",
+        "network"
+      ],
+      "outputs": [
+        "job_cpu",
+        "job_net"
+      ],
+      "max_points": 100
+    },
+    "expect": "ndjson"
+  },
+  {
+    "name": "frontend-query-clusters",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_clusters",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-user-groups",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/user_groups",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-query-services",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/query_services",
+    "expect": "json",
+    "extra_whitelist": [
+      "last_heartbeat",
+      "last_check"
+    ]
+  },
+  {
+    "name": "frontend-joblens-es-health",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/es_health",
+    "expect": "json",
+    "extra_whitelist": [
+      "build",
+      "commit",
+      "clusters"
+    ]
+  },
+  {
+    "name": "frontend-joblens-ready",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/ready",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-is-recorded",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/is_recorded",
+    "expect": "json",
+    "query": {
+      "job_id": "{job}",
+      "cluster_name": "{cluster}"
+    }
+  },
+  {
+    "name": "frontend-user-records",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/user_records",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-job-is-exist",
+    "face": "frontend",
+    "method": "POST",
+    "path": "/api/v2/joblens/job_is_exist",
+    "expect": "json",
+    "body": {
+      "jobId": "{job}",
+      "cluster_name": "{cluster}"
+    }
+  },
+  {
+    "name": "frontend-dashboards-list",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/dashboards",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-dashboard-get",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/dashboards/difftest-probe",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-collectors",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/api/v2/joblens/collectors",
+    "expect": "json"
+  },
+  {
+    "name": "agent-guide",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/agent/{token}/guide",
+    "expect": "json"
+  },
+  {
+    "name": "agent-data-intro",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/docs/data-intro",
+    "expect": "json"
+  },
+  {
+    "name": "agent-data-intro-version",
+    "face": "agent",
+    "method": "GET",
+    "path": "/api/v2/docs/data-intro/version",
+    "expect": "json"
+  },
+  {
+    "name": "frontend-auth-mode",
+    "face": "frontend",
+    "method": "GET",
+    "path": "/auth/mode",
+    "expect": "json"
+  }
+]

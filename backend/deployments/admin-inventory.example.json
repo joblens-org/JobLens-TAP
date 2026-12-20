@@ -1,0 +1,25 @@
+{
+  "updated_at": "2026-09-23T00:00:00Z",
+  "nodes": [
+    {
+      "hostname": "compute001.example.org",
+      "cpu_model": "AMD EPYC 9654",
+      "cpu_arch": "x86_64",
+      "physical_cores": 192,
+      "threads": 384,
+      "memory_bytes": 824633720832,
+      "gpus": []
+    },
+    {
+      "hostname": "gpu001.example.org",
+      "cpu_model": "Intel Xeon Gold 6430",
+      "cpu_arch": "x86_64",
+      "physical_cores": 64,
+      "threads": 128,
+      "memory_bytes": 549755813888,
+      "gpus": [
+        { "model": "NVIDIA A100", "count": 4, "memory_bytes": 85899345920 }
+      ]
+    }
+  ]
+}
