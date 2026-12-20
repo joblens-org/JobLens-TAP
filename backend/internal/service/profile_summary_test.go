@@ -53,6 +53,13 @@ func TestSummarizeCaptureOutcomes(t *testing.T) {
 	if got["status"] != "complete" || got["hits"] != uint64(17) || got["heartbeats"] != 1 {
 		t.Fatal(got)
 	}
+	if got["protocol_version"] != 1 {
+		t.Fatalf("protocol version: %#v", got["protocol_version"])
+	}
+	evidence, ok := got["evidence"].(map[string]any)
+	if !ok || evidence["clock_domain"] != "CLOCK_MONOTONIC" || evidence["termination"] != "deadline" || evidence["coverage_state"] != "observed" {
+		t.Fatalf("evidence: %#v", got["evidence"])
+	}
 	for _, tc := range []struct{ input, status, reason string }{
 		{strings.Replace(input, "deadline\"", "stopped\"", 1), "partial", "stopped"},
 		{strings.ReplaceAll(input, "\"hits\":\"12\"", "\"hits\":\"0\""), "complete", "deadline"},

@@ -312,9 +312,33 @@ func (m *captureMetrics) result(meta, end summaryReceipt) (map[string]any, error
 	if m.degraded {
 		issues = append(issues, "record_quality")
 	}
-	out := map[string]any{"preset": end.Preset, "records": m.records, "heartbeats": m.beats,
+	out := map[string]any{"protocol_version": 1, "preset": end.Preset, "records": m.records, "heartbeats": m.beats,
 		"released": true, "coverage_state": end.Coverage, "reason": end.Reason, "tail_complete": *end.Tail,
 		"kernel_quality_flags": flags}
+	// Keep the public result relative to the capture's monotonic clock.  The
+	// absolute node timestamps stay inside the relay receipt, while the Agent
+	// still gets enough evidence to distinguish a short/partial window from a
+	// measured zero and to align follow-up decisions with the same operation.
+	evidence := map[string]any{
+		"clock_domain": "CLOCK_MONOTONIC",
+		"coverage_state": end.Coverage,
+		"termination": end.Reason,
+		"tail_complete": *end.Tail,
+	}
+	if end.First != 0 && end.Armed >= end.First {
+		evidence["armed_duration_ns"] = end.Armed - end.First
+	}
+	if end.Deadline >= end.First && end.First != 0 {
+		evidence["requested_duration_ns"] = end.Deadline - end.First
+	}
+	if end.Stop >= end.Armed && end.Armed != 0 {
+		evidence["stop_duration_ns"] = end.Stop - end.Armed
+	}
+	if m.records > 0 && m.last >= m.first {
+		evidence["observed_duration_ns"] = m.last - m.first
+		evidence["observed_records"] = m.records
+	}
+	out["evidence"] = evidence
 	var zero string
 	switch end.Preset {
 	case "point-getrusage":

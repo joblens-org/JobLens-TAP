@@ -2,6 +2,8 @@ package vizapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
@@ -16,6 +18,8 @@ type captureArgs struct {
 	Preset      string `json:"preset" jsonschema:"从 list_profile_capabilities 选择一个预设"`
 	Duration    int    `json:"duration_ms" jsonschema:"100 到 60000 毫秒"`
 	Background  bool   `json:"background,omitempty"`
+	Predecessor string `json:"predecessor_operation_id,omitempty"`
+	Reason      string `json:"followup_reason,omitempty"`
 }
 type stopArgs struct {
 	AttachID    string `json:"attach_id"`
@@ -35,7 +39,9 @@ type profileRun struct {
 }
 
 func (a *profileAgent) captureProfile(ctx context.Context, g *profileAttachment, args captureArgs) (map[string]any, error) {
-	if !knownPreset(args.Preset) || !operationPattern.MatchString(args.OperationID) || args.Duration < 100 || args.Duration > 60000 {
+	if !knownPreset(args.Preset) || !operationPattern.MatchString(args.OperationID) ||
+		(args.Predecessor != "" && !operationPattern.MatchString(args.Predecessor)) ||
+		len(args.Reason) > 256 || args.Duration < 100 || args.Duration > 60000 {
 		return nil, errors.New("invalid_request")
 	}
 	g.mu.Lock()
@@ -50,7 +56,8 @@ func (a *profileAgent) captureProfile(ctx context.Context, g *profileAttachment,
 		go a.observe(g, run)
 	}
 	g.mu.Unlock()
-	if args.Preset != run.args.Preset || args.Duration != run.args.Duration {
+	if args.Preset != run.args.Preset || args.Duration != run.args.Duration ||
+		args.Predecessor != run.args.Predecessor || args.Reason != run.args.Reason {
 		return nil, errors.New("operation_conflict")
 	}
 	if args.Background {
@@ -108,7 +115,12 @@ func (a *profileAgent) observe(g *profileAttachment, run *profileRun) {
 		run.err = errors.New("insufficient_attachment_time")
 		return
 	}
-	resp, err := a.relay.OpenCapture(ctx, g.ref.Endpoint, a.triggerToken(g.cluster), g.ref, run.args.Preset, run.args.Duration)
+	// The operation key is stable for this attachment and operation.  Core can
+	// therefore replay an accepted start instead of creating a second probe if
+	// the HTTP response was lost between Trigger and Spectra.
+	digest := sha256.Sum256([]byte("joblens-profile:" + g.attachment + ":" + run.args.OperationID))
+	requestID := hex.EncodeToString(digest[:])
+	resp, err := a.relay.OpenCaptureWithRequestID(ctx, g.ref.Endpoint, a.triggerToken(g.cluster), g.ref, run.args.Preset, run.args.Duration, requestID)
 	if err != nil {
 		run.err = errors.New(asRelayError(err).Code)
 		return
@@ -125,6 +137,12 @@ func (a *profileAgent) observe(g *profileAttachment, run *profileRun) {
 		return
 	}
 	data["operation_id"] = run.args.OperationID
+	if run.args.Predecessor != "" || run.args.Reason != "" {
+		data["workflow"] = map[string]any{
+			"predecessor_operation_id": run.args.Predecessor,
+			"reason": run.args.Reason,
+		}
+	}
 	run.result = data
 }
 

@@ -24,10 +24,13 @@ func (h *profileStreamHandler) registerProfileAgent(rg *gin.RouterGroup) {
 	mcp.AddTool(s, &mcp.Tool{Name: "attach_job", Description: "核对当前 Condor 作业及执行尝试。先用完整原生号绑定，再将 attach_id 用于其他工具。"}, func(ctx context.Context, _ *mcp.CallToolRequest, input attachArgs) (*mcp.CallToolResult, any, error) {
 		who, ok := ctx.Value(profileIdentityKey{}).(profileIdentity)
 		if !ok {
-			return nil, nil, errors.New("unauthorized")
+			return profileToolFailure("unauthorized", ""), nil, nil
 		}
 		result, err := a.attach(ctx, who, input)
-		return nil, result, err
+		if err != nil {
+			return profileToolFailure(err.Error(), ""), nil, nil
+		}
+		return nil, result, nil
 	})
 	profileTool(s, a, "get_job_metrics", "读取已绑定作业在 ES 的 CPU、RSS 和 I/O 速率摘要。无数据或上游不可用不等于零。", a.metrics)
 	profileTool(s, a, "list_profile_capabilities", "查询节点实际启用的短时观测预设，不启动探针；配置可用不保证有命中。", a.capabilities)
@@ -63,17 +66,73 @@ func profileTool[T interface{ handle() string }](s *mcp.Server, a *profileAgent,
 		g := a.bindings[input.handle()]
 		a.mu.Unlock()
 		if !ok || g == nil || g.digest != who.digest || g.ctx.Err() != nil {
-			return nil, nil, errors.New("invalid_attachment")
+			return profileToolFailure("invalid_attachment", profileOperationID(input)), nil, nil
 		}
 		if _, err := a.resolve(ctx, g); err != nil {
-			return nil, nil, err
+			return profileToolFailure(err.Error(), profileOperationID(input)), nil, nil
 		}
 		result, err := call(ctx, g, input)
 		if g.ctx.Err() != nil {
-			return nil, nil, errors.New("attachment_expired")
+			return profileToolFailure("attachment_expired", profileOperationID(input)), nil, nil
 		}
-		return nil, result, err
+		if err != nil {
+			return profileToolFailure(err.Error(), profileOperationID(input)), nil, nil
+		}
+		return nil, result, nil
 	})
+}
+
+func profileOperationID(input any) string {
+	switch value := input.(type) {
+	case captureArgs:
+		return value.OperationID
+	case stopArgs:
+		return value.OperationID
+	default:
+		return ""
+	}
+}
+
+// profileToolFailure keeps business failures inside MCP's structured tool
+// result. Returning a Go error would turn them into a protocol error and lose
+// retryability and operation identity for the Agent.
+func profileToolFailure(code, operation string) *mcp.CallToolResult {
+	status, retryable := profileErrorClass(code)
+	return &mcp.CallToolResult{
+		IsError: true,
+		StructuredContent: map[string]any{
+			"protocol_version": 1,
+			"code": code,
+			"status": status,
+			"retryable": retryable,
+			"operation_id": operation,
+		},
+	}
+}
+
+func profileErrorClass(code string) (int, bool) {
+	switch code {
+	case "invalid_request", "invalid_window":
+		return 400, false
+	case "protocol_incompatible":
+		return 503, false
+	case "unauthorized":
+		return 401, false
+	case "forbidden":
+		return 403, false
+	case "invalid_attachment", "attachment_expired":
+		return 410, false
+	case "ambiguous_target", "execution_unverified", "operation_conflict":
+		return 409, false
+	case "rate_limited":
+		return 429, true
+	case "request_cancelled":
+		return 499, true
+	case "profile_unavailable", "dependency_unavailable", "stop_unconfirmed", "capture_incomplete":
+		return 503, true
+	default:
+		return 500, false
+	}
 }
 
 func (a *profileAgent) metrics(ctx context.Context, g *profileAttachment, args metricsArgs) (map[string]any, error) {
@@ -90,11 +149,21 @@ func (a *profileAgent) metrics(ctx context.Context, g *profileAttachment, args m
 }
 
 func (a *profileAgent) presets(ctx context.Context, g *profileAttachment) ([]string, error) {
-	names, err := a.relay.CapturePresets(ctx, g.ref.Endpoint, a.triggerToken(g.cluster))
+	_, err := a.relay.CaptureCapabilities(ctx, g.ref.Endpoint, a.triggerToken(g.cluster))
 	if err != nil {
+		if relayErr, ok := err.(*service.ProfileRelayError); ok {
+			return nil, errors.New(relayErr.Code)
+		}
 		return nil, errors.New("dependency_unavailable")
 	}
 	out := []string{}
+	names, err := a.relay.CapturePresets(ctx, g.ref.Endpoint, a.triggerToken(g.cluster))
+	if err != nil {
+		if relayErr, ok := err.(*service.ProfileRelayError); ok {
+			return nil, errors.New(relayErr.Code)
+		}
+		return nil, errors.New("dependency_unavailable")
+	}
 	for _, p := range names {
 		if knownPreset(p) {
 			out = append(out, p)
@@ -105,9 +174,55 @@ func (a *profileAgent) presets(ctx context.Context, g *profileAttachment) ([]str
 }
 
 func (a *profileAgent) capabilities(ctx context.Context, g *profileAttachment, args attachmentArgs) (map[string]any, error) {
-	names, err := a.presets(ctx, g)
+	caps, err := a.relay.CaptureCapabilities(ctx, g.ref.Endpoint, a.triggerToken(g.cluster))
 	if err != nil {
-		return nil, err
+		if relayErr, ok := err.(*service.ProfileRelayError); ok {
+			return nil, errors.New(relayErr.Code)
+		}
+		return nil, errors.New("dependency_unavailable")
 	}
-	return map[string]any{"presets": names, "min_duration_ms": 100, "max_duration_ms": 60000, "max_records": 64, "active_per_job": 1}, nil
+	available, err := a.relay.CapturePresets(ctx, g.ref.Endpoint, a.triggerToken(g.cluster))
+	if err != nil {
+		if relayErr, ok := err.(*service.ProfileRelayError); ok {
+			return nil, errors.New(relayErr.Code)
+		}
+		return nil, errors.New("dependency_unavailable")
+	}
+	names := make([]string, 0, len(available))
+	for _, name := range available {
+		if knownPreset(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	profiles := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		if descriptor, ok := publicProfileCapability(name); ok {
+			profiles = append(profiles, descriptor)
+		}
+	}
+	return map[string]any{
+		"protocol_version": 1,
+		// Keep presets for existing clients while adding typed descriptors for
+		// clients that need units and coverage semantics.
+		"presets": names,
+		"profiles": profiles,
+		// Duration and one-active-capture are Trigger/Core request semantics;
+		// capacity facts below come from the versioned arm endpoint.
+		"min_duration_ms": 100,
+		"max_duration_ms": 60000,
+		"max_records": caps.Limits.MaxRecords,
+		"active_per_job": 1,
+		"capacity_scope": "per-job capture is serialized; node limits are authoritative",
+		"limits": map[string]any{
+			"max_active": caps.Limits.MaxActive,
+			"max_slots": caps.Limits.MaxSlots,
+			"max_records": caps.Limits.MaxRecords,
+			"max_record_bytes": caps.Limits.MaxRecordBytes,
+			"retention_seconds": caps.Limits.RetentionSecs,
+		},
+		"follow_supported": caps.FollowSupported,
+		"follow_max_readers": caps.FollowMaxReaders,
+	}, nil
 }

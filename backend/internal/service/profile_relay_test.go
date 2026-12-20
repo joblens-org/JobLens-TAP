@@ -73,6 +73,13 @@ func (f *fakeProfileNode) server(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, body)
 	})
+	mux.HandleFunc("/joblens/v2/captures/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.tokens = append(f.tokens, r.Header.Get(AgentTokenHeader))
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok","protocol_version":1,"capture_protocol_version":1,"limits":{"max_active":4,"max_slots":16,"max_records":64,"max_record_bytes":65536,"retention_seconds":300},"follow_supported":true,"follow_max_readers":2}`)
+	})
 	mux.HandleFunc("/joblens/v2/jobs", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.listQuery = r.URL.RawQuery
